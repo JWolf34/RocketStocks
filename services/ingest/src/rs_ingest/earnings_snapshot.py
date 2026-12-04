@@ -38,7 +38,7 @@ from rs_domain import (
     StoredEarnings,
     TradingCalendar,
 )
-from rs_ingest.universe import last_evening_session
+from rs_ingest.sessions import last_evening_session
 from rs_persistence import EarningsSnapshotRepository
 from rs_sources.errors import SourceError
 from rs_sources.nasdaq import EarningsDay
