@@ -33,18 +33,18 @@ BARS_STOP_AT = time(3, 0)
 SETTLE = timedelta(hours=1)
 
 
-def evening_start(session: date) -> datetime:
-    """The moment `session`'s evening begins."""
-    return datetime.combine(session, EVENING_STARTS_AT, tzinfo=EASTERN)
+def evening_start(session: date, at: time = EVENING_STARTS_AT) -> datetime:
+    """The moment `session`'s evening reaches `at` (Eastern): its start unless a later time is asked."""
+    return datetime.combine(session, at, tzinfo=EASTERN)
 
 
-def last_evening_session(calendar: TradingCalendar, now: datetime) -> date:
-    """The session whose evening last started at `now`: the session the night belongs to."""
+def last_evening_session(calendar: TradingCalendar, now: datetime, at: time = EVENING_STARTS_AT) -> date:
+    """The session whose evening last reached `at` (its start by default) by `now`."""
     today = eastern_day(now)
     for day in reversed(calendar.sessions_in_range(today - SESSION_SEARCH, today)):
-        if evening_start(day) <= now:
+        if evening_start(day, at) <= now:
             return day
-    raise RuntimeError(f"no session evening has started in the {SESSION_SEARCH.days} days before {today}")
+    raise RuntimeError(f"no session evening has reached {at} in the {SESSION_SEARCH.days} days before {today}")
 
 
 def chain_deadline(session: date) -> datetime:

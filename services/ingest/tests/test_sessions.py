@@ -38,6 +38,13 @@ def test_a_night_belongs_to_the_session_whose_evening_last_started():
     assert last_evening_session(CALENDAR, datetime(2026, 11, 15, 17, 0, tzinfo=UTC)) == date(2026, 11, 13)
 
 
+def test_a_later_time_of_the_evening_moves_the_boundary_of_a_night():
+    snapshot_at = time(20, 30)
+    # 20:29 ET on Tuesday has not reached 20:30, so the night still belongs to Monday.
+    assert last_evening_session(CALENDAR, datetime(2026, 11, 18, 1, 29, tzinfo=UTC), snapshot_at) == date(2026, 11, 16)
+    assert last_evening_session(CALENDAR, datetime(2026, 11, 18, 1, 30, tzinfo=UTC), snapshot_at) == SESSION
+
+
 def test_the_deadline_is_7pm_eastern_on_the_sessions_own_evening():
     # Tuesday 2026-11-17: 19:00 EST is 00:00 UTC on the 18th.
     assert chain_deadline(SESSION) == datetime(2026, 11, 18, 0, 0, tzinfo=UTC)
