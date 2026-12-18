@@ -11,6 +11,7 @@ from rs_ingest.monitored import (
     MonitoredQuotes,
     TalliedHistory,
     finish_sweep,
+    tally_outcome,
 )
 from rs_observability import (
     HealthTracker,
@@ -26,6 +27,7 @@ from rs_sources.schwab import (
     DailyHistory,
     Quote,
     SchwabAuthError,
+    SchwabFailure,
     SchwabResponseError,
     TokenMissingError,
 )
@@ -213,6 +215,27 @@ class TestSchwabHistory:
         tally = await run_history(error)
 
         assert (tally.attempted, tally.failed) == (0, 0)
+
+
+class TestTallyOutcome:
+    """The one reading of a Schwab failure that chains and bars share."""
+
+    @pytest.mark.parametrize(
+        ("failure", "attempted", "failed", "source_wide"),
+        [
+            (None, 1, 0, False),
+            (SchwabFailure.PER_SYMBOL, 1, 0, False),
+            (SchwabFailure.TRANSIENT, 1, 1, False),
+            (SchwabFailure.RATE_LIMITED, 1, 1, True),
+            (SchwabFailure.TOKEN, 0, 0, False),
+        ],
+    )
+    def test_each_kind_of_outcome_is_counted_one_way(self, failure, attempted, failed, source_wide):
+        tally = SweepTally()
+
+        tally_outcome(tally, failure)
+
+        assert (tally.attempted, tally.failed, tally.source_wide) == (attempted, failed, source_wide)
 
 
 class TestEdgarFilings:

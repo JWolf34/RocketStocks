@@ -1,5 +1,5 @@
 """The nightly Track record run: `rs_ingest.outcomes` as a subprocess of the same image, the
-last stage of the evening sweep (`rs_ingest.evening`).
+last stage of the evening sweep (`rs_ingest.sweep`).
 
 It runs out of process on purpose. Replaying the rule over the stored Popularity is
 CPU-heavy Python that would stall the daemon's event loop, and holding that history

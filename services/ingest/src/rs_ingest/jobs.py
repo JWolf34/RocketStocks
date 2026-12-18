@@ -26,7 +26,6 @@ from rs_ingest.earnings_snapshot import (
     StoredEarningsCalendar,
     snapshot_earnings,
 )
-from rs_ingest.evening import run_evening
 from rs_ingest.monitored import (
     MonitoredFilings,
     MonitoredPopularitySource,
@@ -48,6 +47,7 @@ from rs_ingest.sessions import (
     last_evening_session,
 )
 from rs_ingest.surge_facts import SurgeFactsGatherer
+from rs_ingest.sweep import run_sweep
 from rs_ingest.track_record import run_outcomes as run_outcomes_subprocess
 from rs_ingest.universe import MAX_WAIT, UniverseSnapshotter
 from rs_observability import (
@@ -61,7 +61,7 @@ from rs_sources import ApeWisdomClient
 from rs_sources.earnings import EarningsLookup
 from rs_sources.edgar import EdgarClient
 from rs_sources.nasdaq import NasdaqEarningsCalendar
-from rs_sources.schwab import TOKEN_ERRORS, SchwabMarketData, SchwabOptionChains
+from rs_sources.schwab import SchwabMarketData, SchwabOptionChains
 from rs_sources.symbol_directory import SymbolDirectory
 
 logger = logging.getLogger(__name__)
@@ -134,7 +134,7 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
         async def judge(error: Exception | None) -> None:
             await finish_sweep(deps.health, Source.SCHWAB, chain_tally, bar_tally, error=error)
 
-        await run_evening(
+        await run_sweep(
             [
                 ("chains", chains),
                 ("daily bars", bars),
@@ -163,7 +163,8 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
 
     async def morning_open_interest() -> None:
         tally = SweepTally(unit="chains")
-        try:
+
+        async def chains() -> None:
             await sweep_morning_open_interest(
                 session_factory=deps.session_factory,
                 source=SchwabOptionChains(deps.schwab.client),
@@ -172,12 +173,11 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
                 clock=deps.clock,
                 tally=tally,
             )
-        except TOKEN_ERRORS:
-            raise  # the daemon pauses Schwab jobs on a dead or missing token
-        except Exception as exc:
-            await finish_sweep(deps.health, Source.SCHWAB, tally, error=exc)
-            raise
-        await finish_sweep(deps.health, Source.SCHWAB, tally)
+
+        async def judge(error: Exception | None) -> None:
+            await finish_sweep(deps.health, Source.SCHWAB, tally, error=error)
+
+        await run_sweep([("chains", chains)], judge)
 
     cron.register(
         Job(

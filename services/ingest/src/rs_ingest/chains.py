@@ -50,6 +50,7 @@ from rs_domain import (
     TradingCalendar,
     UniverseHeader,
 )
+from rs_ingest.monitored import tally_outcome
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.sessions import chain_deadline, last_evening_session, morning_slot
 from rs_observability import SweepTally
@@ -215,8 +216,8 @@ async def _sweep(
                 try:
                     fetched = await ladder.fetch(symbol)
                 except Exception as exc:
-                    if schwab_failure(exc) is SchwabFailure.RATE_LIMITED:
-                        tally.record_failure(source_wide=True)
+                    # Only a dead token or a 429 gets out of the ladder; the 429 is Schwab failing.
+                    tally_outcome(tally, schwab_failure(exc))
                     raise
             await _store(session_factory, clock, chain_pass, session, symbol, fetched)
             _count(report, tally, fetched)
@@ -379,22 +380,22 @@ async def _store(
 
 def _count(report: ChainPassReport, tally: SweepTally, fetched: _Fetched) -> None:
     report.contracts += len(fetched.contracts)
+    # Schwab answered, even if with a 400 or an empty chain: that is an observation or the stock's, not Schwab's.
+    failure = None
     if fetched.past_deadline:
         report.past_deadline += 1
-        tally.record_failure()
+        failure = SchwabFailure.TRANSIENT
     elif fetched.status is FetchStatus.FAILED:
         report.failed += 1
-        tally.record_failure()
+        failure = SchwabFailure.TRANSIENT
+    elif fetched.status is FetchStatus.REJECTED:
+        report.rejected += 1
+        failure = SchwabFailure.PER_SYMBOL
+    elif fetched.status is FetchStatus.OK:
+        report.ok += 1
     else:
-        # Schwab answered, even if with a 400 or an empty chain: that is an observation or the stock's, not Schwab's.
-        tally.record_ok()
-        match fetched.status:
-            case FetchStatus.OK:
-                report.ok += 1
-            case FetchStatus.EMPTY:
-                report.empty += 1
-            case _:
-                report.rejected += 1
+        report.empty += 1
+    tally_outcome(tally, failure)
 
 
 def _first_names(symbols: Sequence[str]) -> str:
