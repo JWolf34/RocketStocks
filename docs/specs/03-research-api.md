@@ -18,7 +18,7 @@ A read-only HTTP API, `serve`, on the home network or VPN. One bearer key lets a
 3. As the operator, I want serve to be one more compose service with its own key and read-only role, so that a leak or crash can't touch Schwab tokens, judgments or collection.
 
 ## Implementation decisions
-- New member `services/serve` (`rs_serve`), revived from tag `v2-foundation-archive-2026-10`: app factory, correlation IDs, JSON logs, metrics side-port, clean 500s. The `service_clients` key table is not revived.
+- New member `services/serve` (`rs_serve`), built fresh in today's conventions (`rs_observability`'s logs, metrics and health; the glossary; no plan citations), with correlation IDs and clean 500s that keep them. Tag `v2-foundation-archive-2026-10` is a reference only; its key table, provisioning and stream-bar route are not brought back.
 - Auth: one static key (`RS_SERVE_API_KEY`) sent as `Authorization: Bearer`, compared in constant time; missing or wrong keys get the same 401. Every route needs it, `/docs` and the OpenAPI schema included, except an unauthenticated health route for compose.
 - Network: compose publishes serve's port on an operator-set bind address (`RS_SERVE_BIND`, default `127.0.0.1`), for the LAN or Tailscale interface. No TLS proxy and no rate limits.
 - Database role `rs_serve`: `SELECT` on the collected tables only (popularity_snapshot, universe_snapshot, universe_listing, daily_bar, chain_fetch, option_contract, option_open_interest, earnings_snapshot), never alerts, candidates, Outcomes, Track records or Schwab tables. `roles.py` grants it; no schema change.
