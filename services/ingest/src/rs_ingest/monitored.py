@@ -80,6 +80,22 @@ class MonitoredQuotes:
         return await _observed(self._health, Source.SCHWAB, self._quotes.quote(symbol))
 
 
+def tally_outcome(tally: SweepTally, failure: SchwabFailure | None) -> None:
+    """Count one request or underlying in `tally`: `failure` is how it failed, None if it did not.
+
+    The one place a sweep's tally learns what a Schwab failure means: a dead or missing token is
+    not counted (the token gate reports it), a 400 or 404 is Schwab answering about one symbol
+    and counts as ok, a 429 speaks for the whole source however few requests were made, and
+    anything else is a plain failure."""
+    match failure:
+        case SchwabFailure.TOKEN:
+            pass  # the token gate's to report, not Schwab's health
+        case None | SchwabFailure.PER_SYMBOL:
+            tally.record_ok()
+        case _:
+            tally.record_failure(source_wide=failure is SchwabFailure.RATE_LIMITED)
+
+
 class TalliedHistory:
     """Schwab daily history for a sweep: counts every request in `tally` for the sweep's
     owner to judge once it ends (more than about 5% failing is Schwab failing, one stock is not).
@@ -94,15 +110,9 @@ class TalliedHistory:
         try:
             history = await self._history.daily_history(symbol, start, end)
         except Exception as exc:
-            match schwab_failure(exc):
-                case SchwabFailure.TOKEN:
-                    pass  # the token gate's to report, not Schwab's health
-                case SchwabFailure.PER_SYMBOL:
-                    self._tally.record_ok()
-                case failure:
-                    self._tally.record_failure(source_wide=failure is SchwabFailure.RATE_LIMITED)
+            tally_outcome(self._tally, schwab_failure(exc))
             raise
-        self._tally.record_ok()
+        tally_outcome(self._tally, None)
         return history
 
 
