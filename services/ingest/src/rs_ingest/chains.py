@@ -380,8 +380,7 @@ async def _store(
 
 def _count(report: ChainPassReport, tally: SweepTally, fetched: _Fetched) -> None:
     report.contracts += len(fetched.contracts)
-    # Schwab answered, even if with a 400 or an empty chain: that is an observation or the stock's, not Schwab's.
-    failure = None
+    failure = None  # Schwab answered; even a 400 or an empty chain is an observation or the stock's, not Schwab's
     if fetched.past_deadline:
         report.past_deadline += 1
         failure = SchwabFailure.TRANSIENT
