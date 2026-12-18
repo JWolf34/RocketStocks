@@ -53,8 +53,22 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ingest": ("SELECT", "INSERT", "DELETE"),
         "bot": _SELECT,
     },
+    # Written whole per underlying by the chain passes (a record and its contracts, never changed); no bot reader yet.
+    "chain_fetch": {
+        "ingest": _SELECT_INSERT,
+    },
+    "option_contract": {
+        "ingest": _SELECT_INSERT,
+    },
+    "option_open_interest": {
+        "ingest": _SELECT_INSERT,
+    },
     "bar_request": {
         "ingest": ("SELECT", "INSERT", "UPDATE"),
+    },
+    # Written by the nightly snapshot and the backfill; ingest's Catalyst lookup reads it. No bot reader yet.
+    "earnings_snapshot": {
+        "ingest": _SELECT_INSERT,
     },
     "popularity_snapshot": {
         "ingest": _SELECT_INSERT,
@@ -85,6 +99,13 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     # Which server role an Alert pings per Trigger; the bot's /setup roles writes it.
     "trigger_role": {
         "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
+    },
+    # Stored whole each evening by ingest and never changed; no bot reader exists yet.
+    "universe_snapshot": {
+        "ingest": _SELECT_INSERT,
+    },
+    "universe_listing": {
+        "ingest": _SELECT_INSERT,
     },
     "unpriced_symbol": {
         "ingest": ("SELECT", "INSERT", "UPDATE", "DELETE"),

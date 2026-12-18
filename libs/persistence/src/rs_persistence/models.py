@@ -16,6 +16,7 @@ from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
+    CHAR,
     BigInteger,
     Boolean,
     Computed,
@@ -34,7 +35,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from rs_domain import (
     AuthRequestState,
+    ChainPass,
     Delivery,
+    EarningsOrigin,
+    EarningsTime,
+    FetchStatus,
     PopularityOrigin,
     Verdict,
 )
@@ -153,6 +158,98 @@ class BarRequestRow(Base):
     earliest_start: Mapped[date] = mapped_column(Date)
 
 
+class EarningsSnapshotRow(Base):
+    """earnings_snapshot: Nasdaq's earnings calendar as of `snapshot_date` (the session evening
+    a nightly snapshot is for, the Eastern fetch date of a backfill), one row per ticker and
+    report date. `origin` is in the key so a backfill run on a night the nightly snapshot also
+    ran stores beside it, not over it."""
+
+    __tablename__ = "earnings_snapshot"
+
+    origin: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in EarningsOrigin), name="earnings_origin", create_type=False), primary_key=True
+    )
+    snapshot_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    ticker: Mapped[str] = mapped_column(Text, primary_key=True)
+    report_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    time_of_day: Mapped[str | None] = mapped_column(
+        ENUM(*(m.value for m in EarningsTime), name="earnings_time", create_type=False)
+    )
+    fiscal_quarter: Mapped[str | None] = mapped_column(Text)
+    eps_forecast: Mapped[float | None] = mapped_column(Double)
+    estimate_count: Mapped[int | None] = mapped_column(Integer)
+    eps_actual: Mapped[float | None] = mapped_column(Double)
+    surprise_pct: Mapped[float | None] = mapped_column(Double)
+    fetched_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class ChainFetchRow(Base):
+    """chain_fetch: how one pass's fetch of one underlying ended for one session. A failure
+    status is a Tombstone; an empty chain is an observation with no contract rows."""
+
+    __tablename__ = "chain_fetch"
+
+    session_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    chain_pass: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in ChainPass), name="chain_pass", create_type=False), primary_key=True
+    )
+    underlying: Mapped[str] = mapped_column(Text, primary_key=True)
+    status: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in FetchStatus), name="chain_fetch_status", create_type=False)
+    )
+    attempts: Mapped[int] = mapped_column(SmallInteger)
+    contract_count: Mapped[int] = mapped_column(Integer)
+    fetched_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class OptionContractRow(Base):
+    """option_contract hypertable, partitioned by session_date: one contract of one chain
+    for one session. Never a placeholder; a chain that could not be fetched has only a
+    chain_fetch row."""
+
+    __tablename__ = "option_contract"
+
+    session_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    underlying: Mapped[str] = mapped_column(Text, primary_key=True)
+    option_symbol: Mapped[str] = mapped_column(Text, primary_key=True)
+    expiry: Mapped[date] = mapped_column(Date)
+    strike: Mapped[float] = mapped_column(Double)
+    put_call: Mapped[str] = mapped_column(CHAR(1))
+    bid: Mapped[float] = mapped_column(Double)
+    ask: Mapped[float] = mapped_column(Double)
+    last: Mapped[float] = mapped_column(Double)
+    mark: Mapped[float] = mapped_column(Double)
+    bid_size: Mapped[int] = mapped_column(Integer)
+    ask_size: Mapped[int] = mapped_column(Integer)
+    last_size: Mapped[int] = mapped_column(Integer)
+    volume: Mapped[int] = mapped_column(BigInteger)
+    open_interest: Mapped[int] = mapped_column(BigInteger)
+    quote_time: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    trade_time: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    iv: Mapped[float | None] = mapped_column(Double)
+    delta: Mapped[float | None] = mapped_column(Double)
+    gamma: Mapped[float | None] = mapped_column(Double)
+    theta: Mapped[float | None] = mapped_column(Double)
+    vega: Mapped[float | None] = mapped_column(Double)
+    rho: Mapped[float | None] = mapped_column(Double)
+    underlying_price: Mapped[float | None] = mapped_column(Double)
+    multiplier: Mapped[int | None] = mapped_column(SmallInteger)
+    expiration_type: Mapped[str | None] = mapped_column(CHAR(1))
+    non_standard: Mapped[bool | None] = mapped_column(Boolean)
+
+
+class OptionOpenInterestRow(Base):
+    """option_open_interest hypertable, partitioned by session_date: one contract's open
+    interest as the morning pass settled it, for the session whose trading it settled."""
+
+    __tablename__ = "option_open_interest"
+
+    session_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    underlying: Mapped[str] = mapped_column(Text, primary_key=True)
+    option_symbol: Mapped[str] = mapped_column(Text, primary_key=True)
+    open_interest: Mapped[int] = mapped_column(BigInteger)
+
+
 class UnpricedSymbolRow(Base):
     __tablename__ = "unpriced_symbol"
 
@@ -160,6 +257,41 @@ class UnpricedSymbolRow(Base):
     first_seen: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     last_attempt: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     reason: Mapped[str] = mapped_column(Text)
+    requested_as: Mapped[str] = mapped_column(Text)
+
+
+class UniverseSnapshotRow(Base):
+    """universe_snapshot: one row per session date the Universe was taken, with the source
+    counts the next night's truncation guard compares against."""
+
+    __tablename__ = "universe_snapshot"
+
+    snapshot_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    as_of: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    nasdaq_listed: Mapped[int] = mapped_column(Integer)
+    other_listed: Mapped[int] = mapped_column(Integer)
+    options_symbols: Mapped[int | None] = mapped_column(Integer)
+    cboe_symbols: Mapped[int | None] = mapped_column(Integer)
+    optionable_carried: Mapped[bool] = mapped_column(Boolean)
+
+
+class UniverseListingRow(Base):
+    """universe_listing: every non-test listing of a snapshot; no spans, a listing that
+    leaves is simply absent from later dates."""
+
+    __tablename__ = "universe_listing"
+
+    snapshot_date: Mapped[date] = mapped_column(
+        Date, ForeignKey("universe_snapshot.snapshot_date", ondelete="CASCADE"), primary_key=True
+    )
+    symbol: Mapped[str] = mapped_column(Text, primary_key=True)
+    security_name: Mapped[str] = mapped_column(Text)
+    exchange: Mapped[str] = mapped_column(Text)
+    etf: Mapped[bool] = mapped_column(Boolean)
+    financial_status: Mapped[str | None] = mapped_column(Text)
+    cqs_symbol: Mapped[str | None] = mapped_column(Text)
+    nasdaq_symbol: Mapped[str | None] = mapped_column(Text)
+    optionable: Mapped[bool] = mapped_column(Boolean)
 
 
 class OutcomeRow(Base):
