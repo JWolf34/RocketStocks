@@ -1,8 +1,16 @@
 """RocketStocks v2 domain models and ports."""
 
 from rs_domain._types import UtcDatetime
+from rs_domain.chains import (
+    ChainFetchRecord,
+    ChainPass,
+    FetchStatus,
+    OpenInterest,
+    OptionContract,
+)
 from rs_domain.clock import SystemClock
 from rs_domain.days import EASTERN, eastern_day, eastern_day_start
+from rs_domain.earnings import EarningsOrigin, EarningsTime, StoredEarnings
 from rs_domain.models import (
     ALERT_STALE_AFTER,
     POPULARITY_SURGE,
@@ -29,6 +37,12 @@ from rs_domain.payloads import (
     SurgeFacts,
 )
 from rs_domain.ports import Clock, TradingCalendar
+from rs_domain.universe import (
+    UniverseCounts,
+    UniverseHeader,
+    UniverseListing,
+    UniverseSnapshot,
+)
 
 __all__ = [
     "ALERT_STALE_AFTER",
@@ -40,20 +54,32 @@ __all__ = [
     "TOO_FEW_CASES_BELOW",
     "TrackRecord",
     "Candidate",
+    "ChainFetchRecord",
+    "ChainPass",
     "Clock",
     "Delivery",
+    "EarningsOrigin",
+    "EarningsTime",
     "EscalationPayload",
     "FactUnavailable",
+    "FetchStatus",
     "NextEarningsFact",
+    "OpenInterest",
+    "OptionContract",
     "Outcome",
     "PopularityOrigin",
     "PopularitySnapshot",
     "PriceMoveFact",
     "SchwabAuthRequest",
     "StoredDailyBar",
+    "StoredEarnings",
     "SurgeFacts",
     "SystemClock",
     "TradingCalendar",
+    "UniverseCounts",
+    "UniverseHeader",
+    "UniverseListing",
+    "UniverseSnapshot",
     "UnpricedSymbol",
     "UtcDatetime",
     "Verdict",

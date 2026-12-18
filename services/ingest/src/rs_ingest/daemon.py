@@ -11,13 +11,14 @@ import logging
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any, Protocol
 
 from rs_domain import Clock
 from rs_ingest.cron import CronTable, Job
 from rs_ingest.metrics import DaemonMetrics, Outcome
 from rs_observability import HealthTracker, QuietFailure, notify_ops, unit_of_work
-from rs_sources.schwab import SchwabAuthError
+from rs_sources.schwab import TOKEN_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +31,24 @@ class TokenFreshness(Protocol):
     async def updated_at(self) -> datetime | None: ...
 
 
+class _Pending(Enum):
+    """What a gate's baseline holds before it has the stored token's updated_at."""
+
+    UNREAD = "could not be read when the gate tripped"
+    READING = "the trip is reading it right now"
+
+
 class TokenGate:
     """Shared "Schwab token is dead" state.
 
-    A SchwabAuthError from any job trips it; needs_schwab jobs are skipped
-    while it is tripped. It clears when the stored token is newer than the
-    failure (polled) or when `renewed()` is called directly, after
-    `on_renewed` has rebuilt whatever holds the old token.
+    A dead or missing token (`TOKEN_ERRORS`) from any job trips it; needs_schwab jobs are skipped
+    while it is tripped. It clears when the stored token's `updated_at` moves
+    past the one stored when it tripped (polled; both are the database's
+    clock, never compared with this process's) or when `renewed()` is called
+    directly, after `on_renewed` has rebuilt whatever holds the old token.
+    When that stamp could not be read at the trip, the first readable one
+    clears the gate: a gate stuck closed after a real sign-in costs more than
+    one wasted Schwab run, which fails and trips it again with a readable stamp.
     """
 
     def __init__(
@@ -50,45 +62,76 @@ class TokenGate:
         self._on_renewed = on_renewed
         self._clock = clock
         self._metrics = metrics
-        self._dead_since: datetime | None = None
+        self._dead = False
+        self._renewed_at: datetime | None = None
+        # The stored token's updated_at when the gate tripped: None when no token was stored.
+        self._baseline: datetime | None | _Pending = _Pending.UNREAD
+        # Counts renewals, so a read that began before one is not applied after it.
+        self._epoch = 0
 
     @property
     def dead(self) -> bool:
-        return self._dead_since is not None
+        return self._dead
 
-    async def trip(self, reason: str) -> None:
-        if self._dead_since is not None:
+    async def trip(self, reason: str, *, run_started: datetime | None = None) -> None:
+        """Close the gate. `run_started` is when the failing run began: a run that began before the
+        last renewal held the old client, so its error says nothing about the new token."""
+        if self._dead:
             return
-        self._dead_since = self._clock.now()
+        if run_started is not None and self._renewed_at is not None and self._renewed_at > run_started:
+            logger.warning("Schwab auth error from a run begun before the last renewal - ignoring it: %s", reason)
+            return
+        self._dead = True
+        self._baseline = _Pending.READING  # set before any await, so no poll sees the previous trip's state
         self._metrics.token_dead.set(1)
         logger.error("Schwab token dead - pausing Schwab jobs: %s", reason)
+        await self._record_baseline()
         await notify_ops(
             f"Schwab token is dead ({reason}). Schwab jobs are paused and other jobs keep "
             "running. Run /setup schwab in Discord to resume.",
             key="schwab-token-dead",
         )
 
-    async def poll(self) -> None:
-        dead_since = self._dead_since
-        if dead_since is None:
-            return
+    async def _read_stored_token(self) -> tuple[bool, datetime | None]:
+        """(read ok, the stored token's updated_at), or (False, None) when it could not be read."""
         try:
-            updated_at = await self._freshness.updated_at()
+            return True, await self._freshness.updated_at()
         except Exception:
             logger.exception("could not read the Schwab token age; gate stays closed")
-            return
-        if updated_at is not None and updated_at > dead_since:
+            return False, None
+
+    async def _record_baseline(self) -> None:
+        epoch = self._epoch
+        ok, updated_at = await self._read_stored_token()
+        if epoch == self._epoch:  # not renewed while reading: the gate is still this trip's
+            self._baseline = updated_at if ok else _Pending.UNREAD
+
+    async def _stored_token_is_newer(self) -> bool:
+        epoch = self._epoch
+        ok, updated_at = await self._read_stored_token()
+        if not ok or updated_at is None or epoch != self._epoch:
+            return False
+        baseline = self._baseline
+        if baseline is _Pending.READING:
+            return False
+        return baseline is _Pending.UNREAD or baseline is None or updated_at > baseline
+
+    async def poll(self) -> None:
+        if self._dead and await self._stored_token_is_newer():
             await self.renewed()
 
     async def renewed(self) -> None:
-        if self._dead_since is None:
+        if not self._dead:
             return
         try:
             await self._on_renewed()
         except Exception:
             logger.exception("could not rebuild the Schwab client from the new token; gate stays closed")
             return
-        self._dead_since = None
+        self._dead = False
+        self._baseline = _Pending.UNREAD
+        self._epoch += 1
+        self._renewed_at = self._clock.now()
         self._metrics.token_dead.set(0)
         logger.info("Schwab token renewed - resuming Schwab jobs")
         await notify_ops("Schwab token renewed. Schwab jobs resumed.", key="schwab-token-renewed")
@@ -100,8 +143,9 @@ class _JobState:
     next_fire: datetime
     task: asyncio.Task[None] | None = None
     deadline: datetime | None = None  # when the run in `task` times out
-    # One run is owed: the startup run of a run_on_start job, or a slot that came due while the
-    # job was still running or the Schwab token was dead. Slots missed meanwhile coalesce into it.
+    # One run is owed: the startup run of a run_on_start job, a slot that came due while the
+    # job was still running or the Schwab token was dead, or a Schwab run the dead token killed.
+    # Slots missed meanwhile coalesce into it.
     run_pending: bool = False
 
 
@@ -185,7 +229,7 @@ class Daemon:
 
     def _start(self, state: _JobState, now: datetime) -> None:
         state.deadline = now + state.job.time_limit
-        state.task = self._spawn(self._execute(state), state.job.name)
+        state.task = self._spawn(self._execute(state, now), state.job.name)
 
     def _expire_timeouts(self, states: list[_JobState], now: datetime) -> None:
         for state in states:
@@ -247,7 +291,7 @@ class Daemon:
                 task.cancel()
             await asyncio.gather(sleeper, stopper, return_exceptions=True)
 
-    async def _execute(self, state: _JobState) -> None:
+    async def _execute(self, state: _JobState, started: datetime) -> None:
         job = state.job
         with unit_of_work(job_name=job.name):
             try:
@@ -256,9 +300,13 @@ class Daemon:
                 if asyncio.current_task() in self._timed_out:
                     return  # cancelled by the timeout check, which already recorded it
                 raise
-            except SchwabAuthError as exc:
+            except TOKEN_ERRORS as exc:
+                if job.needs_schwab:
+                    # The run died half done: it is owed again once the gate reopens. Only a
+                    # needs_schwab job waits for the gate; any other would re-run at once, in a loop.
+                    state.run_pending = True
                 self._metrics.job_runs.labels(job.name, Outcome.AUTH_ERROR).inc()
-                await self._gate.trip(f"job {job.name}: {exc}")
+                await self._gate.trip(f"job {job.name}: {exc}", run_started=started)
             except Exception as exc:
                 logger.exception("job %s failed", job.name)
                 self._metrics.job_runs.labels(job.name, Outcome.FAILURE).inc()

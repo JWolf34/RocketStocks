@@ -6,33 +6,28 @@ through unchanged, reports the outcome to the `HealthTracker`, and re-raises
 whatever the call raised. A vendor's answer about one symbol (a 400 or 404, an
 unknown ticker) reports ok: the source did answer.
 
-A Schwab auth error is deliberately not reported: a dead token already has its
+A dead or missing Schwab token is deliberately not reported: it already has its
 own Ops ping through the token gate.
 """
 
 from collections.abc import Awaitable
 from datetime import date, datetime
 
+from rs_ingest.daily_bars import DailyHistorySource
 from rs_ingest.popularity_poll import PopularitySource
-from rs_ingest.surge_bars import DailyHistorySource
 from rs_ingest.surge_facts import QuoteSource
 from rs_observability import HealthTracker, Source, SourceFailed, SweepTally
 from rs_sources import ApeWisdomError, ApeWisdomRow
-from rs_sources.earnings import EarningsCalendar, FilingSource
+from rs_sources.earnings import FilingSource
 from rs_sources.edgar import Filing8K
 from rs_sources.errors import is_per_symbol_answer
-from rs_sources.nasdaq import ScheduledEarnings
 from rs_sources.schwab import (
+    TOKEN_ERRORS,
     DailyHistory,
     Quote,
-    SchwabAuthError,
-    SchwabResponseError,
-    TokenMissingError,
+    SchwabFailure,
+    schwab_failure,
 )
-
-SCHWAB_RATE_LIMITED = 429
-# Raised by a dead or missing token: the token gate pings for these, not the Schwab health.
-_TOKEN_ERRORS = (SchwabAuthError, TokenMissingError)
 
 
 async def _observed[T](
@@ -42,8 +37,8 @@ async def _observed[T](
     `per_symbol` is False for a source with no per-symbol requests, where every error is its own."""
     try:
         result = await call
-    except _TOKEN_ERRORS:
-        raise
+    except TOKEN_ERRORS:
+        raise  # the token gate pings for a dead or missing token, not the Schwab health
     except Exception as exc:
         if per_symbol and is_per_symbol_answer(exc):
             await health.report_ok(source)
@@ -85,10 +80,27 @@ class MonitoredQuotes:
         return await _observed(self._health, Source.SCHWAB, self._quotes.quote(symbol))
 
 
+def tally_outcome(tally: SweepTally, failure: SchwabFailure | None) -> None:
+    """Count one request or underlying in `tally`: `failure` is how it failed, None if it did not.
+
+    The one place a sweep's tally learns what a Schwab failure means: a dead or missing token is
+    not counted (the token gate reports it), a 400 or 404 is Schwab answering about one symbol
+    and counts as ok, a 429 speaks for the whole source however few requests were made, and
+    anything else is a plain failure."""
+    match failure:
+        case SchwabFailure.TOKEN:
+            pass  # the token gate's to report, not Schwab's health
+        case None | SchwabFailure.PER_SYMBOL:
+            tally.record_ok()
+        case _:
+            tally.record_failure(source_wide=failure is SchwabFailure.RATE_LIMITED)
+
+
 class TalliedHistory:
     """Schwab daily history for a sweep: counts every request in `tally` for the sweep's
     owner to judge once it ends (more than about 5% failing is Schwab failing, one stock is not).
-    A 429 speaks for the whole source, however few requests were made."""
+    A 429 speaks for the whole source, however few requests were made; a dead or missing token
+    is not counted."""
 
     def __init__(self, history: DailyHistorySource, tally: SweepTally) -> None:
         self._history = history
@@ -97,32 +109,11 @@ class TalliedHistory:
     async def daily_history(self, symbol: str, start: date, end: date) -> DailyHistory:
         try:
             history = await self._history.daily_history(symbol, start, end)
-        except _TOKEN_ERRORS:
-            raise
         except Exception as exc:
-            if is_per_symbol_answer(exc):
-                self._tally.record_ok()
-            else:
-                rate_limited = isinstance(exc, SchwabResponseError) and exc.status_code == SCHWAB_RATE_LIMITED
-                self._tally.record_failure(source_wide=rate_limited)
+            tally_outcome(self._tally, schwab_failure(exc))
             raise
-        self._tally.record_ok()
+        tally_outcome(self._tally, None)
         return history
-
-
-class MonitoredEarningsCalendar:
-    """The Nasdaq calendar as the earnings lookup reads it. The lookup falls back to EDGAR
-    on a failure, so the error is re-raised unchanged."""
-
-    def __init__(self, calendar: EarningsCalendar, health: HealthTracker) -> None:
-        self._calendar = calendar
-        self._health = health
-
-    async def next_for(self, ticker: str, start: date, max_weekdays: int) -> ScheduledEarnings | None:
-        # One request per day, not per symbol: a 404 here is the endpoint, not a stock.
-        return await _observed(
-            self._health, Source.NASDAQ, self._calendar.next_for(ticker, start, max_weekdays), per_symbol=False
-        )
 
 
 class MonitoredFilings:
@@ -137,8 +128,9 @@ class MonitoredFilings:
 
 
 async def finish_sweep(
-    health: HealthTracker, source: Source, tally: SweepTally, error: Exception | None = None
+    health: HealthTracker, source: Source, *tallies: SweepTally, error: Exception | None = None
 ) -> None:
-    """Judge a finished sweep; raises `SourceFailed` (from `error`) when it says `source` is failing."""
-    if await health.report_sweep(source, tally):
+    """Judge finished sweeps, each against its own requests; raises `SourceFailed` (from `error`)
+    when one says `source` is failing."""
+    if await health.report_sweep(source, *tallies):
         raise SourceFailed(source) from error

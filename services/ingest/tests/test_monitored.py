@@ -6,12 +6,12 @@ import httpx
 import pytest
 
 from rs_ingest.monitored import (
-    MonitoredEarningsCalendar,
     MonitoredFilings,
     MonitoredPopularitySource,
     MonitoredQuotes,
     TalliedHistory,
     finish_sweep,
+    tally_outcome,
 )
 from rs_observability import (
     HealthTracker,
@@ -27,6 +27,7 @@ from rs_sources.schwab import (
     DailyHistory,
     Quote,
     SchwabAuthError,
+    SchwabFailure,
     SchwabResponseError,
     TokenMissingError,
 )
@@ -67,11 +68,6 @@ class Quotes:
 class History:
     def __init__(self, *script):
         self.daily_history = Scripted(*script)
-
-
-class Calendar:
-    def __init__(self, *script):
-        self.next_for = Scripted(*script)
 
 
 class Filings:
@@ -214,39 +210,35 @@ class TestSchwabHistory:
 
         assert tally.verdict is SweepVerdict.FAILING
 
-    async def test_a_dead_token_is_not_counted(self):
-        tally = await run_history(SchwabAuthError("dead"))
+    @pytest.mark.parametrize("error", [SchwabAuthError("dead"), TokenMissingError("no token")])
+    async def test_a_dead_or_missing_token_is_not_counted(self, error):
+        tally = await run_history(error)
 
         assert (tally.attempted, tally.failed) == (0, 0)
 
 
-class TestEarningsSources:
-    async def test_a_failing_nasdaq_calendar_pings_once_and_the_lookup_still_sees_the_error(self, health, notices):
-        calendar = MonitoredEarningsCalendar(Calendar(SourceError("GET failed")), health)
+class TestTallyOutcome:
+    """The one reading of a Schwab failure that chains and bars share."""
 
-        for _ in range(2):
-            with pytest.raises(SourceError):
-                await calendar.next_for("AAA", START, 30)
+    @pytest.mark.parametrize(
+        ("failure", "attempted", "failed", "source_wide"),
+        [
+            (None, 1, 0, False),
+            (SchwabFailure.PER_SYMBOL, 1, 0, False),
+            (SchwabFailure.TRANSIENT, 1, 1, False),
+            (SchwabFailure.RATE_LIMITED, 1, 1, True),
+            (SchwabFailure.TOKEN, 0, 0, False),
+        ],
+    )
+    def test_each_kind_of_outcome_is_counted_one_way(self, failure, attempted, failed, source_wide):
+        tally = SweepTally()
 
-        assert notices == ["Nasdaq is failing (SourceError). See the ingest logs."]
+        tally_outcome(tally, failure)
 
-    async def test_a_nasdaq_404_is_the_endpoint_not_a_stock(self, health, notices):
-        calendar = MonitoredEarningsCalendar(Calendar(SourceError("GET failed", status_code=404)), health)
+        assert (tally.attempted, tally.failed, tally.source_wide) == (attempted, failed, source_wide)
 
-        with pytest.raises(SourceError):
-            await calendar.next_for("AAA", START, 30)
 
-        assert len(notices) == 1
-
-    async def test_a_ticker_not_on_the_calendar_is_ok(self, health, notices):
-        calendar = MonitoredEarningsCalendar(Calendar(SourceError("x"), None), health)
-
-        with pytest.raises(SourceError):
-            await calendar.next_for("AAA", START, 30)
-        assert await calendar.next_for("AAA", START, 30) is None
-
-        assert verbs(notices) == ["Nasdaq is failing", "Nasdaq recovered."]
-
+class TestEdgarFilings:
     async def test_failing_edgar_pings_edgar_once_and_recovers(self, health, notices):
         filings = MonitoredFilings(
             Filings(SourceError("GET failed", status_code=503), SourceError("GET failed", status_code=503), []),
@@ -269,24 +261,13 @@ class TestEarningsSources:
 
         assert notices == []
 
-    async def test_nasdaq_and_edgar_ping_separately(self, health, notices):
-        calendar = MonitoredEarningsCalendar(Calendar(SourceError("x")), health)
-        filings = MonitoredFilings(Filings(SourceError("y")), health)
-
-        with pytest.raises(SourceError):
-            await calendar.next_for("AAA", START, 30)
-        with pytest.raises(SourceError):
-            await filings.recent_8ks("AAA", AS_OF)
-
-        assert verbs(notices) == ["Nasdaq is failing", "EDGAR is failing"]
-
 
 class TestFinishSweep:
     async def test_a_failing_sweep_pings_once_and_raises_a_failure_that_needs_no_second_ping(self, health, notices):
         cause = RuntimeError("x")
 
         with pytest.raises(SourceFailed) as raised:
-            await finish_sweep(health, Source.SCHWAB, SweepTally(attempted=100, failed=10), cause)
+            await finish_sweep(health, Source.SCHWAB, SweepTally(attempted=100, failed=10), error=cause)
 
         assert raised.value.__cause__ is cause
         assert isinstance(raised.value, QuietFailure)
@@ -304,3 +285,13 @@ class TestFinishSweep:
         await finish_sweep(health, Source.SCHWAB, SweepTally(attempted=500, failed=0))
 
         assert notices[-1] == "Schwab recovered."
+
+    async def test_each_sweep_is_judged_against_its_own_requests_in_one_report(self, health, notices):
+        chains = SweepTally(attempted=100, failed=15, unit="chains")
+        bars = SweepTally(attempted=13_000, failed=0, unit="bar requests")
+
+        with pytest.raises(SourceFailed):
+            await finish_sweep(health, Source.SCHWAB, chains, bars)
+
+        # Judged together the 15 Tombstones would be 0.1 percent of the calls; judged on its own the chain pass fails.
+        assert notices == ["Schwab is failing (15 of 100 chains failed). See the ingest logs."]

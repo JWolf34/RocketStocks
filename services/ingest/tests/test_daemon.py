@@ -3,7 +3,7 @@ Schwab token gate, the heartbeat and graceful shutdown. Time is virtual - the
 rig's sleep advances the clock - so hours of schedule run in milliseconds."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -15,7 +15,7 @@ from rs_ingest.daemon import Daemon, TokenGate
 from rs_ingest.metrics import DaemonMetrics
 from rs_ingest.monitored import MonitoredPopularitySource
 from rs_observability import HealthTracker, QuietFailure, Source, SourceFailed
-from rs_sources.schwab import SchwabAuthError
+from rs_sources.schwab import SchwabAuthError, TokenMissingError
 
 START = datetime(2026, 10, 19, 12, 7, tzinfo=UTC)
 SETTLE_TURNS = 30
@@ -45,6 +45,8 @@ class Rig:
         for collector in self.metrics.collectors():
             self.registry.register(collector)
         self.token_updated_at: datetime | None = None
+        self.freshness_error: Exception | None = None
+        self.during_read: Callable[[], Awaitable[None]] | None = None  # runs once, inside the next read
         self.renewals = 0
         self.renewal_error: Exception | None = None
         self.gate = TokenGate(self, self._renewed, self.clock, self.metrics)
@@ -53,7 +55,13 @@ class Rig:
         self._timeline: list[tuple[datetime, Callable[[], None]]] = []
 
     async def updated_at(self) -> datetime | None:
-        return self.token_updated_at
+        if self.freshness_error is not None:
+            raise self.freshness_error
+        stamp = self.token_updated_at
+        if self.during_read is not None:
+            hook, self.during_read = self.during_read, None
+            await hook()
+        return stamp
 
     async def _renewed(self) -> None:
         if self.renewal_error is not None:
@@ -473,7 +481,7 @@ class TestTokenGate:
         poll = Recorder(rig.clock)
         rig.cron.register(Job("bars", Every(30), schwab, needs_schwab=True))
         rig.cron.register(Job("poll", Every(30), poll))
-        rig.token_updated_at = at(12, 45)  # older than the 13:00 failure: not a renewal
+        rig.token_updated_at = at(12, 45)  # the same token stays stored: not a renewal
         rig.build()
 
         await rig.run_until(at(14, 1))
@@ -518,6 +526,81 @@ class TestTokenGate:
         assert len(schwab.started) == 1
         assert at(13, 10) <= schwab.started[0] <= at(13, 12)
 
+    async def test_a_run_killed_by_a_dead_token_runs_once_after_the_renewal(self, rig, notices):
+        schwab = Recorder(rig.clock, [SchwabAuthError("rejected"), None])
+        rig.cron.register(Job("bars", Every(30), schwab, needs_schwab=True))
+        rig.build()
+        rig.when(at(12, 40), lambda: setattr(rig, "token_updated_at", at(12, 35)))
+
+        await rig.run_until(at(13, 1))
+
+        assert schwab.started[0] == at(12, 30)
+        assert at(12, 40) <= schwab.started[1] <= at(12, 42)  # the killed run, not the 13:00 slot
+        assert schwab.started[2:] == [at(13, 0)]
+        assert rig.runs("bars", "auth_error") == 1
+        assert rig.runs("bars", "success") == 2
+
+    async def test_a_missing_token_pauses_schwab_jobs_like_a_dead_one_and_the_run_is_owed_again(
+        self, rig, notices
+    ):
+        schwab = Recorder(rig.clock, [TokenMissingError("no Schwab token in the database"), None])
+        rig.cron.register(Job("bars", Every(30), schwab, needs_schwab=True))
+        rig.build()
+        rig.when(at(12, 40), lambda: setattr(rig, "token_updated_at", at(12, 35)))
+
+        await rig.run_until(at(12, 50))
+
+        assert schwab.started[0] == at(12, 30)
+        assert at(12, 40) <= schwab.started[1] <= at(12, 42)
+        assert rig.runs("bars", "auth_error") == 1
+        assert rig.runs("bars", "failure") == 0
+        assert ["dead" in n or "renewed" in n for n in notices] == [True, True]
+
+    async def test_a_killed_run_and_a_slot_due_during_the_outage_do_not_run_twice_after_the_renewal(
+        self, rig, notices
+    ):
+        schwab = Recorder(rig.clock, [SchwabAuthError("rejected"), None])
+        rig.cron.register(Job("bars", Every(30), schwab, needs_schwab=True))
+        rig.build()
+        rig.when(at(13, 10), lambda: setattr(rig, "token_updated_at", at(13, 5)))
+
+        await rig.run_until(at(13, 20))  # the 13:00 slot passed while dead
+
+        assert len(schwab.started) == 2
+        assert schwab.started[0] == at(12, 30)
+        assert at(13, 10) <= schwab.started[1] <= at(13, 12)
+        assert rig.runs("bars", "deferred_token_dead") == 1
+        assert rig.runs("bars", "auth_error") == 1
+        assert rig.runs("bars", "success") == 1
+
+    async def test_a_stale_client_error_after_the_renewal_neither_trips_the_gate_nor_pings(
+        self, rig, notices
+    ):
+        killer = Recorder(rig.clock, [SchwabAuthError("rejected")] + [None] * 10)
+        release = asyncio.Event()
+        stale_starts: list[datetime] = []
+
+        async def stale() -> None:
+            stale_starts.append(rig.clock.now())
+            if len(stale_starts) == 1:
+                await release.wait()  # still holding the old client while the sign-in lands
+                raise SchwabAuthError("old client rejected")
+
+        rig.cron.register(Job("killer", Every(60), killer, needs_schwab=True, run_on_start=True))
+        rig.cron.register(Job("stale", Every(60), stale, needs_schwab=True, run_on_start=True))
+        rig.build()
+        rig.when(at(12, 20), lambda: setattr(rig, "token_updated_at", at(12, 15)))
+        rig.when(at(12, 30), release.set)
+
+        await rig.run_until(at(12, 45))
+
+        assert not rig.gate.dead
+        assert rig.renewals == 1
+        assert [("dead" in n) or ("renewed" in n) for n in notices] == [True, True]
+        assert len(stale_starts) == 2
+        assert at(12, 30) <= stale_starts[1] <= at(12, 32)  # re-run at once with the new client
+        assert rig.runs("stale", "auth_error") == 1
+
     async def test_auth_error_from_a_job_not_marked_needs_schwab_still_trips_the_gate(
         self, rig, notices
     ):
@@ -525,14 +608,86 @@ class TestTokenGate:
         rig.cron.register(Job("sneaky", Every(30), sneaky))
         rig.build()
 
-        await rig.run_until(at(12, 31))
+        await rig.run_until(at(12, 40))
 
         assert rig.gate.dead
+        assert sneaky.started == [at(12, 30)]  # not paused by the gate, so not re-queued while dead
+
+    async def test_the_gate_compares_token_ages_in_the_database_clock_not_the_daemons(self, rig, notices):
+        schwab = Recorder(rig.clock, [SchwabAuthError("rejected")] + [None] * 10)
+        rig.cron.register(Job("bars", Every(30), schwab, needs_schwab=True))
+        rig.token_updated_at = at(11, 0)  # the database's clock runs behind the daemon's
+        rig.build()
+        # Written after the old token but stamped before the failure on the daemon's clock.
+        rig.when(at(12, 40), lambda: setattr(rig, "token_updated_at", at(12, 20)))
+
+        await rig.run_until(at(12, 50))
+
+        assert not rig.gate.dead
+        assert rig.renewals == 1
+
+    async def test_the_same_token_still_stored_keeps_the_gate_closed(self, rig, notices):
+        schwab = Recorder(rig.clock, [SchwabAuthError("rejected")] + [None] * 10)
+        rig.cron.register(Job("bars", Every(30), schwab, needs_schwab=True))
+        rig.token_updated_at = at(13, 0)  # stamped after the failure on the daemon's clock
+        rig.build()
+
+        await rig.run_until(at(14, 0))
+
+        assert rig.gate.dead
+        assert rig.renewals == 0
+        assert len(schwab.started) == 1
+
+    async def test_the_first_readable_token_age_reopens_a_gate_tripped_while_it_was_unreadable(self, rig, notices):
+        schwab = Recorder(rig.clock, [SchwabAuthError("rejected")] + [None] * 10)
+        rig.cron.register(Job("bars", Every(30), schwab, needs_schwab=True))
+        rig.token_updated_at = at(11, 0)
+        rig.freshness_error = RuntimeError("database unreachable")
+        rig.build()
+        # A sign-in during the outage is indistinguishable from the old token, so any stamp reopens.
+        rig.when(at(12, 40), lambda: setattr(rig, "freshness_error", None))
+
+        await rig.run_until(at(12, 55))
+
+        assert not rig.gate.dead
+        assert rig.renewals == 1
+        assert at(12, 40) <= schwab.started[1] <= at(12, 42)
+
+    async def test_a_renewal_during_the_trips_token_read_leaves_no_stale_baseline(self, rig, notices):
+        rig.token_updated_at = at(11, 0)
+        rig.build()
+        rig.during_read = rig.gate.renewed  # /setup schwab lands while the trip reads the stored token
+        await rig.gate.trip("first")
+        assert not rig.gate.dead
+        assert rig.renewals == 1
+
+        # The next trip cannot read the stamp; had the first read's 11:00 been kept as its baseline,
+        # an older stamp would not reopen the gate.
+        rig.freshness_error = RuntimeError("database unreachable")
+        await rig.gate.trip("second")
+        rig.freshness_error = None
+        rig.token_updated_at = at(10, 0)
+        await rig.gate.poll()
+
+        assert not rig.gate.dead
+        assert rig.renewals == 2
+
+    async def test_a_poll_during_the_trips_token_read_does_not_reopen_the_gate(self, rig, notices):
+        rig.token_updated_at = at(11, 0)
+        rig.build()
+        rig.during_read = rig.gate.poll  # the poll lands while the trip is still reading its baseline
+
+        await rig.gate.trip("rejected")
+
+        assert rig.gate.dead
+        assert rig.renewals == 0
+        await rig.gate.poll()
+        assert rig.gate.dead  # the same token is still stored
 
     async def test_a_failed_client_rebuild_keeps_the_gate_closed_and_retries(self, rig, notices):
         schwab = Recorder(rig.clock, [SchwabAuthError("rejected")] + [None] * 10)
         rig.cron.register(Job("bars", Every(30), schwab, needs_schwab=True))
-        rig.token_updated_at = at(12, 40)
+        rig.when(at(12, 40), lambda: setattr(rig, "token_updated_at", at(12, 40)))
         rig.renewal_error = RuntimeError("token row unreadable")
         rig.build()
         rig.when(at(13, 10), lambda: setattr(rig, "renewal_error", None))
