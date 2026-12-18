@@ -216,8 +216,10 @@ async def _sweep(
                 try:
                     fetched = await ladder.fetch(symbol)
                 except Exception as exc:
-                    # Only a dead token or a 429 gets out of the ladder; the 429 is Schwab failing.
-                    tally_outcome(tally, schwab_failure(exc))
+                    # A dead token or a 429 gets out of the ladder; the 429 is Schwab failing. Anything
+                    # else is a bug, which aborts the pass and is no verdict on Schwab.
+                    if (failure := schwab_failure(exc)) is not SchwabFailure.TRANSIENT:
+                        tally_outcome(tally, failure)
                     raise
             await _store(session_factory, clock, chain_pass, session, symbol, fetched)
             _count(report, tally, fetched)
