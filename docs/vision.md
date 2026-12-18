@@ -59,14 +59,14 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 - The Report, attached to every Alert and on demand with `/report TICKER`, including a Popularity-plus-price chart.
 - Track records and the rule for cutting Triggers.
 - The weekly Earnings preview, ranked by options-implied move, Popularity and past earnings reactions.
-- Export of all collected data (Popularity, the Universe, daily bars, options chains, earnings calendar with EPS estimates and actuals), never RocketStocks' judgments, to John's Claude through a read-only MCP server.
+- Export of all collected data (Popularity, the Universe, daily bars, options chains, earnings calendar with EPS estimates and actuals), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
 - The daily Universe snapshot, daily bars for every in-scope listing seeded back to 1990, the nightly full options chain sweep, and intraday polling.
 - `/setup` (channels, roles, Schwab sign-in) and Ops pings.
 - Paper trading, kept small (buy, sell, positions, Leaderboard), built after the core loop and treated as an experiment: it stays only if people use it.
 
 **Follow-up after v2:** a backtesting framework over v2's stored history (v1's backtesting is retired).
 
-**Out:** watchlists and watchlist alerts; gainers, losers, movers and other screeners or digests; on-demand public-data commands (quote, financials, fundamentals, analyst, ownership, insider, short interest, news, forecast, SEC filings); politician trades; technical breakout and momentum alerts; earnings reaction as an Alert type; max pain and IV rank as named features; EDGAR filing facts; fetching data on request for untracked stocks; delisted-ticker import; v1's research, scoring and classification tools; paper trading extras (pending orders, snapshots, roundups); AI-written reports inside the app; streaming; an auto-trader; a hosted multi-server bot.
+**Out:** watchlists and watchlist alerts; gainers, losers, movers and other screeners or digests; on-demand public-data commands (quote, financials, fundamentals, analyst, ownership, insider, short interest, news, forecast, SEC filings); politician trades; technical breakout and momentum alerts; earnings reaction as an Alert type; max pain and IV rank as named features; EDGAR filing facts; fetching data on request for untracked stocks; delisted-ticker import; v1's research, scoring and classification tools; paper trading extras (pending orders, snapshots, roundups); AI-written reports inside the app; an MCP server (Claude reads the API); streaming; an auto-trader; a hosted multi-server bot.
 
 **Kill test.** A capability stays only if it feeds a Trigger, feeds the Report, holds Alerts to account, or is on the keep-on-purpose list (paper trading; backtesting as a follow-up).
 It must also answer: who uses it, how often, which decision it changes, and what breaks without it.
@@ -104,8 +104,10 @@ It must also answer: who uses it, how often, which decision it changes, and what
   It never calls a vendor and never evaluates Triggers.
   Kept separate from ingest so a bot crash or redeploy never stops irreplaceable collection.
 - **Delivery:** ingest writes the Alert row and NOTIFYs in one transaction; the bot's sweep of unposted Alerts is the correctness mechanism; nothing posts twice.
-- **Reads:** one library (`rs_query`) shared by the bot, the Track record job and the read-only MCP server; no REST API.
-- **Per-service database roles** keep Schwab tokens away from the Discord-facing bot and give the MCP server a read-only role.
+- **serve** (long-running): the read-only HTTP API, reachable only on the home network or VPN, behind one static bearer key; per-stock JSON, every value with its As-of time and every gap labelled, never zeroed.
+  It never calls a vendor and serves no Alerts, Outcomes or Track records.
+- **Reads:** one library (`rs_query`) shared by the bot, the Track record job and serve.
+- **Per-service database roles** keep Schwab tokens away from the Discord-facing bot and give serve a read-only role.
 
 **Reliability** is defined by whether data can be fetched again:
 
@@ -150,7 +152,7 @@ Evidence paths below refer to tag `v2-foundation-archive-2026-10`.
 | Stream band and 1-minute bars | Slice 4 | Out | 15-minute polling keeps lead time without a connection to babysit | `architecture.md` "Data flow" |
 | Unwired stream and chain-scanner code | Kept for slice 4 | Delete | About 1,700 lines reachable only from tests and replay tools | `services/ingest/src/rs_ingest/{pipeline,aggregator,detector,chain_scanner,...}.py` |
 | Collection requests | Slice 3 pull path | Out | Whole-market collection means the Report never needs untracked data | `architecture.md` "Data flow" |
-| Data API | REST plus MCP in `serve` | Change | MCP only, read-only; `GET /v1/bars` has no consumer | `services/serve/src/rs_serve/bars.py` |
+| Data API | REST plus MCP in `serve` | Change | REST only, read-only, LAN or VPN; John's Claude, his scripts and other apps all speak HTTP, so one API serves them and MCP is not built | `services/serve/src/rs_serve/bars.py` |
 | EDGAR 8-K facts | In the facts block | Out | Your Claude fetches filings; one fewer vendor per Alert | `architecture.md` "Alert payload" |
 | Symbol master spans | Listing spans with recycled-ticker identity | Change | A daily Universe snapshot records membership by date with no span logic | `specs/02-symbol-master-eod-scan.md` |
 | Daily bar seed | From 1990 for every in-scope listing | Keep | John wants full depth for backtesting | spec 02 D-C |
@@ -158,7 +160,7 @@ Evidence paths below refer to tag `v2-foundation-archive-2026-10`.
 | Nightly chain sweep | Ladder, seven statuses, deadline, resume | Keep | Chains are irreplaceable; measured 502s and stale quotes justify it | `research/vendor-stack.md` "Measured Schwab facts" |
 | Ops notices | After 3 consecutive failures | Change | First failure plus recovery, per source | `architecture.md` "The ingest daemon" |
 | Ingest daemon, token gate, `/setup schwab` | Built | Keep | Exactly what unattended restarts and weekly sign-in need; rehearsals passed | issue #57 comments |
-| Per-service DB roles | Built | Keep | Protects tokens from the internet-facing bot; read-only MCP | `tools/migrate/src/rs_migrate/roles.py` |
+| Per-service DB roles | Built | Keep | Protects tokens from the internet-facing bot; read-only serve | `tools/migrate/src/rs_migrate/roles.py` |
 | Backup restore rehearsal | In every definition of done | Out of done | Backups are the operator's job | `docs/foundation/README.md` |
 | Auto-trader | Post-v2 follow-up | Out | Not in the vision | `charter.md` follow-ups |
 | v1 Popularity import | All history since 2025-06 | Narrow | 204-day hole in 2025; 2026-03-03 onward is near-complete | gap probe below |
@@ -187,7 +189,7 @@ Evidence paths below refer to tag `v2-foundation-archive-2026-10`.
 - **Specs:** spec 01 is archived.
   Spec 02 is superseded; its evidenced decisions (1990 seed, bar scope, rate budget and job order, split check, chain-size probe, resume, dead token mid-sweep, deadline, statuses, storage measurement, host-level disk alarm) feed milestone 3.
 - **`CLAUDE.md`, `CONTEXT.md`, memories:** the v2 section of `CLAUDE.md` shrinks to a pointer here; `CONTEXT.md` becomes the glossary above; project memories about the old plan and build process are rewritten or deleted.
-- **Code:** delete the unwired stream, chain-scanner and replay code; remove the `serve` service (REST route, API keys, client provisioning), since milestone 3 builds the MCP server; drop the EDGAR filing fact, keeping the EDGAR adapter only as the earnings-date fallback; rename to the glossary; strip plan citations; add a CI grep gate that fails on `ADR-NNNN`, `grilling #`, `slice N`, `attention` and `base_rate` in v2 source.
+- **Code:** delete the unwired stream, chain-scanner and replay code; remove the `serve` service (REST route, API keys, client provisioning), since milestone 3 rebuilds it on the collected data; drop the EDGAR filing fact, keeping the EDGAR adapter only as the earnings-date fallback; rename to the glossary; strip plan citations; add a CI grep gate that fails on `ADR-NNNN`, `grilling #`, `slice N`, `attention` and `base_rate` in v2 source.
 - **Branches and worktrees:** `slice-2/symbol-master-eod-scan`, `plan/v2-foundation`, `slice-1/attention-surge` and the `s1/*` branches are deleted locally and remotely once the tag exists; the 15 agent worktrees and `worktree-agent-*` branches are removed; `.claude/handoffs/` is cleared.
 - **Tracker:** slice-1 tracker #57 and the foundation map tickets are closed as superseded, linking this document.
 - **v1:** stays muted, collecting Popularity, until v2's Popularity poll runs on portainer; then it is stopped and its containers removed, freeing about 35 GB.
@@ -215,9 +217,9 @@ Each ends in something used; there are no dates.
 2. **Nightly sweep.**
    Daily Universe snapshot with the optionable flag; daily bars for every in-scope listing from 1990 with the split check; the full chain sweep with probes, ladder, Tombstones, deadline and resume; the earnings calendar (dates, EPS estimates and actuals) stored as collected history; real compressed growth measured against the disk.
    Done when a recorded evening and the next morning's open-interest pass finish inside their deadlines and compressed growth is measured against the disk; its use is observed in milestone 3.
-3. **John's research through MCP.**
-   A read-only MCP server over `rs_query` serving collected data for any stock: Popularity history, the Universe, daily bars, options chains and earnings dates; no Alerts, Outcomes or Track records.
-   Done when John's research agent, working from its own instructions, builds an analysis of a stock he picks from data pulled through MCP.
+3. **John's research through the API.**
+   The read-only `serve` API over `rs_query` serving collected data for any stock: Popularity history, the Universe, daily bars, options chains with their fetch records and earnings dates; no Alerts, Outcomes or Track records.
+   Done when John's research agent, working from its own instructions, builds an analysis of a stock he picks from data pulled through the API.
 4. **The Report.**
    `/report TICKER` and a Report in every Alert's thread: Popularity-plus-price chart, price and volume against Baseline and against the market, next earnings, past Alerts on the stock and the Track record.
    Done when friends open Reports from Alerts and on demand.
