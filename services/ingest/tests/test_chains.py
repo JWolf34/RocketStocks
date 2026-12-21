@@ -3,6 +3,7 @@ exchange calendar and the real Schwab chain adapter over a fake schwab-py client
 ladder (retry, expiry ranges, Tombstone), 400s and empty chains, resume, the deadline, the dead
 token, what earlier sessions left unrecorded and the sweep tally."""
 
+import asyncio
 from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
@@ -442,6 +443,55 @@ async def test_every_call_waits_on_the_shared_budget(session_factory):
     assert budget.waited == pytest.approx(2.0)
 
 
+class SlowSchwab(FakeSchwab):
+    """A Schwab that takes `latency` seconds to answer, and counts the calls in flight."""
+
+    def __init__(self, latency: float) -> None:
+        super().__init__()
+        self.latency = latency
+        self.in_flight = 0
+        self.peak_in_flight = 0
+
+    async def get_option_chain(self, symbol, *, contract_type=None, from_date=None, to_date=None):
+        self.in_flight += 1
+        self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(self.latency)
+            return await super().get_option_chain(
+                symbol, contract_type=contract_type, from_date=from_date, to_date=to_date
+            )
+        finally:
+            self.in_flight -= 1
+
+
+async def test_a_pass_runs_at_the_budget_when_each_call_takes_longer_than_the_spacing(session_factory):
+    # The real limiter, scaled down 50 times: 20 ms between calls (120 a minute) and 40 ms an answer
+    # (the recorded evening's second a call against a half-second spacing).
+    underlyings = tuple(f"S{n:03d}" for n in range(40))
+    await _universe(session_factory, underlyings)
+    schwab = SlowSchwab(latency=0.04)
+    loop = asyncio.get_running_loop()
+
+    started = loop.time()
+    report = await sweep_evening_chains(
+        session_factory=session_factory,
+        source=SchwabOptionChains(schwab),
+        limiter=RateLimiter(3000),
+        calendar=CALENDAR,
+        clock=FakeClock(NOW),
+        tally=SweepTally(),
+    )
+    elapsed = loop.time() - started
+
+    assert report.ok == len(underlyings)
+    assert schwab.peak_in_flight > 1
+    # At the budget the pass takes N calls times the spacing (0.8 s); one call at a time it takes
+    # N times the answer and the store (1.6 s and more).
+    assert elapsed < 0.8 * 1.3
+    for symbol in underlyings:
+        assert (await _record(session_factory, symbol)).status is FetchStatus.OK
+
+
 # --- resume -----------------------------------------------------------------------------------------
 
 
@@ -587,6 +637,41 @@ async def test_a_deadline_inside_a_ladder_tombstones_that_underlying_with_the_ca
     assert (record.status, record.attempts, record.contract_count) == (FetchStatus.FAILED, 3, 0)
     assert await _contract_rows(session_factory, "AAA") == 0
     assert report.past_deadline == 1
+
+
+async def test_calls_in_flight_at_the_deadline_are_recorded_and_only_unstarted_underlyings_have_no_attempts(
+    session_factory, monkeypatch
+):
+    monkeypatch.setattr("rs_ingest.chains.CONCURRENCY", 4)
+    underlyings = tuple(f"S{n:02d}" for n in range(20))
+    await _universe(session_factory, underlyings)
+    schwab = SlowSchwab(latency=0.01)
+    clock = FakeClock(DEADLINE - timedelta(minutes=1))
+    # The first answers arrive after the deadline: the four calls already asked are kept.
+    source = Ticking(SchwabOptionChains(schwab), clock, timedelta(minutes=5))
+
+    report = await _run(session_factory, schwab, clock, source=source)
+
+    assert schwab.peak_in_flight == 4
+    assert (report.ok, report.past_deadline, report.calls) == (4, 16, 4)
+    records = [await _record(session_factory, symbol) for symbol in underlyings]
+    assert len(records) == len(underlyings) and all(records)
+    assert sorted(r.attempts for r in records) == [0] * 16 + [1] * 4
+    assert {r.status for r in records if r.attempts} == {FetchStatus.OK}
+
+
+async def test_the_final_log_line_reports_the_pass_rate_in_chains_a_minute(session_factory, caplog):
+    await _universe(session_factory, ("AAA", "BBB", "CCC", "DDD"))
+    schwab = FakeSchwab()
+    clock = FakeClock(NOW)
+    source = Ticking(SchwabOptionChains(schwab), clock, timedelta(seconds=15))
+
+    with caplog.at_level("INFO", logger="rs_ingest.chains"):
+        report = await _run(session_factory, schwab, clock, source=source)
+
+    assert report.elapsed == timedelta(minutes=1)
+    assert report.chains_per_minute == pytest.approx(4.0)
+    assert "4.0 chains a minute" in caplog.records[-1].getMessage()
 
 
 async def test_a_missed_night_is_never_caught_up(session_factory):

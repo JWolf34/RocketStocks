@@ -27,11 +27,19 @@ and stores only each contract's open interest, named by the session it settled f
 session before the morning) in its own table; its deadline is that morning's open. A failed
 morning loses nothing, because the evening pass carries the same open interest a session later.
 
+Several underlyings are in flight at once, each worker fetching one underlying through the ladder
+and storing it before taking the next, so the pass runs at the shared budget and not at the pace of
+one call, one store and the next call. At the deadline a call already in flight finishes and is
+recorded (or, when its ladder needs another call, is a Tombstone with the attempts counted); only
+underlyings no worker had started are Tombstones with no attempts. A 429 or a dead token stops the
+workers from taking another underlying and the pass raises once those in flight have settled.
+
 The pass reports each of its own underlyings' outcomes into the `SweepTally` it is given, one
 entry per underlying (not per call), for the job to judge once the pass ends: above about 5% of
 the underlyings Tombstoned is Schwab failing. Earlier sessions' Tombstones are not counted.
 """
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -68,6 +76,9 @@ logger = logging.getLogger(__name__)
 LADDER_DAYS = (30, 180)
 # Calls spent on one request of the ladder (the whole chain, then each range): fetch, retry once.
 ATTEMPTS = 2
+# Underlyings fetched at once. The budget (120 calls a minute) spaces the calls, so this only has to
+# cover the calls Schwab takes to answer: a chain taking several seconds needs about ten in flight.
+CONCURRENCY = 16
 # Progress is logged this often during a long pass.
 PROGRESS_EVERY = 500
 # How far back a pass looks for earlier sessions' underlyings left with no record. A month covers
@@ -100,6 +111,14 @@ class ChainPassReport:
     # Tombstones written for underlyings earlier sessions of the pass left unrecorded; they are
     # not this pass's and are not judged with it.
     earlier_tombstones: int = 0
+    elapsed: timedelta = timedelta(0)
+
+    @property
+    def chains_per_minute(self) -> float | None:
+        """Underlyings the pass fetched (a Tombstone for the deadline made no call) a minute; None before any time passed."""
+        fetched = self.ok + self.empty + self.rejected + self.failed
+        minutes = self.elapsed.total_seconds() / 60
+        return fetched / minutes if minutes > 0 else None
 
 
 class _Rejected(Exception):
@@ -205,25 +224,49 @@ async def _sweep(
         "%s: %d optionable underlyings from the Universe of %s, %d already recorded, deadline %s",
         label, len(roster), header.snapshot_date, report.already_recorded, deadline,
     )
-    ladder = _Ladder(source, limiter, clock, deadline, session, report)
-    try:  # the partial report is worth logging when a 429 or a dead token ends the pass
-        for done, symbol in enumerate(todo):
-            if done and done % PROGRESS_EVERY == 0:
-                logger.info("%s: %d of %d underlyings done", label, done, len(todo))
-            if clock.now() >= deadline:
-                fetched = _Fetched(FetchStatus.FAILED, past_deadline=True)
-            else:
-                try:
-                    fetched = await ladder.fetch(symbol)
-                except Exception as exc:
-                    # A dead token or a 429 gets out of the ladder; the 429 is Schwab failing. Anything
-                    # else is a bug, which aborts the pass and is no verdict on Schwab.
-                    if (failure := schwab_failure(exc)) is not SchwabFailure.TRANSIENT:
-                        tally_outcome(tally, failure)
-                    raise
-            await _store(session_factory, clock, chain_pass, session, symbol, fetched)
+    started = clock.now()
+    pending = iter(todo)
+    failures: list[Exception] = []
+    handled = 0
+
+    async def work() -> None:
+        nonlocal handled
+        # A worker takes the next underlying only while no other worker has failed; `next` is not
+        # awaited, so no two workers take the same one.
+        for symbol in pending:
+            if failures:
+                return
+            try:
+                if clock.now() >= deadline:
+                    fetched = _Fetched(FetchStatus.FAILED, past_deadline=True)
+                else:
+                    try:
+                        fetched = await _Ladder(source, limiter, clock, deadline, session, report).fetch(symbol)
+                    except Exception as exc:
+                        # A dead token or a 429 gets out of the ladder; the 429 is Schwab failing. Anything
+                        # else is a bug, which aborts the pass and is no verdict on Schwab.
+                        if (failure := schwab_failure(exc)) is not SchwabFailure.TRANSIENT:
+                            tally_outcome(tally, failure)
+                        raise
+                await _store(session_factory, clock, chain_pass, session, symbol, fetched)
+            except Exception as exc:
+                failures.append(exc)
+                return
             _count(report, tally, fetched)
+            handled += 1
+            if handled % PROGRESS_EVERY == 0:
+                logger.info("%s: %d of %d underlyings done", label, handled, len(todo))
+
+    try:  # the partial report is worth logging when a 429 or a dead token ends the pass
+        async with asyncio.TaskGroup() as workers:
+            for _ in range(min(CONCURRENCY, len(todo))):
+                workers.create_task(work())
+        if failures:
+            for later in failures[1:]:
+                logger.error("%s: another worker also failed: %r", label, later)
+            raise failures[0]
     finally:
+        report.elapsed = clock.now() - started
         _log(label, report)
     return report
 
@@ -278,7 +321,10 @@ async def _slot_universe(universe: UniverseRepository, chain_pass: ChainPass, se
 
 
 class _Ladder:
-    """One underlying's calls: the whole chain, and when that fails twice its three expiry ranges."""
+    """One underlying's calls: the whole chain, and when that fails twice its three expiry ranges.
+
+    One instance per underlying, so underlyings in flight together never share an attempt count.
+    """
 
     def __init__(
         self,
@@ -299,7 +345,6 @@ class _Ladder:
 
     async def fetch(self, symbol: str) -> _Fetched:
         """The underlying's chain, or the Tombstone or rejection that explains why there is none."""
-        self._attempts = 0
         try:
             whole = await self._request(symbol, None, None)
             if whole is not None:
@@ -406,10 +451,11 @@ def _first_names(symbols: Sequence[str]) -> str:
 
 
 def _log(label: str, report: ChainPassReport) -> None:
+    rate = report.chains_per_minute
     logger.info(
         "%s: %d underlyings in the roster, %d already recorded, %d ok, %d empty, %d rejected, "
         "%d failed, %d past the deadline, %d contracts or open-interest rows stored, %d calls, "
-        "%d Tombstones for earlier sessions",
+        "%d Tombstones for earlier sessions, %s chains a minute over %s",
         label,
         report.roster,
         report.already_recorded,
@@ -421,4 +467,6 @@ def _log(label: str, report: ChainPassReport) -> None:
         report.contracts,
         report.calls,
         report.earlier_tombstones,
+        "no" if rate is None else f"{rate:.1f}",
+        report.elapsed,
     )
