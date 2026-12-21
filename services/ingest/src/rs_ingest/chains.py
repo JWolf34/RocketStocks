@@ -262,9 +262,10 @@ async def _sweep(
             for _ in range(min(CONCURRENCY, len(todo))):
                 workers.create_task(work())
         if failures:
-            for later in failures[1:]:
-                logger.error("%s: another worker also failed: %r", label, later)
-            raise failures[0]
+            for other in failures:
+                logger.error("%s: a worker failed: %r", label, other)
+            # Schwab's own failure (a dead token, a 429) is what the daemon acts on, so it is raised first.
+            raise min(failures, key=lambda exc: schwab_failure(exc) is SchwabFailure.TRANSIENT)
     finally:
         report.elapsed = clock.now() - started
         _log(label, report)

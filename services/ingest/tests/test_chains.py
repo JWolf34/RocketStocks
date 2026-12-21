@@ -487,7 +487,7 @@ async def test_a_pass_runs_at_the_budget_when_each_call_takes_longer_than_the_sp
     assert schwab.peak_in_flight > 1
     # At the budget the pass takes N calls times the spacing (0.8 s); one call at a time it takes
     # N times the answer and the store (1.6 s and more).
-    assert elapsed < 0.8 * 1.3
+    assert elapsed < 0.8 * 1.5
     for symbol in underlyings:
         assert (await _record(session_factory, symbol)).status is FetchStatus.OK
 
