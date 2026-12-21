@@ -3,11 +3,18 @@
 from datetime import date
 
 from fastapi import APIRouter, HTTPException
-from fastapi.exceptions import RequestValidationError
 
 from rs_domain import StoredDailyBar
 from rs_query import daily_bars
-from rs_serve.api import DatabaseSession, Envelope, ErrorBody, Meta, Ticker
+from rs_serve.api import (
+    DatabaseSession,
+    Envelope,
+    ErrorBody,
+    Meta,
+    Ticker,
+    asked_range,
+    reject_reversed_range,
+)
 
 router = APIRouter()
 
@@ -27,15 +34,10 @@ async def get_daily_bars(
     stored session up to `end`, so it returns that one bar. `adjusted` says whether a
     bar was split-adjusted when it was fetched.
     """
-    if start is not None and end is not None and start > end:
-        # The same 422 shape as a malformed date, which is what the schema declares.
-        raise RequestValidationError(
-            [{"type": "value_error", "loc": ("query", "start"), "msg": "start must not be after end"}]
-        )
+    reject_reversed_range(start, end)
     read = await daily_bars(session, symbol, start, end)
     if read is None:
-        asked = "".join(f" {word} {day}" for word, day in (("from", start), ("through", end)) if day)
-        raise HTTPException(404, f"no daily bars stored for {symbol}{asked}")
+        raise HTTPException(404, f"no daily bars stored for {symbol}{asked_range(start, end)}")
     return Envelope(
         data=read.bars,
         meta=BarsMeta(as_of=max(bar.fetched_at for bar in read.bars), start=read.start, end=read.end),

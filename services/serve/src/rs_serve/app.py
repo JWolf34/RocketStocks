@@ -15,7 +15,7 @@ from rs_serve import health
 from rs_serve.api import ErrorBody
 from rs_serve.auth import BearerKeyMiddleware
 from rs_serve.request_log import STATUS_CLASSES, RequestMiddleware
-from rs_serve.routes import bars, chains
+from rs_serve.routes import bars, chains, popularity, universe
 from rs_serve.settings import ServeSettings
 
 # The middleware enforces the key; this only declares it in the OpenAPI schema.
@@ -46,4 +46,6 @@ def create_app(settings: ServeSettings) -> FastAPI:
     app.include_router(health.router)
     app.include_router(bars.router, **_V1)
     app.include_router(chains.router, **_V1)
+    app.include_router(popularity.router, **_V1)
+    app.include_router(universe.router, **_V1)
     return app
