@@ -38,6 +38,7 @@ def create_app(settings: ServeSettings) -> FastAPI:
     app.state.engine = build_engine(settings.rs_db_url, pool_pre_ping=True)
     app.state.session_factory = build_session_factory(app.state.engine)
     app.state.health = HealthTracker("serve")
+    app.state.probe = None  # the health check's database query while one is in flight
     app.state.counters = dict.fromkeys(STATUS_CLASSES, 0)
     # The last added runs first: the request middleware wraps the key check.
     app.add_middleware(BearerKeyMiddleware, api_key=settings.api_key.get_secret_value())

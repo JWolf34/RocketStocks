@@ -93,21 +93,42 @@ async def test_a_dropped_database_connection_is_replaced(client, session_factory
     assert (await client.get("/v1/bars/AAA", headers=auth_headers)).status_code == 404
 
 
-async def test_a_hung_database_is_unhealthy(app, client, monkeypatch):
+async def test_a_hung_database_is_unhealthy_until_it_answers(app, client, monkeypatch):
+    answers = asyncio.Event()
+    probes = []
+
     class Hung:
+        """A query that neither returns nor can be cancelled until the server answers."""
+
+        def __init__(self):
+            probes.append(self)
+
         async def __aenter__(self):
-            await asyncio.sleep(60)
+            return self
 
         async def __aexit__(self, *exc):
             return None
 
+        async def execute(self, statement):
+            while not answers.is_set():
+                try:
+                    await answers.wait()
+                except asyncio.CancelledError:
+                    pass
+
     monkeypatch.setattr(health, "TIMEOUT_SECONDS", 0.01)
     app.state.session_factory = Hung
     with captured_ops_pings() as pings:
-        response = await client.get("/health")
+        first, second = await client.get("/health"), await client.get("/health")
+        assert len(probes) == 1  # the second check waited on the first's probe
+        answers.set()
+        recovered = await client.get("/health")
 
-    assert response.status_code == 503
-    assert pings == ["Serve database is failing (TimeoutError). See the serve logs."]
+    assert (first.status_code, second.status_code, recovered.status_code) == (503, 503, 200)
+    assert pings == [
+        "Serve database is failing (TimeoutError). See the serve logs.",
+        "Serve database recovered.",
+    ]
 
 
 async def test_each_request_is_logged_under_its_own_id(client, auth_headers, json_stream):
