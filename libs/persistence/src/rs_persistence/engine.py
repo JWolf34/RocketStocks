@@ -20,10 +20,15 @@ def psycopg_conninfo(sqlalchemy_url: str) -> str:
     return sqlalchemy_url.replace("+psycopg", "", 1)
 
 
-def build_engine(dsn: str) -> AsyncEngine:
+def build_engine(dsn: str, *, pool_pre_ping: bool = False) -> AsyncEngine:
+    """`pool_pre_ping` tests a pooled connection before use, so one the database has since
+    dropped is replaced instead of failing the request that draws it."""
     # hide_parameters: a DB error must not log bound values (Schwab token data).
     return create_async_engine(
-        dsn, connect_args={"options": "-c timezone=UTC"}, hide_parameters=True
+        dsn,
+        connect_args={"options": "-c timezone=UTC"},
+        hide_parameters=True,
+        pool_pre_ping=pool_pre_ping,
     )
 
 

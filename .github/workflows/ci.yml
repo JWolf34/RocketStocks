@@ -60,6 +60,7 @@ jobs:
           # Exercises the per-service roles step that follows the upgrade.
           RS_DB_PASSWORD_INGEST: ci-password-ingest-0000
           RS_DB_PASSWORD_BOT: ci-password-bot-000000
+          RS_DB_PASSWORD_SERVE: ci-password-serve-0000
         run: |
           uv run python -m rs_migrate upgrade
           uv run python -m rs_migrate check
@@ -107,6 +108,7 @@ jobs:
           RS_DB_PASSWORD=ci-smoke-superuser-0000
           RS_DB_PASSWORD_INGEST=ci-password-ingest-0000
           RS_DB_PASSWORD_BOT=ci-password-bot-000000
+          RS_DB_PASSWORD_SERVE=ci-password-serve-0000
           RS_EDGAR_USER_AGENT=RocketStocks ci@example.com
           EOF
 
@@ -114,7 +116,7 @@ jobs:
         run: $COMPOSE config -q
 
       - name: Build the image
-        run: $COMPOSE build migrate
+        run: $COMPOSE build
 
       # Starts timescaledb, waits for its healthcheck, then upgrades and applies the roles.
       - name: Run the migrate gate

@@ -66,7 +66,12 @@ class UniverseRepository:
     async def latest(self) -> UniverseSnapshot | None:
         """The latest Universe: every listing of the newest snapshot with its optionable flag
         and the snapshot's As-of; None before the first."""
-        header = await self.latest_header()
+        return await self.snapshot()
+
+    async def snapshot(self, day: date | None = None) -> UniverseSnapshot | None:
+        """The snapshot of `day` with its listings in symbol order, or the newest one when
+        `day` is omitted; None when there is none."""
+        header = await (self.latest_header() if day is None else self.header(day))
         if header is None:
             return None
         rows = await self._session.scalars(

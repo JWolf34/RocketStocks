@@ -1,7 +1,7 @@
 # Operations
 
 This is the operator's guide to running RocketStocks on the deploy VM.
-It covers deploying the stack, signing in to Schwab, the two rehearsals, the nightly sweep and the night that records it, day-to-day procedures, disk space, and what to back up and how to restore it.
+It covers deploying the stack, signing in to Schwab, serving the read API, the two rehearsals, the nightly sweep and the night that records it, day-to-day procedures, disk space, and what to back up and how to restore it.
 Each procedure lists the exact commands and what to expect.
 
 ## Conventions
@@ -28,16 +28,17 @@ Each procedure lists the exact commands and what to expect.
 ## Variables to set in production
 
 These are all in `.env.example` with a comment.
-Four need setting:
+These need setting:
 
 - `RS_BOT_ADMIN_USER_ID`: set it to your own Discord user id.
   Without it, token-age DMs go to the Discord application's owner, who may not be the guild owner, and only the guild owner may run `/setup schwab`.
   `/setup` is hidden from everyone but server administrators, so the operator also needs the Administrator permission (see "Discord permissions and role pings").
 - `RS_BOT_ALERT_CHANNEL_ID`: the private channel Alerts post to.
 - `RS_OPS_WEBHOOK_URL`: a webhook on a private ops channel.
-  Ingest and the bot both read it.
+  Ingest, the bot and serve all read it.
   Unset, Ops pings are only logged at ERROR.
 - `RS_EDGAR_USER_AGENT`: required by ingest, for example `RocketStocks you@example.com`.
+- `RS_DB_PASSWORD_SERVE`, `RS_SERVE_API_KEY` and `RS_SERVE_BIND`: serve's database password, API key and address (see "The read API (serve)").
 
 Optional tunables you may touch during the rehearsals: `RS_BOT_POST_MAX_ATTEMPTS` (default 5), `RS_BOT_SWEEP_SECONDS` (60), `RS_INGEST_AUTH_POLL_SECONDS` (15), `RS_INGEST_TOKEN_POLL_SECONDS` (60).
 Compose passes each one through only when it is set in `.env` or the shell.
@@ -67,7 +68,7 @@ Compose passes each one through only when it is set in `.env` or the shell.
    $COMPOSE up -d --wait
    $COMPOSE ps
    ```
-   `ingest` and `bot` must be `healthy`.
+   `ingest`, `bot` and `serve` must be `healthy`.
    Ingest starts with no Schwab token, so it pauses Schwab jobs and sends one Ops ping; the Popularity poll keeps running.
    Do the Schwab sign-in next.
 6. Confirm the poll is writing:
@@ -87,16 +88,17 @@ Take a backup first (see "How to back up"): migrations change stored rows.
 ```
 git fetch && git checkout <branch> && git pull
 $COMPOSE build
-$COMPOSE stop ingest bot
+$COMPOSE stop ingest bot serve
 $COMPOSE run --rm migrate
 $COMPOSE run --rm --no-deps migrate python -m rs_migrate check
 $COMPOSE up -d --wait
 $COMPOSE ps
 ```
-Ingest and the bot stop before the migrations so neither writes against a schema it does not know.
+Ingest, the bot and serve stop before the migrations so none uses a schema it does not know.
+A `.env` written before serve existed needs `RS_DB_PASSWORD_SERVE` and `RS_SERVE_API_KEY` first (see "The read API (serve)"); without the password, compose refuses every command.
 If the build fails with "Workspace member ... is missing a `pyproject.toml`", a package removed upstream left its directory behind holding ignored files such as `__pycache__`; `git clean -fdX -- libs services tools` clears ignored files under those three directories only (never run it at the root, where `.env` is ignored too).
 If `migrate` fails, its log names the problem and nothing has started on the new schema; fix it, or restore the backup and start the previous version again.
-`check` must print nothing, and `ingest` and `bot` must be `healthy`.
+`check` must print nothing, and `ingest`, `bot` and `serve` must be `healthy`.
 A poll boundary missed while ingest was stopped is caught up once it starts, if it is the one boundary before the current one; older ones are lost.
 
 The compose file was named `docker-compose.v2.yml` before v1 was removed.
@@ -129,7 +131,7 @@ $COMPOSE up -d timescaledb
 psql -X -c "ALTER EXTENSION timescaledb UPDATE"
 psql -c "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
 $COMPOSE run --rm migrate
-$COMPOSE restart ingest bot
+$COMPOSE restart ingest bot serve
 ```
 `ALTER EXTENSION ... UPDATE` must be the first statement in a fresh session, which `psql -X -c` is.
 `extversion` must equal the version in the image tag.
@@ -202,6 +204,64 @@ Ingest notices the new token on its next token poll (`RS_INGEST_TOKEN_POLL_SECON
 
 The Schwab refresh token lives seven days.
 The bot DMs you at 24 hours and 6 hours before it expires; re-run `/setup schwab` then.
+
+## The read API (serve)
+
+`serve` is a read-only HTTP API over the collected data, on port 8400, for the home network or VPN only.
+It connects as the database role `rs_serve`, which can read the collected tables and nothing else: no Alerts, Outcomes, Track records or Schwab tables.
+It has no TLS and no rate limits, so it must never be reachable from the internet.
+
+### Set the key and the bind address
+
+1. Add to `.env`, each value generated on the VM:
+   ```
+   RS_DB_PASSWORD_SERVE=<openssl rand -hex 24>
+   RS_SERVE_API_KEY=<openssl rand -hex 32>
+   RS_SERVE_BIND=<this VM's LAN or Tailscale address>
+   ```
+   Without `RS_SERVE_BIND` the API listens on `127.0.0.1` and only the VM itself can call it.
+   Use an interface address, never `0.0.0.0`: ports Docker publishes bypass the host firewall (`ufw`), so the bind address is what keeps others out.
+2. Apply it:
+   ```
+   $COMPOSE up -d --wait
+   $COMPOSE ps serve
+   ```
+   `serve` must be `healthy`.
+   It restarts over and over if the key is missing, shorter than 16 characters, or not printable ASCII without spaces.
+   `$COMPOSE logs serve` shows `invalid configuration` with the rule the key must meet, the same line for each case, so it does not say which one it is.
+3. From another machine on the network, with `KEY` holding the key:
+   ```
+   curl -s -H "Authorization: Bearer $KEY" "http://<bind address>:8400/v1/bars/SPY"
+   ```
+   It returns the latest stored SPY bar as `data` plus `meta`.
+
+Every route needs the key, the OpenAPI schema (`/openapi.json`) and the docs page (`/docs`) included; only `/health` is open.
+A browser opening `/docs` sends no key and gets a 401, so fetch the schema with `curl` as above.
+
+`/v1/earnings/{ticker}` serves only stored calendar snapshots and computes no EDGAR estimate.
+While Nasdaq blocks scripted clients, `earnings_snapshot` stores nothing, so the route has no new snapshots to serve.
+Without a `snapshot_date` it reads the latest `nightly` snapshot stored before the block, with its As-of in `meta.as_of`, and returns 404 "no earnings snapshot" if there is none or it does not list the ticker.
+
+### Rotate the key
+
+1. Replace `RS_SERVE_API_KEY` in `.env` with a new `openssl rand -hex 32`.
+2. `$COMPOSE up -d --wait serve` recreates the container with it.
+3. Give the new key to every caller.
+   The old one now gets a 401.
+
+### Check it is unreachable from outside the network
+
+1. On the VM, see what the port is bound to:
+   ```
+   $COMPOSE port serve 8400
+   ```
+   It must print the address in `RS_SERVE_BIND`, not `0.0.0.0`.
+2. Confirm your router forwards no port to 8400 on the VM.
+3. From a device outside the network and off the VPN, such as a phone on mobile data, try both the VM's LAN or Tailscale address and your home's public address:
+   ```
+   curl -m 10 http://<address>:8400/health
+   ```
+   Both must fail to connect.
 
 ## Imported v1 Popularity
 
@@ -745,12 +805,13 @@ If a pass was missed (the stack down, a dead token past the deadline), its under
 
 ### Logs, metrics and health
 
-- Logs are JSON on stdout: `$COMPOSE logs -f ingest bot`.
+- Logs are JSON on stdout: `$COMPOSE logs -f ingest bot serve`.
   Each record carries `service` and a `correlation_id`.
-- Metrics are on `127.0.0.1:9090` (ingest) and `127.0.0.1:9091` (bot).
+- Metrics are on `127.0.0.1:9090` (ingest), `127.0.0.1:9091` (bot) and `127.0.0.1:9092` (serve).
 - Health: `$COMPOSE ps`.
   Ingest's check reads the loop heartbeat from its metrics, so a hung loop turns it unhealthy; `RS_INGEST_HEALTH_MAX_AGE_SECONDS` sets the limit.
   The bot's check probes its metrics port.
+  Serve's check calls `/health`, which fails when the database does not answer.
 
 ### Ops pings to expect
 
@@ -782,6 +843,7 @@ Which pings to expect, by cause:
   Undelivered Alerts stay queued and the sweep retries them; one older than an hour when Discord returns is recorded as stale and not posted.
 - `Ingest job <name> is failing (<type>)` and `Ingest job <name> recovered.`: a job failed for a reason that is not a source, such as the database being down or a bug.
   It pings on its first failure, not after several, and once when the job next succeeds.
+- `Serve database is failing (<type>)` and `Serve database recovered.`: serve's health check could not reach the database, then could again.
 - `Schwab token is dead ...` and `Schwab token renewed ...`: see "Schwab sign-in" and the token-expiry rehearsal.
   A dead token, or no token stored, has these pings only; it does not also send `Schwab is failing`.
 - `Alert #<id> ... failed to post after N attempts ...`: the procedure above.
