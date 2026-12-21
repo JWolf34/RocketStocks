@@ -68,6 +68,7 @@ root_packages = [
     "rs_observability",
     "rs_persistence",
     "rs_query",
+    "rs_serve",
     "rs_sources",
 ]
 
@@ -83,6 +84,7 @@ forbidden_modules = [
     "rs_observability",
     "rs_persistence",
     "rs_query",
+    "rs_serve",
     "rs_sources",
 ]
 
@@ -97,6 +99,7 @@ forbidden_modules = [
     "rs_observability",
     "rs_persistence",
     "rs_query",
+    "rs_serve",
     "rs_sources",
 ]
 
@@ -111,18 +114,24 @@ source_modules = [
     "rs_query",
     "rs_sources",
 ]
-forbidden_modules = ["rs_bot", "rs_ingest", "rs_migrate"]
+forbidden_modules = ["rs_bot", "rs_ingest", "rs_migrate", "rs_serve"]
 
 [[tool.importlinter.contracts]]
 name = "services never import each other"
 type = "independence"
-modules = ["rs_bot", "rs_ingest"]
+modules = ["rs_bot", "rs_ingest", "rs_serve"]
 
 [[tool.importlinter.contracts]]
 name = "rs_bot never imports rs_sources"
 type = "forbidden"
 source_modules = ["rs_bot"]
 forbidden_modules = ["rs_sources"]
+
+[[tool.importlinter.contracts]]
+name = "rs_serve never imports rs_ingest, rs_bot or rs_sources"
+type = "forbidden"
+source_modules = ["rs_serve"]
+forbidden_modules = ["rs_bot", "rs_ingest", "rs_sources"]
 
 [[tool.importlinter.contracts]]
 name = "rs_query reads through rs_domain and rs_persistence only"
@@ -134,5 +143,6 @@ forbidden_modules = [
     "rs_ingest",
     "rs_migrate",
     "rs_observability",
+    "rs_serve",
     "rs_sources",
 ]
