@@ -3,9 +3,11 @@
 """
 
 from collections.abc import AsyncIterator
+from datetime import date
 from typing import Annotated
 
 from fastapi import Depends, Request
+from fastapi.exceptions import RequestValidationError
 from pydantic import AfterValidator, BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +24,20 @@ def _normalise_ticker(value: str) -> str:
 
 # A ticker or symbol as the Universe spells it (class shares with a dot, `BRK.B`), in any case.
 Ticker = Annotated[str, AfterValidator(_normalise_ticker)]
+
+
+def reject_reversed_range[BoundT: date](start: BoundT | None, end: BoundT | None) -> None:
+    """A 422 for `start` after `end`, in the shape of a malformed one, which is what the
+    schema declares."""
+    if start is not None and end is not None and start > end:
+        raise RequestValidationError(
+            [{"type": "value_error", "loc": ("query", "start"), "msg": "start must not be after end"}]
+        )
+
+
+def asked_range(start: date | None, end: date | None) -> str:
+    """The requested bounds as the tail of a 404's reason."""
+    return "".join(f" {word} {bound.isoformat()}" for word, bound in (("from", start), ("through", end)) if bound)
 
 
 async def _database_session(request: Request) -> AsyncIterator[AsyncSession]:
