@@ -26,19 +26,21 @@ async def ticker_earnings(
     """`ticker`'s rows in the snapshot dated `snapshot_date`, by report date; None when
     nothing is stored there.
 
-    An omitted date is that of the latest nightly snapshot, whether or not it lists
-    the ticker: a backfill is history, never "the latest". A date holds the rows of
-    every origin, each labelled with its own.
+    An omitted date reads the latest nightly snapshot alone, whether or not it lists
+    the ticker: a backfill is history, never "the latest". A named date holds the rows
+    of every origin, each labelled with its own.
     """
+    origins = tuple(EarningsOrigin)
     if snapshot_date is None:
+        origins = (EarningsOrigin.NIGHTLY,)
         snapshot_date = await EarningsSnapshotRepository(session).latest_snapshot_date(EarningsOrigin.NIGHTLY)
         if snapshot_date is None:
             return None
     rows = await session.scalars(
         select(EarningsSnapshotRow)
         .where(
-            # Every origin, named so the read uses the primary key, which starts with it.
-            EarningsSnapshotRow.origin.in_([origin.value for origin in EarningsOrigin]),
+            # Named even when it is every origin: the primary key starts with it.
+            EarningsSnapshotRow.origin.in_([origin.value for origin in origins]),
             EarningsSnapshotRow.snapshot_date == snapshot_date,
             EarningsSnapshotRow.ticker == ticker,
         )

@@ -238,7 +238,8 @@ Every route needs the key, the OpenAPI schema (`/openapi.json`) and the docs pag
 A browser opening `/docs` sends no key and gets a 401, so fetch the schema with `curl` as above.
 
 `/v1/earnings/{ticker}` serves only stored calendar snapshots and computes no EDGAR estimate.
-While Nasdaq blocks scripted clients, `earnings_snapshot` stores nothing, so the route has no new snapshots to serve: it returns 404 "no earnings snapshot" where none was ever stored, and otherwise the last one stored, with its As-of in `meta.as_of`.
+While Nasdaq blocks scripted clients, `earnings_snapshot` stores nothing, so the route has no new snapshots to serve.
+Without a `snapshot_date` it reads the latest `nightly` snapshot stored before the block, with its As-of in `meta.as_of`, and returns 404 "no earnings snapshot" if there is none or it does not list the ticker.
 
 ### Rotate the key
 

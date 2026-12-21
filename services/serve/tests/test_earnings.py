@@ -53,6 +53,7 @@ async def seeded(session_factory):
                 # A backfill stored after the latest nightly snapshot, and one on a nightly date.
                 _row("AAA", BACKFILLED, PAST_REPORT, origin=EarningsOrigin.BACKFILL),
                 _row("AAA", OLDER, PAST_REPORT, origin=EarningsOrigin.BACKFILL),
+                _row("AAA", LATEST, PAST_REPORT, origin=EarningsOrigin.BACKFILL),
             ]
         )
         await s.commit()
@@ -97,6 +98,12 @@ async def test_the_read_and_the_default_is_the_latest_nightly_snapshot(client, s
         ],
         "meta": {"as_of": "2026-07-09T00:30:00Z", "snapshot_date": "2026-07-08"},
     }
+
+
+async def test_a_named_date_that_is_the_latest_also_reads_its_backfill_rows(client, seeded, auth_headers):
+    response = await _get(client, auth_headers, snapshot_date="2026-07-08")
+
+    assert [row["origin"] for row in response.json()["data"]] == ["nightly", "backfill", "nightly"]
 
 
 async def test_a_named_date_reads_that_snapshot_with_each_origin(client, seeded, auth_headers):

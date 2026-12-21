@@ -22,8 +22,8 @@ async def get_earnings(
     """The ticker's rows in one stored snapshot of the earnings calendar, by report date.
 
     A snapshot records what the calendar said on `snapshot_date`; nothing is estimated.
-    An omitted `snapshot_date` is the latest nightly snapshot. `origin` says whether a
-    row came from a nightly snapshot or the one-time backfill of history.
+    An omitted `snapshot_date` reads the latest nightly snapshot alone. `origin` says whether
+    a row came from a nightly snapshot or the one-time backfill of history.
     `fiscal_quarter` is the month the quarter ends (`YYYY-MM`), `surprise_pct` is a
     percent, and a value the calendar did not have is null.
     """
