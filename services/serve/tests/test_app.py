@@ -1,8 +1,10 @@
 """What holds for every route: the key, the health check, correlation IDs, clean 500s."""
 
+import asyncio
 import uuid
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from rs_observability.testing import (
@@ -11,6 +13,7 @@ from rs_observability.testing import (
     json_records,
 )
 from rs_persistence import build_engine
+from rs_serve import health
 
 
 @pytest.fixture
@@ -74,6 +77,37 @@ async def test_a_lost_database_is_unhealthy_and_pings_once_each_way(app, client)
         "Serve database is failing (OperationalError). See the serve logs.",
         "Serve database recovered.",
     ]
+
+
+async def test_a_dropped_database_connection_is_replaced(client, session_factory, auth_headers):
+    assert (await client.get("/health")).status_code == 200
+    # What a database restart does to the pooled connection.
+    async with session_factory() as s:
+        await s.execute(
+            text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+        )
+
+    assert (await client.get("/v1/bars/AAA", headers=auth_headers)).status_code == 404
+
+
+async def test_a_hung_database_is_unhealthy(app, client, monkeypatch):
+    class Hung:
+        async def __aenter__(self):
+            await asyncio.sleep(60)
+
+        async def __aexit__(self, *exc):
+            return None
+
+    monkeypatch.setattr(health, "TIMEOUT_SECONDS", 0.01)
+    app.state.session_factory = Hung
+    with captured_ops_pings() as pings:
+        response = await client.get("/health")
+
+    assert response.status_code == 503
+    assert pings == ["Serve database is failing (TimeoutError). See the serve logs."]
 
 
 async def test_each_request_is_logged_under_its_own_id(client, auth_headers, json_stream):

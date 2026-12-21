@@ -19,8 +19,8 @@ def test_defaults_to_loopback_and_hides_the_key(monkeypatch):
     assert KEY not in repr(settings)
 
 
-# Compose passes an unset key through as "".
-@pytest.mark.parametrize("key", ["", "too-short", "has a space in the key", "non-ascii-kéy-000000"])
+# Compose passes an unset key through as "", and .env.example's placeholder must not serve.
+@pytest.mark.parametrize("key", ["", "generate_me", "too-short", "has a space in the key", "non-ascii-kéy-000000"])
 def test_an_unusable_key_is_refused_without_being_echoed(monkeypatch, key):
     with pytest.raises(ValidationError, match="RS_SERVE_API_KEY") as raised:
         _settings(monkeypatch, key)

@@ -134,6 +134,12 @@ async def test_an_unusable_range_is_a_422(client, seeded, auth_headers, params):
     assert response.json()["detail"][0]["loc"] == ["query", "start"]
 
 
+async def test_an_unprintable_symbol_is_a_422(client, seeded, auth_headers):
+    response = await _get(client, auth_headers, "A%00")
+
+    assert response.status_code == 422
+
+
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong-key-wrong-key"}])
 async def test_a_missing_or_wrong_key_is_a_401(client, seeded, headers):
     response = await client.get("/v1/bars/AAA", headers=headers)

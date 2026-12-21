@@ -34,7 +34,8 @@ def create_app(settings: ServeSettings) -> FastAPI:
         await app.state.engine.dispose()
 
     app = FastAPI(title="RocketStocks", lifespan=lifespan)
-    app.state.engine = build_engine(settings.rs_db_url)
+    # Pre-ping: after a database restart the first request must not fail on a dead connection.
+    app.state.engine = build_engine(settings.rs_db_url, pool_pre_ping=True)
     app.state.session_factory = build_session_factory(app.state.engine)
     app.state.health = HealthTracker("serve")
     app.state.counters = dict.fromkeys(STATUS_CLASSES, 0)

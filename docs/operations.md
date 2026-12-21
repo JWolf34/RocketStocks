@@ -28,16 +28,17 @@ Each procedure lists the exact commands and what to expect.
 ## Variables to set in production
 
 These are all in `.env.example` with a comment.
-Four need setting:
+These need setting:
 
 - `RS_BOT_ADMIN_USER_ID`: set it to your own Discord user id.
   Without it, token-age DMs go to the Discord application's owner, who may not be the guild owner, and only the guild owner may run `/setup schwab`.
   `/setup` is hidden from everyone but server administrators, so the operator also needs the Administrator permission (see "Discord permissions and role pings").
 - `RS_BOT_ALERT_CHANNEL_ID`: the private channel Alerts post to.
 - `RS_OPS_WEBHOOK_URL`: a webhook on a private ops channel.
-  Ingest and the bot both read it.
+  Ingest, the bot and serve all read it.
   Unset, Ops pings are only logged at ERROR.
 - `RS_EDGAR_USER_AGENT`: required by ingest, for example `RocketStocks you@example.com`.
+- `RS_DB_PASSWORD_SERVE`, `RS_SERVE_API_KEY` and `RS_SERVE_BIND`: serve's database password, API key and address (see "The read API (serve)").
 
 Optional tunables you may touch during the rehearsals: `RS_BOT_POST_MAX_ATTEMPTS` (default 5), `RS_BOT_SWEEP_SECONDS` (60), `RS_INGEST_AUTH_POLL_SECONDS` (15), `RS_INGEST_TOKEN_POLL_SECONDS` (60).
 Compose passes each one through only when it is set in `.env` or the shell.
@@ -130,7 +131,7 @@ $COMPOSE up -d timescaledb
 psql -X -c "ALTER EXTENSION timescaledb UPDATE"
 psql -c "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
 $COMPOSE run --rm migrate
-$COMPOSE restart ingest bot
+$COMPOSE restart ingest bot serve
 ```
 `ALTER EXTENSION ... UPDATE` must be the first statement in a fresh session, which `psql -X -c` is.
 `extversion` must equal the version in the image tag.

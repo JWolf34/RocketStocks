@@ -4,6 +4,7 @@ Healthy means the database answers. Losing it pings the operator once, and once
 more when it is back.
 """
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
@@ -14,6 +15,8 @@ from rs_serve.auth import HEALTH_PATH
 logger = logging.getLogger(__name__)
 
 SUBJECT = "Serve database"
+# Under the container check's own 5 seconds, so a hung database is still reported.
+TIMEOUT_SECONDS = 3.0
 
 router = APIRouter()
 
@@ -22,7 +25,7 @@ router = APIRouter()
 async def health(request: Request) -> dict[str, str]:
     tracker = request.app.state.health
     try:
-        async with request.app.state.session_factory() as session:
+        async with asyncio.timeout(TIMEOUT_SECONDS), request.app.state.session_factory() as session:
             await session.execute(text("SELECT 1"))
     except Exception as exc:
         logger.warning("database unreachable", exc_info=exc)

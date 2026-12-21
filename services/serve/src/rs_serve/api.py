@@ -13,7 +13,11 @@ from rs_domain import UtcDatetime
 
 
 def _normalise_ticker(value: str) -> str:
-    return value.strip().upper()
+    ticker = value.strip().upper()
+    # No listing has one, and the database rejects a NUL byte with an error.
+    if not ticker.isprintable():
+        raise ValueError("not a ticker: it has unprintable characters")
+    return ticker
 
 
 # A ticker or symbol as the Universe spells it (class shares with a dot, `BRK.B`), in any case.
