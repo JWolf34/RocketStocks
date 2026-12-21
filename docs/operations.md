@@ -237,6 +237,9 @@ It has no TLS and no rate limits, so it must never be reachable from the interne
 Every route needs the key, the OpenAPI schema (`/openapi.json`) and the docs page (`/docs`) included; only `/health` is open.
 A browser opening `/docs` sends no key and gets a 401, so fetch the schema with `curl` as above.
 
+`/v1/earnings/{ticker}` serves only stored calendar snapshots and computes no EDGAR estimate.
+While Nasdaq blocks scripted clients, `earnings_snapshot` stores nothing, so the route has no new snapshots to serve: it returns 404 "no earnings snapshot" where none was ever stored, and otherwise the last one stored, with its As-of in `meta.as_of`.
+
 ### Rotate the key
 
 1. Replace `RS_SERVE_API_KEY` in `.env` with a new `openssl rand -hex 32`.
