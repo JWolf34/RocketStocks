@@ -1,19 +1,20 @@
-# The stack: TimescaleDB + one-shot migrate gate + ingest and bot, all
+# The stack: TimescaleDB + one-shot migrate gate + ingest, bot and serve, all
 # from one shared image (Dockerfile). The project name below is load-bearing:
 # it prefixes the volume, so changing it detaches a running deploy from its data.
 #
 # Interpolated from .env (every variable is documented in .env.example):
 # RS_DB_PASSWORD (the superuser; migrate only, and the host-side RS_DB_URL for
-# local tools), RS_DB_PASSWORD_INGEST / _BOT (per-service
+# local tools), RS_DB_PASSWORD_INGEST / _BOT / _SERVE (per-service
 # roles, created by migrate; URL-safe because they are interpolated into DSNs
 # unencoded), SCHWAB_API_KEY, SCHWAB_API_SECRET, RS_EDGAR_USER_AGENT,
 # RS_BOT_DISCORD_TOKEN, RS_BOT_ALERT_CHANNEL_ID, RS_BOT_ADMIN_USER_ID,
-# RS_OPS_WEBHOOK_URL. Optional tunables (RS_LOG_*, RS_INGEST_*, RS_BOT_*,
-# RS_OPS_*) are listed with no value: they reach a container only when set in
+# RS_OPS_WEBHOOK_URL, RS_SERVE_API_KEY, RS_SERVE_BIND. Optional tunables
+# (RS_LOG_*, RS_INGEST_*, RS_BOT_*, RS_OPS_*) are listed with no value: they reach a container only when set in
 # .env or the shell, otherwise the service default applies.
 #
-# Metrics side-ports (9090 ingest, 9091 bot) are published 127.0.0.1-only: the
-# operator scrapes them from the host. Not scraped in-compose.
+# Metrics side-ports (9090 ingest, 9091 bot, 9092 serve) are published
+# 127.0.0.1-only: the operator scrapes them from the host. Not scraped in-compose.
+# serve's API (8400) is the one port published on a chosen address, RS_SERVE_BIND.
 
 name: rocketstocks-v2
 
@@ -64,6 +65,7 @@ services:
       <<: *app-env
       RS_DB_PASSWORD_INGEST: ${RS_DB_PASSWORD_INGEST:?set RS_DB_PASSWORD_INGEST in .env}
       RS_DB_PASSWORD_BOT: ${RS_DB_PASSWORD_BOT:?set RS_DB_PASSWORD_BOT in .env}
+      RS_DB_PASSWORD_SERVE: ${RS_DB_PASSWORD_SERVE:?set RS_DB_PASSWORD_SERVE in .env}
     restart: "no"
     depends_on:
       timescaledb:
@@ -132,6 +134,34 @@ services:
       RS_OPS_TIMEOUT_SECONDS:
     ports:
       - "127.0.0.1:9091:9091"
+
+  serve:
+    <<: *app
+    command: ["python", "-m", "rs_serve"]
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://127.0.0.1:8400/health", timeout=5)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    environment:
+      <<: *app-env
+      RS_DB_URL: postgresql+psycopg://rs_serve:${RS_DB_PASSWORD_SERVE}@timescaledb:5432/rocketstocks
+      # Unset, serve alone refuses to start; the rest of the stack is unaffected.
+      RS_SERVE_API_KEY: ${RS_SERVE_API_KEY:-}
+      # Every container address: who can reach it is decided by the published port.
+      RS_SERVE_HOST: 0.0.0.0
+      RS_OPS_WEBHOOK_URL: ${RS_OPS_WEBHOOK_URL:-}
+      RS_OPS_DEDUP_WINDOW_SECONDS:
+      RS_OPS_TIMEOUT_SECONDS:
+    ports:
+      - "${RS_SERVE_BIND:-127.0.0.1}:8400:8400"
+      - "127.0.0.1:9092:9092"
 
 volumes:
   timescale_data:
