@@ -92,6 +92,11 @@ async def seeded(session_factory):
         await repository.store_open_interest(
             _record(ChainPass.MORNING, "MORN", FIRST, status=FetchStatus.EMPTY, count=0)
         )
+        # The morning lags the evening: its latest session is the earlier one.
+        await repository.store(_record(ChainPass.EVENING, "LAG", status=FetchStatus.EMPTY, count=0))
+        await repository.store_open_interest(
+            _record(ChainPass.MORNING, "LAG", FIRST, status=FetchStatus.EMPTY, count=0)
+        )
         await s.commit()
 
 
@@ -165,7 +170,7 @@ async def test_an_omitted_session_is_the_latest_swept(client, seeded, auth_heade
 
 
 async def test_the_latest_session_is_the_pass_s_own(client, seeded, auth_headers):
-    response = await _get(client, auth_headers, "open-interest", "MORN")
+    response = await _get(client, auth_headers, "open-interest", "LAG")
 
     assert response.json()["meta"]["session_date"] == "2026-07-06"
 
