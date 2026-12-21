@@ -537,7 +537,9 @@ It starts at 18:05 ET over the latest Universe stored when it starts, which is l
 Its deadline is 19:00 ET, because Schwab resets the session's volume to zero between 19:00 and 21:00 ET (`docs/reference/schwab-facts.md`).
 A chain that Schwab will not serve whole goes down a ladder: fetch, retry once, split into three expiry ranges (the last open-ended), retry each, then a Tombstone.
 A 400 or an empty chain is recorded at once and never retried.
-Anything unfetched at the deadline is a Tombstone with no attempts.
+Sixteen underlyings are in flight at once, so the pass runs at the shared 120-a-minute budget and not at the pace of one call at a time.
+The expected evening is about 45 minutes for about 5,400 chains (from 18:05 to about 18:50 ET), and the morning the same; the pass's last log line ends `N chains a minute over <duration>`, which should read close to 120.
+At the deadline a call already in flight finishes and is recorded (or is a Tombstone with its attempts counted when its ladder needs another call); only underlyings never started are Tombstones with no attempts.
 
 **The morning pass** starts at 07:00 ET, once open interest has settled, runs the same ladder over the same roster and stores only open interest in `option_open_interest`, under the session it settled for (the last session before the morning).
 Its deadline is the 09:30 ET open.
