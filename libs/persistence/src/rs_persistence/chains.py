@@ -159,6 +159,16 @@ class ChainRepository:
         row = await self._session.get(ChainFetchRow, (session_date, chain_pass.value, underlying))
         return None if row is None else _record_from_row(row)
 
+    async def latest_record(self, chain_pass: ChainPass, underlying: str) -> ChainFetchRecord | None:
+        """The pass's record of the underlying for its latest session, Tombstones included."""
+        row = await self._session.scalar(
+            select(ChainFetchRow)
+            .where(ChainFetchRow.chain_pass == chain_pass.value, ChainFetchRow.underlying == underlying)
+            .order_by(ChainFetchRow.session_date.desc())
+            .limit(1)
+        )
+        return None if row is None else _record_from_row(row)
+
     async def contracts(self, session_date: date, underlying: str) -> list[OptionContract]:
         """The stored chain of one underlying for a session, ordered by expiry, strike and side."""
         rows = await self._session.scalars(
