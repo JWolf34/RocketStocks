@@ -17,7 +17,7 @@ Python is pinned to 3.13 (`.python-version`).
 
 ```
 libs/       # shared libraries: domain, persistence, query, observability, analysis, sources
-services/   # long-running daemons: ingest, bot
+services/   # long-running daemons: ingest, bot, serve
 tools/      # one-shot CLIs: migrate
 scripts/    # CI gates, acceptance scripts and the selector calibration
 ```
@@ -72,12 +72,13 @@ RS_DB_URL=postgresql+psycopg://... .venv/bin/python -m rs_migrate check
 #   docker run -d --rm -p 5499:5432 -e POSTGRES_PASSWORD=t timescale/timescaledb:2.30.2-pg16
 # Set RS_TEST_DB_URL to make DB tests mandatory (unreachable = failure, as in CI).
 # Migrations CLI (DSN via RS_DB_URL; upgrade also applies the per-service roles and
-# needs RS_DB_PASSWORD_{INGEST,BOT}, or pass --skip-roles on a bare dev DB):
+# needs RS_DB_PASSWORD_{INGEST,BOT,SERVE}, or pass --skip-roles on a bare dev DB):
 RS_DB_URL=postgresql+psycopg://... .venv/bin/python -m rs_migrate upgrade
 
-# The stack: TimescaleDB (127.0.0.1:5498) + one-shot migrate gate + ingest/bot
+# The stack: TimescaleDB (127.0.0.1:5498) + one-shot migrate gate + ingest/bot/serve
 # from one image (Dockerfile); JSON logs with correlation_id; metrics on
-# 127.0.0.1:9090 (ingest) / :9091 (bot). Needs the required variables in .env
+# 127.0.0.1:9090 (ingest) / :9091 (bot) / :9092 (serve); serve's API on port 8400,
+# bound to RS_SERVE_BIND (default 127.0.0.1). Needs the required variables in .env
 # (copy .env.example). Compose project name is rocketstocks-v2; keep it, it names the volume.
 docker compose up -d
 

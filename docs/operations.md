@@ -227,7 +227,8 @@ It has no TLS and no rate limits, so it must never be reachable from the interne
    $COMPOSE ps serve
    ```
    `serve` must be `healthy`.
-   It restarts over and over if the key is missing or shorter than 16 characters; `$COMPOSE logs serve` says which.
+   It restarts over and over if the key is missing, shorter than 16 characters, or not printable ASCII without spaces.
+   `$COMPOSE logs serve` shows `invalid configuration` with the rule the key must meet, the same line for each case, so it does not say which one it is.
 3. From another machine on the network, with `KEY` holding the key:
    ```
    curl -s -H "Authorization: Bearer $KEY" "http://<bind address>:8400/v1/bars/SPY"
