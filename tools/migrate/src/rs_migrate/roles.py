@@ -21,7 +21,7 @@ from sqlalchemy.engine import make_url
 
 logger = logging.getLogger(__name__)
 
-SERVICES = ("ingest", "bot")
+SERVICES = ("ingest", "bot", "serve")
 # Roles an earlier release created and nothing connects as any more. Each upgrade
 # drops them where they exist; a deploy that never had them is unaffected.
 RETIRED_SERVICES = ("mcp", "research")
@@ -35,7 +35,8 @@ _SELECT = ("SELECT",)
 _SELECT_INSERT = ("SELECT", "INSERT")
 
 # table -> service -> privileges (GRANT syntax, so column lists are allowed).
-# `{}` means no service has access (migrate only).
+# `{}` means no service has access (migrate only). serve is read-only: it reads the
+# collected data and never judgments (Alerts, Outcomes, Track records) or Schwab tables.
 GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     "alerts": {
         "ingest": _SELECT_INSERT,
@@ -52,16 +53,20 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     "daily_bar": {
         "ingest": ("SELECT", "INSERT", "DELETE"),
         "bot": _SELECT,
+        "serve": _SELECT,
     },
     # Written whole per underlying by the chain passes (a record and its contracts, never changed); no bot reader yet.
     "chain_fetch": {
         "ingest": _SELECT_INSERT,
+        "serve": _SELECT,
     },
     "option_contract": {
         "ingest": _SELECT_INSERT,
+        "serve": _SELECT,
     },
     "option_open_interest": {
         "ingest": _SELECT_INSERT,
+        "serve": _SELECT,
     },
     "bar_request": {
         "ingest": ("SELECT", "INSERT", "UPDATE"),
@@ -69,10 +74,12 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     # Written by the nightly snapshot and the backfill; ingest's Catalyst lookup reads it. No bot reader yet.
     "earnings_snapshot": {
         "ingest": _SELECT_INSERT,
+        "serve": _SELECT,
     },
     "popularity_snapshot": {
         "ingest": _SELECT_INSERT,
         "bot": _SELECT,
+        "serve": _SELECT,
     },
     # callback_url carries a single-use OAuth code: the bot writes it and only
     # ingest consumes it; no other role has any grant on this table.
@@ -103,9 +110,11 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     # Stored whole each evening by ingest and never changed; no bot reader exists yet.
     "universe_snapshot": {
         "ingest": _SELECT_INSERT,
+        "serve": _SELECT,
     },
     "universe_listing": {
         "ingest": _SELECT_INSERT,
+        "serve": _SELECT,
     },
     "unpriced_symbol": {
         "ingest": ("SELECT", "INSERT", "UPDATE", "DELETE"),

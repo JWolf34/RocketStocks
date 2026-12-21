@@ -21,6 +21,7 @@ COPY libs/query/pyproject.toml libs/query/
 COPY libs/sources/pyproject.toml libs/sources/
 COPY services/bot/pyproject.toml services/bot/
 COPY services/ingest/pyproject.toml services/ingest/
+COPY services/serve/pyproject.toml services/serve/
 COPY tools/migrate/pyproject.toml tools/migrate/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --all-packages \
@@ -43,6 +44,6 @@ COPY --from=builder /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 USER app
 # No default CMD. Compose picks the daemon: python -m rs_ingest |
-# rs_bot | rs_migrate upgrade. CMD [] clears the base image's
+# rs_bot | rs_serve | rs_migrate upgrade. CMD [] clears the base image's
 # `python3` REPL default so a bare `docker run` fails loudly instead.
 CMD []

@@ -16,6 +16,7 @@ from rs_domain import (
     AuthRequestState,
     PopularityOrigin,
     PopularitySnapshot,
+    StoredDailyBar,
     TrackRecord,
 )
 from rs_migrate.__main__ import main
@@ -35,6 +36,7 @@ from rs_persistence import (
     AlertRepository,
     AuthRequestRepository,
     Base,
+    DailyBarRepository,
     PopularityRepository,
     SchwabTokenStore,
     TokenNoticeRepository,
@@ -45,6 +47,7 @@ from rs_persistence import (
     build_session_factory,
 )
 from rs_persistence.testing import migrated_db_url  # noqa: F401
+from rs_query import daily_bars
 
 NOW = datetime(2026, 7, 6, 14, 0, tzinfo=UTC)
 TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
@@ -88,7 +91,7 @@ class Roles:
 def _clear_data(r: Roles) -> None:
     with r.admin() as conn:
         conn.execute(
-            "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, schwab_auth_request,"
+            "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
             " schwab_tokens, schwab_token_notice, trigger_role RESTART IDENTITY"
         )
 
@@ -344,6 +347,34 @@ def test_no_role_can_create_objects_or_is_privileged(roles):
             _denied(conn, "CREATE TABLE intruder (id int)")
 
 
+# serve's whole reach: the collected data, read-only.
+COLLECTED = (
+    "popularity_snapshot",
+    "universe_snapshot",
+    "universe_listing",
+    "daily_bar",
+    "chain_fetch",
+    "option_contract",
+    "option_open_interest",
+    "earnings_snapshot",
+)
+
+
+def test_serve_reads_the_collected_tables_and_writes_none(roles):
+    with roles.connect("serve") as conn:
+        for table in COLLECTED:
+            conn.execute(f"SELECT * FROM {table}")
+            _denied(conn, f"DELETE FROM {table}")
+            _denied(conn, f"INSERT INTO {table} DEFAULT VALUES")
+            _denied(conn, f"TRUNCATE {table}")
+
+
+def test_serve_is_refused_everything_else(roles):
+    with roles.connect("serve") as conn:
+        for relation in sorted((GRANTS.keys() | VIEW_GRANTS.keys()) - set(COLLECTED)):
+            _denied(conn, f"SELECT * FROM {relation}")
+
+
 # --- the roles work for the real repositories -------------------------------
 
 
@@ -352,7 +383,7 @@ def _factory(roles: Roles, service: str):
 
 
 async def test_services_run_their_real_repositories_under_their_roles(roles):
-    ingest, bot = (_factory(roles, s) for s in SERVICES)
+    ingest, bot, serve = (_factory(roles, s) for s in SERVICES)
     alert = Alert(symbol="AAA", trigger="surge", triggered_at=NOW)
     snapshot = PopularitySnapshot(
         polled_at=NOW,
@@ -424,6 +455,25 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
     async with bot() as s:
         got = await PopularityRepository(s).list_between(NOW, NOW + timedelta(minutes=30))
         assert [g.ticker for g in got] == ["AAA"]
+
+    # serve: its read, over a hypertable chunk created after the grants.
+    bar = StoredDailyBar(
+        symbol="AAA",
+        session_date=NOW.date(),
+        open=1,
+        high=1,
+        low=1,
+        close=1,
+        volume=1,
+        fetched_at=NOW,
+        adjusted=True,
+    )
+    async with ingest() as s:
+        await DailyBarRepository(s).insert_many([bar])
+        await s.commit()
+    async with serve() as s:
+        read = await daily_bars(s, "AAA")
+        assert read is not None and read.bars == (bar,)
 
 
 def test_listen_notify_reaches_the_bot_role(roles):
@@ -529,7 +579,10 @@ def test_read_passwords_names_every_missing_variable():
     environ = _all_passwords()
     del environ["RS_DB_PASSWORD_INGEST"]
     del environ["RS_DB_PASSWORD_BOT"]
-    with pytest.raises(RolesConfigError, match="RS_DB_PASSWORD_INGEST, RS_DB_PASSWORD_BOT"):
+    del environ["RS_DB_PASSWORD_SERVE"]
+    with pytest.raises(
+        RolesConfigError, match="RS_DB_PASSWORD_INGEST, RS_DB_PASSWORD_BOT, RS_DB_PASSWORD_SERVE"
+    ):
         read_passwords(environ)
 
 
