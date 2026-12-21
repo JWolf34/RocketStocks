@@ -6,6 +6,7 @@ an AsyncSession (the caller owns it) and returns frozen models, never ORM rows.
 
 from rs_query.chains import Chain, SettledOpenInterest, chain, settled_open_interest
 from rs_query.daily_bars import DailyBars, daily_bars
+from rs_query.earnings import TickerEarnings, ticker_earnings
 from rs_query.popularity import PopularityHistory, popularity_history
 from rs_query.token_age import schwab_token_issued_at
 from rs_query.track_records import track_records
@@ -16,11 +17,13 @@ __all__ = [
     "DailyBars",
     "PopularityHistory",
     "SettledOpenInterest",
+    "TickerEarnings",
     "chain",
     "daily_bars",
     "popularity_history",
     "schwab_token_issued_at",
     "settled_open_interest",
+    "ticker_earnings",
     "track_records",
     "universe_snapshot",
 ]
