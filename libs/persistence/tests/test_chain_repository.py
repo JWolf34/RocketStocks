@@ -357,3 +357,15 @@ async def test_the_first_session_of_a_pass_is_its_earliest_record(session_factor
     async with session_factory() as s:
         assert await ChainRepository(s).first_session(ChainPass.EVENING) == NIGHT
         assert await ChainRepository(s).first_session(ChainPass.MORNING) == date(2026, 11, 6)
+
+
+async def test_the_latest_record_is_the_latest_session_of_that_pass_and_underlying(session_factory):
+    await _store(session_factory, _record("AAA", FetchStatus.EMPTY, session_date=date(2026, 11, 6)))
+    await _store(session_factory, _record("AAA", FetchStatus.FAILED, session_date=date(2026, 11, 10)))
+    await _store(session_factory, _record("BBB", FetchStatus.EMPTY, session_date=date(2026, 11, 11)))
+    await _store_morning(session_factory, _morning("AAA", FetchStatus.EMPTY, session_date=date(2026, 11, 12)))
+
+    async with session_factory() as s:
+        latest = await ChainRepository(s).latest_record(ChainPass.EVENING, "AAA")
+        assert latest == _record("AAA", FetchStatus.FAILED, session_date=date(2026, 11, 10))
+        assert await ChainRepository(s).latest_record(ChainPass.EVENING, "ZZZ") is None
