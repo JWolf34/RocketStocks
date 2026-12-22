@@ -12,7 +12,7 @@ For each one it shows its own data, including how similar alerts played out befo
 The goal is an educated decision, not a guaranteed edge.
 
 **The one job:** post a small number of stocks per day that are worth talking about, in a private Discord server.
-Each Alert is short, with a talking point and an honest Track record, and comes with a Report of RocketStocks' own data: Popularity, options, price and volume, Catalysts and Track record.
+Each Alert is short, with a talking point and an honest Track record, and comes with a Report of RocketStocks' own data: Popularity, options, price and volume, and Track record.
 Its collected data is available to John's own AI research for any stock; its judgments (Alerts, Outcomes, Track records) stay in Discord, and the analysis belongs to the research agent.
 
 It is working when:
