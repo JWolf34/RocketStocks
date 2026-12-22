@@ -38,6 +38,7 @@ from rs_persistence import (
     Base,
     DailyBarRepository,
     PopularityRepository,
+    ReportDeliveryRepository,
     SchwabTokenStore,
     TokenNoticeRepository,
     TrackRecordRepository,
@@ -92,7 +93,7 @@ def _clear_data(r: Roles) -> None:
     with r.admin() as conn:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
-            " schwab_tokens, schwab_token_notice, trigger_role RESTART IDENTITY"
+            " schwab_tokens, schwab_token_notice, trigger_role, report_delivery RESTART IDENTITY"
         )
 
 
@@ -432,6 +433,16 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         assert [p.alert.symbol for p in pending] == ["AAA"]
         assert await AlertRepository(s).increment_post_attempts(pending[0].id) == 1
         assert await AlertRepository(s).mark_posted(pending[0].id, 555) is not None
+        await s.commit()
+
+    # bot: deliver the Report that recording the post queued.
+    async with bot() as s:
+        reports = ReportDeliveryRepository(s)
+        (owed,) = await reports.list_undelivered(5)
+        assert await reports.mark_sending(owed.alert_id)
+        assert await reports.increment_post_attempts(owed.alert_id) == 1
+        assert await reports.mark_posted(owed.alert_id, 556)
+        assert not await reports.mark_stale(owed.alert_id)
         await s.commit()
 
     # the re-auth handshake crosses bot and ingest.

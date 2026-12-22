@@ -16,14 +16,12 @@ from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import Alert, Delivery
-from rs_persistence.models import AlertRow
+from rs_persistence import _delivery_cursor as cursor
+from rs_persistence.models import AlertRow, ReportDeliveryRow
 
 # The channel the bot LISTENs on; ingest (writer) and bot (reader) import this
 # rather than re-declaring the literal.
 NOTIFY_CHANNEL = "alerts"
-
-_UNDELIVERED = (Delivery.PENDING, Delivery.SENDING)
-
 
 class AlertDelivery(BaseModel):
     """Where one Alert stands in delivery: a reply posts into its Alert's thread."""
@@ -136,7 +134,7 @@ class AlertRepository:
         sweep drains fully. With `max_attempts`, rows that already failed that many sends
         are excluded (the bot's capped retry); rows are rebuilt as domain Alerts at the
         boundary (UTC-normalized)."""
-        query = select(AlertRow).where(AlertRow.delivery.in_(_UNDELIVERED)).order_by(AlertRow.id)
+        query = select(AlertRow).where(AlertRow.delivery.in_(cursor.UNDELIVERED)).order_by(AlertRow.id)
         if max_attempts is not None:
             query = query.where(AlertRow.post_attempts < max_attempts)
         return [
@@ -179,15 +177,8 @@ class AlertRepository:
 
     async def mark_sending(self, alert_id: int) -> bool:
         """Mark that a send is about to start, so a crash before its record leaves evidence.
-        `sending_at` (DB clock) keeps the first send's time: a later history check looks
-        back from it. False when the row is no longer undelivered."""
-        stamp = await self._session.scalar(
-            update(AlertRow)
-            .where(AlertRow.id == alert_id, AlertRow.delivery.in_(_UNDELIVERED))
-            .values(delivery=Delivery.SENDING, sending_at=func.coalesce(AlertRow.sending_at, func.now()))
-            .returning(AlertRow.sending_at)
-        )
-        return stamp is not None
+        False when the row is no longer undelivered."""
+        return await cursor.mark_sending(self._session, AlertRow, AlertRow.id == alert_id)
 
     async def mark_posted(
         self, alert_id: int, message_id: int, posted_at: datetime | None = None
@@ -197,28 +188,31 @@ class AlertRepository:
         found already sent, so a late record does not shift the time the Track record
         measures from. The undelivered guard makes it idempotent: None means the row was
         already settled (or never existed) and the first record stands - the caller warns
-        rather than overwrites."""
-        return await self._session.scalar(
-            update(AlertRow)
-            .where(AlertRow.id == alert_id, AlertRow.delivery.in_(_UNDELIVERED))
-            .values(
-                delivery=Delivery.POSTED,
-                posted_at=func.now() if posted_at is None else posted_at,
-                message_id=message_id,
+        rather than overwrites.
+
+        Recording an Alert (not a reply) also queues its Report, in the same transaction."""
+        recorded = (
+            await self._session.execute(
+                cursor.update_undelivered(
+                    AlertRow,
+                    AlertRow.id == alert_id,
+                    delivery=Delivery.POSTED,
+                    posted_at=func.now() if posted_at is None else posted_at,
+                    message_id=message_id,
+                ).returning(AlertRow.posted_at, AlertRow.reply_to)
             )
-            .returning(AlertRow.posted_at)
-        )
+        ).one_or_none()
+        if recorded is None:
+            return None
+        stamp, reply_to = recorded
+        if reply_to is None:
+            await self._session.execute(insert(ReportDeliveryRow).values(alert_id=alert_id))
+        return stamp
 
     async def mark_stale(self, alert_id: int) -> bool:
         """Record that the row was too old to post and was not. False when it was already
         settled (or never existed)."""
-        settled = await self._session.scalar(
-            update(AlertRow)
-            .where(AlertRow.id == alert_id, AlertRow.delivery.in_(_UNDELIVERED))
-            .values(delivery=Delivery.STALE)
-            .returning(AlertRow.id)
-        )
-        return settled is not None
+        return await cursor.mark_stale(self._session, AlertRow, AlertRow.id == alert_id)
 
     async def set_thread(self, alert_id: int, thread_id: int) -> None:
         """Store the thread started from a posted Alert's message."""
@@ -229,9 +223,4 @@ class AlertRepository:
     async def increment_post_attempts(self, alert_id: int) -> int | None:
         """Count one failed post; returns the new total, or None when the alert is
         unknown or already settled (nothing to retry)."""
-        return await self._session.scalar(
-            update(AlertRow)
-            .where(AlertRow.id == alert_id, AlertRow.delivery.in_(_UNDELIVERED))
-            .values(post_attempts=AlertRow.post_attempts + 1)
-            .returning(AlertRow.post_attempts)
-        )
+        return await cursor.increment_post_attempts(self._session, AlertRow, AlertRow.id == alert_id)

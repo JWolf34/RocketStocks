@@ -10,7 +10,12 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from rs_domain import Alert, Delivery
-from rs_persistence import AlertPost, AlertRepository, AlertRow
+from rs_persistence import (
+    AlertPost,
+    AlertRepository,
+    AlertRow,
+    ReportDeliveryRepository,
+)
 from rs_persistence.alerts import alert_from_row
 
 ALERT = Alert(
@@ -256,6 +261,28 @@ async def test_mark_posted_records_the_message_stamps_dbside_and_clears_pending(
         row = await s.get_one(AlertRow, alert_id)
         assert (row.delivery, row.posted_at, row.message_id) == (Delivery.POSTED, stamp, 123456789012345678)
         assert await AlertRepository(s).list_undelivered() == []
+
+
+async def test_recording_an_alert_as_posted_queues_its_report_in_the_same_transaction(session_factory):
+    alert_id = await _insert_committed(session_factory, ALERT)
+    reply_id = await _insert_committed(session_factory, ALERT.model_copy(update={"reply_to": alert_id}))
+
+    async with session_factory() as s:
+        await AlertRepository(s).mark_posted(alert_id, 1)
+        await s.rollback()
+    async with session_factory() as s:
+        assert await ReportDeliveryRepository(s).list_undelivered(5) == []  # neither was recorded
+
+    async with session_factory() as s:
+        repo = AlertRepository(s)
+        assert await ReportDeliveryRepository(s).list_undelivered(5) == []  # nothing before it posts
+        await repo.mark_posted(alert_id, 1)
+        await repo.mark_posted(alert_id, 2)  # already settled: no second Report
+        await repo.mark_posted(reply_id, 3)  # a reply brings none
+        await s.commit()
+    async with session_factory() as s:
+        (pending,) = await ReportDeliveryRepository(s).list_undelivered(5)
+    assert (pending.alert_id, pending.delivery, pending.thread_id) == (alert_id, Delivery.PENDING, None)
 
 
 async def test_mark_posted_takes_the_time_the_message_was_created_when_given(session_factory):

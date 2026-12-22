@@ -33,6 +33,7 @@ from rs_persistence.models import (
     OptionOpenInterestRow,
     OutcomeRow,
     PopularitySnapshotRow,
+    ReportDeliveryRow,
     SchwabAuthRequestRow,
     SchwabTokenNoticeRow,
     SchwabTokenRow,
@@ -43,6 +44,7 @@ from rs_persistence.models import (
     UnpricedSymbolRow,
 )
 from rs_persistence.popularity import PopularityRepository
+from rs_persistence.report_delivery import PendingReport, ReportDeliveryRepository
 from rs_persistence.token_notices import TokenNoticeRepository
 from rs_persistence.token_store import SchwabTokenStore
 from rs_persistence.track_records import TrackRecordRepository
@@ -88,8 +90,11 @@ __all__ = [
     "OptionOpenInterestRow",
     "OutcomeRow",
     "PendingAlert",
+    "PendingReport",
     "PopularityRepository",
     "PopularitySnapshotRow",
+    "ReportDeliveryRepository",
+    "ReportDeliveryRow",
     "SchwabAuthRequestRow",
     "SchwabTokenNoticeRow",
     "SchwabTokenRow",
