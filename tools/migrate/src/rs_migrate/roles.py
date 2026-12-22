@@ -107,13 +107,15 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     "trigger_role": {
         "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     },
-    # Stored whole each evening by ingest and never changed; no bot reader exists yet.
+    # Stored whole each evening by ingest and never changed; the bot's Report reads it.
     "universe_snapshot": {
         "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
         "serve": _SELECT,
     },
     "universe_listing": {
         "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
         "serve": _SELECT,
     },
     "unpriced_symbol": {

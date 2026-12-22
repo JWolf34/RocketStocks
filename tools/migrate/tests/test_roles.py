@@ -47,7 +47,7 @@ from rs_persistence import (
     build_session_factory,
 )
 from rs_persistence.testing import migrated_db_url  # noqa: F401
-from rs_query import daily_bars
+from rs_query import daily_bars, daily_bars_as_of, search_universe, universe_header
 
 NOW = datetime(2026, 7, 6, 14, 0, tzinfo=UTC)
 TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
@@ -243,6 +243,15 @@ def test_bot_maps_triggers_to_roles_and_nobody_else_touches_them(roles):
     with roles.connect("ingest") as conn:
         _denied(conn, "SELECT * FROM trigger_role")
         _denied(conn, "INSERT INTO trigger_role (trigger, role_id) VALUES ('t', 1)")
+
+
+def test_bot_reads_the_universe_but_writes_none_of_it(roles):
+    with roles.connect("bot") as conn:
+        for table in ("universe_snapshot", "universe_listing"):
+            conn.execute(f"SELECT * FROM {table}")
+            _denied(conn, f"INSERT INTO {table} DEFAULT VALUES")
+            _denied(conn, f"DELETE FROM {table}")
+        _denied(conn, "SELECT * FROM schwab_tokens")
 
 
 def test_ingest_reads_and_writes_schwab_tokens(roles):
@@ -456,6 +465,12 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         got = await PopularityRepository(s).list_between(NOW, NOW + timedelta(minutes=30))
         assert [g.ticker for g in got] == ["AAA"]
 
+    # bot: the reads of a Report, over a hypertable chunk created after the grants.
+    async with bot() as s:
+        assert await universe_header(s) is None
+        assert await search_universe(s, "A", "a", 25) == ()
+        assert await daily_bars_as_of(s, "AAA", NOW) == ()
+
     # serve: its read, over a hypertable chunk created after the grants.
     bar = StoredDailyBar(
         symbol="AAA",
@@ -474,6 +489,8 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
     async with serve() as s:
         read = await daily_bars(s, "AAA")
         assert read is not None and read.bars == (bar,)
+    async with bot() as s:
+        assert await daily_bars_as_of(s, "AAA", NOW + timedelta(days=1)) == (bar,)
 
 
 def test_listen_notify_reaches_the_bot_role(roles):
