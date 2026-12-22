@@ -1,6 +1,6 @@
 # Milestone 2: Nightly sweep
 
-Every night RocketStocks records the whole market's listings, daily bars, options chains and earnings calendar, so later milestones and John's research can read any stock.
+Every night RocketStocks records the whole market's listings, daily bars and options chains, so later milestones and John's research can read any stock.
 `docs/vision.md` is the authority; this spec holds only what a builder cannot decide alone, and is rewritten in place when reality differs.
 The probe through ingest's own client is recorded in `docs/reference/schwab-facts.md`; the morning chain does not carry the session's volume, so the evening sweep stays.
 
@@ -14,8 +14,7 @@ The probe through ingest's own client is recorded in `docs/reference/schwab-fact
 - **Bars**, once chains finish, for every listing in the latest Universe, SPY and Triggered stocks first, stopping before the morning pass and resuming the next evening; the Outcomes and the Track record run after them inside the same Schwab-gated evening job.
 - A symbol with no bars asks from 1990 (this is the seed), one statement per symbol so none decompresses past Timescale's 100,000-row cap; Schwab is asked for class shares as `BRK/B` for chains and bars alike, and everything is stored under the Universe's `BRK.B`.
 - Tails keep the overlap split check; a tail sharing no session with the stored bars (a reused ticker) also replaces the whole history; bars of a listing that leaves the Universe are kept, and survivorship-free history waits for a vendor.
-- **Earnings calendar** (Nasdaq, no Schwab calls, runs beside them): a dated snapshot from a week back to the end of the forward window, per row ticker, report date, time of day, fiscal quarter, EPS forecast, estimate count, actual EPS and surprise; unparseable values are null and counted.
-- A one-time backfill stores the same fields from 2008, labelled with its real fetch time; the EDGAR estimate is computed at read time, and the Alert's next Catalyst reads the latest snapshot, falling back to the estimate when it is more than two sessions old.
+- **Earnings** is paused and not part of this milestone (`docs/reference/earnings-calendar-block.md`): nothing schedules the calendar job, and the Alert's next Catalyst is the estimate computed from EDGAR at read time.
 - **Morning**, once open interest has settled (07:00 ET): a second pass fetches every optionable chain and stores only open interest, named by the session it settled for; its deadline is the 09:30 ET open.
 - A failed morning loses nothing: the evening sweep carries the same open interest a session later.
 
@@ -35,5 +34,5 @@ The probe through ingest's own client is recorded in `docs/reference/schwab-fact
 
 ## Done
 
-An operator-recorded evening (Universe, chains, bars with the seed complete, the earnings calendar with its backfill) and the next morning's open-interest pass finish inside their deadlines; a fetch record explains every optionable underlying; the first night's growth, projected across all tables, stays under 80% of the disk for two years; the probe results are in the Schwab facts; the token-expiry and ingest-restart rehearsals pass with a pass in flight; CI is green.
+An operator-recorded evening (Universe, chains, bars with the seed complete) and the next morning's open-interest pass finish inside their deadlines; a fetch record explains every optionable underlying; the first night's growth, projected across all tables, stays under 80% of the disk for two years; the probe results are in the Schwab facts; the token-expiry and ingest-restart rehearsals pass with a pass in flight; CI is green.
 The sweep's use is observed in milestone 3.

@@ -239,8 +239,8 @@ Every route needs the key, the OpenAPI schema (`/openapi.json`) and the docs pag
 A browser opening `/docs` sends no key and gets a 401, so fetch the schema with `curl` as above.
 
 `/v1/earnings/{ticker}` serves only stored calendar snapshots and computes no EDGAR estimate.
-While Nasdaq blocks scripted clients, `earnings_snapshot` stores nothing, so the route has no new snapshots to serve.
-Without a `snapshot_date` it reads the latest `nightly` snapshot stored before the block, with its As-of in `meta.as_of`, and returns 404 "no earnings snapshot" if there is none or it does not list the ticker.
+Earnings is paused (see "Earnings calendar"), so nothing stores new snapshots.
+Without a `snapshot_date` it reads the latest `nightly` snapshot stored before the pause, with its As-of in `meta.as_of`, and returns 404 "no earnings snapshot" if there is none or it does not list the ticker.
 
 ### Rotate the key
 
@@ -502,13 +502,12 @@ The constants it recommends changing live in `services/ingest/src/rs_ingest/sele
 ### The nightly sweep
 
 Every trading evening ingest records the whole market, and the next morning it records the settled open interest.
-Four jobs run beside each other:
+Three jobs run beside each other:
 
 | Eastern time | Job | What it does |
 | --- | --- | --- |
 | 18:05 | `evening_sweep` | The chains, then the bars when the chains finish, then the Outcomes and Track record when the bars finish |
 | 18:05 to 20:00 | `universe_snapshot` | The night's Universe, once the listing files are stamped after the close; it makes no Schwab calls and does not hold the chains back |
-| 20:30 | `earnings_snapshot` | The earnings calendar; it makes no Schwab calls |
 | 07:00 | `morning_open_interest` | The morning pass: every optionable chain again, keeping only open interest |
 
 The three Schwab passes share one budget of `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` (default 120, Schwab's documented limit), which is why they run one after the other: about 5,500 chain calls take about 46 minutes alone, and about 13,000 bar calls about 108 minutes.
@@ -527,7 +526,7 @@ That includes a restart outside a pass's window, with these results:
 - The bars do not start after their stop time (03:00 Central of the evening they belong to), so a restart the next morning or on a weekend leaves them to the next evening.
 - The Outcomes and Track record are recomputed from storage each time they run, so they always run.
 
-The Universe snapshot and the earnings snapshot have their own sections below.
+The Universe snapshot has its own section below.
 
 ### Option chains
 
@@ -645,7 +644,7 @@ At 20:00 ET the job gives up.
 If the listing files never qualified, the night uses the previous snapshot, the run is logged as failed, and Ops gets `Nasdaq Trader is failing (<file> ...)`.
 If only an optionable source never qualified, the snapshot is taken with the names the previous snapshot called optionable plus whatever the working source says, so a bad source never turns optionable names off.
 `universe_snapshot.optionable_carried` is true for such a night, and Ops gets `Nasdaq options list is failing (...)` for `options.txt` or `Cboe is failing (...)` for Cboe.
-Nasdaq Trader, the Nasdaq options list and Cboe each ping and recover on their own, apart from the Nasdaq earnings calendar.
+Nasdaq Trader, the Nasdaq options list and Cboe each ping and recover on their own.
 A run that starts after the give-up (a restart the next afternoon, or the first deploy) makes one attempt without waiting, and a failure pings Ops like any other night's, so a source that is down when the box comes back is not hidden.
 The one case that pings nothing is a file already stamped after the next session opened: it is a later day's file, so none of the missed night can be fetched any more, and the night stays on the previous snapshot (or carries that source's names).
 When no snapshot exists at all the run fails with `no Universe snapshot exists yet`, and a later pass skips the night.
@@ -661,33 +660,13 @@ The snapshot is about 13,000 rows a day, a few hundred MB a year; it is derived 
 
 ### Earnings calendar
 
-The `earnings_snapshot` job reads Nasdaq's earnings calendar each trading evening at 20:30 Eastern and stores it in `earnings_snapshot`, dated by that evening's session with origin `nightly`.
-It also runs at startup and takes the snapshot of the latest trading evening whose 20:30 has passed when that evening has none, so a restart overnight or the next day still records the missed evening, and an evening never gets two snapshots.
-Such a late snapshot keeps the evening as its snapshot date but carries its real fetch time in `fetched_at`, which is when its figures were true: one taken the next morning can hold that morning's pre-market actuals.
-Only the latest evening is caught up: an older missed evening has no snapshot, because the calendar can only be read as it is now.
-It makes no Schwab calls and reads every weekday from a week back to 65 weekdays ahead (about 13 weeks, well past the about 8 weeks Nasdaq lists), about 70 requests.
-The horizon is fixed because the end of the window cannot be told from a quiet stretch inside it, such as the Christmas to New Year week.
-A day that fails is asked again after 30 seconds and after 2 minutes before it counts as failed.
-A snapshot is stored whole or not at all, and a run whose latest evening already has its snapshot (a rerun, a weekend or a holiday) does nothing.
-A weekend or holiday run whose latest evening has none tries that evening again, so a Friday that failed is retried at 20:30 on Saturday and Sunday; Ops hears once while Nasdaq keeps failing.
-Each run logs `earnings snapshot <date>: N rows over M days, last entry day <date>; values not parsed: {...}`, where the field counts are values that came back `N/A`, empty, unreadable or missing, and `symbol` counts rows skipped for lacking a ticker.
-The Alert's next Catalyst reads the latest `nightly` snapshot, trusts it for two trading sessions, and otherwise estimates from EDGAR at read time (the estimate is never stored).
+Earnings is paused: Nasdaq's earnings calendar does not answer scripts (`docs/reference/earnings-calendar-block.md`).
+Nothing schedules the `earnings_snapshot` job, so ingest makes no earnings calls and sends no Ops ping about them.
+Do not run the backfill.
 
-Load the history once, from 2008-01-01 (the earliest year Nasdaq serves), after the first deploy:
-```
-$COMPOSE exec ingest python -m rs_ingest.tools.earnings_backfill
-```
-It reads ingest's own settings, so outside the container it needs every variable the daemon requires, although it uses only `RS_DB_URL`.
-It asks for one weekday at a time at the adapter's 0.25 second spacing, so about 4,900 requests take roughly an hour.
-Its rows carry origin `backfill`, the real fetch time, and the Eastern day they were fetched as their snapshot date, so a run over several days is one snapshot per day it ran and never shadows a `nightly` snapshot; readers of "the latest snapshot" ask for `nightly`.
-A day that fails is asked again after 30 seconds and after 2 minutes, then left for a rerun.
-Run it in a terminal that survives a dropped connection; it resumes, so if it stops (a restart, a failed day, ten failed days in a row), run the same command again.
-A rerun skips weekdays that already have backfill rows and asks again for every weekday Nasdaq answered with nothing (holidays and any other day with no entries), which takes a minute or two.
-`--start` and `--end` (`YYYY-MM-DD`) bound a run; it ends with a one-line summary, and exit status 1 means some days failed.
-Check it with:
-```
-psql -c "SELECT origin, count(*), min(report_date), max(report_date) FROM earnings_snapshot GROUP BY origin"
-```
+The Alert's next Catalyst is the date estimated from SEC filings (EDGAR) and marked estimated.
+A `nightly` snapshot stored before the pause is still read first until it is more than two trading sessions old.
+The `earnings_snapshot` table and its rows, the adapter, the backfill tool (`rs_ingest.tools.earnings_backfill`) and `/v1/earnings` stay for when earnings comes back with another source.
 
 ### The sweep probe
 
@@ -770,9 +749,8 @@ One-time, before the night:
 1. Deploy this version (see "Upgrade to a new version") with a fresh Schwab sign-in, so the token does not run out mid-night.
 2. Have a Universe stored: the chains read the latest one and fetch nothing without it.
    Either wait for one evening's `universe_snapshot` or take it by hand (see "The Universe snapshot") and confirm `psql -c "SELECT snapshot_date, count(*) FROM universe_listing WHERE optionable GROUP BY 1 ORDER BY 1 DESC LIMIT 1"` shows about 5,500.
-3. Load the earnings calendar's history once (see "Earnings calendar"); it makes no Schwab calls and takes about an hour.
-4. Set the disk alarm and note `df` (see "Disk space").
-5. Check `.env`: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` unset or 120, and `RS_INGEST_DAILY_BARS_STOP_AT` unset or 03:00.
+3. Set the disk alarm and note `df` (see "Disk space").
+4. Check `.env`: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` unset or 120, and `RS_INGEST_DAILY_BARS_STOP_AT` unset or 03:00.
 
 The evening (a trading day; a restart during the evening resumes, so the night survives one):
 
@@ -781,7 +759,6 @@ The evening (a trading day; a restart during the evening resumes, so the night s
 | 18:05 | `evening_sweep` and `universe_snapshot` start; `evening chains of <date>: N optionable underlyings ...` in the log |
 | about 18:50 | the chains finish; `evening chains of <date>: ...` summary line; the bars start (`daily_bars: replaying the Popularity Trigger ...`) |
 | by 19:00 | the last `chain_fetch.fetched_at` of the pass is before 19:00 |
-| 20:30 | `earnings snapshot <date>: N rows ...` |
 | about 20:40 to 21:00 | the bars finish when about 13,000 calls are done; on the first night they may run on, and stop at 04:00 ET |
 | after the bars | `the Outcomes and Track record run finished` |
 
@@ -790,10 +767,9 @@ Check it afterwards, in this order:
 1. The chain pass: the "Read a night" queries in "Option chains": `recorded` equals the optionable count, `last_at` is before 19:00, and every underlying without a chain is a Tombstone you can read.
 2. The bars: the log line `daily_bars through <date>: ... 0 left at the stop time, 0 failed`; on the first nights `left at the stop time` shows what is left for the next evening, and the seed is complete when a run reports nothing to fetch.
    `psql -c "SELECT count(DISTINCT symbol) FROM daily_bar"` is about the Universe's size, about 13,000.
-3. The earnings calendar: `psql -c "SELECT origin, count(*), min(report_date), max(report_date) FROM earnings_snapshot GROUP BY origin"` shows `nightly` and `backfill`.
-4. The Track record rewrote: `psql -c "SELECT max(computed_at) FROM track_record"`.
-5. The job runs: `curl -s 127.0.0.1:9090/metrics | grep cron_job_runs` shows `evening_sweep` and `earnings_snapshot` with `outcome="success"` for the night and no `failure`.
-6. Growth: compress the night's chunk and measure it (see "Disk space").
+3. The Track record rewrote: `psql -c "SELECT max(computed_at) FROM track_record"`.
+4. The job runs: `curl -s 127.0.0.1:9090/metrics | grep cron_job_runs` shows `evening_sweep` with `outcome="success"` for the night and no `failure`.
+5. Growth: compress the night's chunk and measure it (see "Disk space").
 
 The next morning:
 
@@ -816,7 +792,7 @@ If a pass was missed (the stack down, a dead token past the deadline), its under
 ### Ops pings to expect
 
 A source pings once when it starts failing and once when it clears; repeated failures in between say nothing.
-The sources are ApeWisdom, Schwab, Nasdaq (the earnings calendar), Nasdaq Trader (the listing files), the Nasdaq options list (`options.txt`), Cboe (its options directory), EDGAR and Discord.
+The sources are ApeWisdom, Schwab, Nasdaq Trader (the listing files), the Nasdaq options list (`options.txt`), Cboe (its options directory), EDGAR and Discord.
 A ping reads `<source> is failing (<reason>). See the <service> logs.` and later `<source> recovered.`.
 The reason is an exception type or a count, never vendor text; the logs have the detail.
 
@@ -833,10 +809,8 @@ Which pings to expect, by cause:
 - `Schwab is failing ...`: quotes for an Alert's facts failed, or one of the sweep's passes failed by itself: more than about 5% of the evening's chains (a Tombstone counts, one written past its deadline too), of its bar requests, or of the morning's chains.
   The reason names each failing pass, such as `(400 of 5500 chains failed)` or `(700 of 13000 bar requests failed)`.
   The Alert still posts, with the missing facts labelled.
-- `Nasdaq is failing ...`: the nightly earnings snapshot stored nothing, because a calendar day still failed after two retries or the calendar listed no earnings at all.
-  The snapshot is whole or nothing, so this pings when the first night stores nothing, and `Nasdaq recovered.` follows the first night that stores a snapshot; the next-earnings fact trusts the last snapshot for two trading sessions, then falls back to the EDGAR estimate.
 - `EDGAR is failing ...`: the filings lookup failed.
-  The next-earnings fact is then missing for a stock the stored calendar does not list.
+  The next-earnings date, which is estimated from EDGAR, is then missing from the Alert and labelled so.
 - `Nasdaq Trader is failing ...`, `Nasdaq options list is failing ...` and `Cboe is failing ...`: the Universe snapshot could not use the listing files, `options.txt` or the Cboe directory.
   See "The Universe snapshot" for what the night then uses.
 - `Discord is failing ...`: the bot's sends or history reads failed for a reason other than one Alert (a rejected embed is one Alert).
@@ -874,7 +848,7 @@ These kinds of data cannot be fetched again:
 - User state such as paper trades, settings and roles.
   These are written by the bot and live in the same database.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.
-- Nightly earnings snapshots (`earnings_snapshot` rows with origin `nightly`): they record what Nasdaq's calendar said on each date, which cannot be fetched again; the `backfill` rows can.
+- Nightly earnings snapshots (`earnings_snapshot` rows with origin `nightly`): they record what Nasdaq's calendar said on each date, which cannot be fetched again; earnings is paused, so no new ones are written.
 - Option chains (`option_contract`, the morning's `option_open_interest` and the `chain_fetch` records beside them): Schwab serves only the current chain, so a missed night is gone.
   They are by far the largest tables; see "Disk space" before sizing a backup.
 

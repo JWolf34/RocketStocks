@@ -12,7 +12,7 @@ For each one it shows its own data, including how similar alerts played out befo
 The goal is an educated decision, not a guaranteed edge.
 
 **The one job:** post a small number of stocks per day that are worth talking about, in a private Discord server.
-Each Alert is short, with a talking point and an honest Track record, and comes with a Report of RocketStocks' own data: Popularity, options, price and volume, Catalysts and Track record.
+Each Alert is short, with a talking point and an honest Track record, and comes with a Report of RocketStocks' own data: Popularity, options, price and volume, and Track record.
 Its collected data is available to John's own AI research for any stock; its judgments (Alerts, Outcomes, Track records) stay in Discord, and the analysis belongs to the research agent.
 
 It is working when:
@@ -58,13 +58,12 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 - Role pings by Trigger, so people opt in to what pings them.
 - The Report, attached to every Alert and on demand with `/report TICKER`, including a Popularity-plus-price chart.
 - Track records and the rule for cutting Triggers.
-- The weekly Earnings preview, ranked by options-implied move, Popularity and past earnings reactions.
-- Export of all collected data (Popularity, the Universe, daily bars, options chains, earnings calendar with EPS estimates and actuals), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
+- Export of all collected data (Popularity, the Universe, daily bars, options chains), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
 - The daily Universe snapshot, daily bars for every in-scope listing seeded back to 1990, the nightly full options chain sweep, and intraday polling.
 - `/setup` (channels, roles, Schwab sign-in) and Ops pings.
 - Paper trading, kept small (buy, sell, positions, Leaderboard), built after the core loop and treated as an experiment: it stays only if people use it.
 
-**Follow-up after v2:** a backtesting framework over v2's stored history (v1's backtesting is retired).
+**Follow-up after v2:** a backtesting framework over v2's stored history (v1's backtesting is retired), and earnings (the calendar and the Earnings preview), paused because Nasdaq's calendar does not answer scripts (`docs/reference/earnings-calendar-block.md`).
 
 **Out:** watchlists and watchlist alerts; gainers, losers, movers and other screeners or digests; on-demand public-data commands (quote, financials, fundamentals, analyst, ownership, insider, short interest, news, forecast, SEC filings); politician trades; technical breakout and momentum alerts; earnings reaction as an Alert type; max pain and IV rank as named features; EDGAR filing facts; fetching data on request for untracked stocks; delisted-ticker import; v1's research, scoring and classification tools; paper trading extras (pending orders, snapshots, roundups); AI-written reports inside the app; an MCP server (Claude reads the API); streaming; an auto-trader; a hosted multi-server bot.
 
@@ -86,7 +85,7 @@ It must also answer: who uses it, how often, which decision it changes, and what
 
 ## Constraints
 
-- **Money:** free tier only (Schwab with John's brokerage account, ApeWisdom, Nasdaq calendar and symbol files, Cboe symbol directory, SEC EDGAR for the earnings-date fallback, `exchange_calendars`), on the home-lab VM.
+- **Money:** free tier only (Schwab with John's brokerage account, ApeWisdom, Nasdaq symbol files, Cboe symbol directory, SEC EDGAR for the estimated earnings date, `exchange_calendars`), on the home-lab VM.
   Revisit a paid options feed only if a probe shows Schwab's chains cannot support a defined options Trigger.
 - **Operator effort:** a weekly Schwab browser sign-in (the refresh token lives 7 days) plus answering Ops pings; everything else is automated or designed out.
 - **Backups, disk monitoring and host health** are the operator's job, done with their own tools; the app documents what is irreplaceable and how to restore it.
@@ -97,10 +96,10 @@ It must also answer: who uses it, how often, which decision it changes, and what
 - **ingest** (long-running): the only Schwab caller and token holder, with an in-process schedule and one shared Schwab rate budget.
   - Every 30 minutes: Popularity snapshot.
   - Every 15 minutes in market hours: a batch quote of the whole Universe for Unusual price and volume, and chains for the stocks that currently stand out.
-  - Nightly: the Universe snapshot, daily bars, the full chain sweep, earnings dates, Baselines, Outcomes and Track records.
+  - Nightly: the Universe snapshot, daily bars, the full chain sweep, Baselines, Outcomes and Track records.
   - Trigger hits become candidates; a selector applies one-per-stock-per-day, the daily budget, ranking and the stale rule, then writes Alerts.
   - Open-interest Triggers fire in a morning post, because open interest settles once a day.
-- **bot** (long-running): owns Discord; delivers Alerts with their Report in a thread, `/report`, `/setup`, role pings, the Earnings preview and later `/trade`.
+- **bot** (long-running): owns Discord; delivers Alerts with their Report in a thread, `/report`, `/setup`, role pings and later `/trade`.
   It never calls a vendor and never evaluates Triggers.
   Kept separate from ingest so a bot crash or redeploy never stops irreplaceable collection.
 - **Delivery:** ingest writes the Alert row and NOTIFYs in one transaction; the bot's sweep of unposted Alerts is the correctness mechanism; nothing posts twice.
@@ -215,25 +214,27 @@ Each ends in something used; there are no dates.
    Deploy v2 on portainer with the ops webhook set; import v1 Popularity from 2026-03-03; ship the Alert shape (one per stock per day, thread replies, daily budget, stale rule, role pings by Trigger) and Track records with both Outcome measures at 1/5/20 days; then retire v1.
    Done when friends receive Popularity Alerts carrying a seeded Track record, and the token-expiry and ingest-restart rehearsals pass on portainer.
 2. **Nightly sweep.**
-   Daily Universe snapshot with the optionable flag; daily bars for every in-scope listing from 1990 with the split check; the full chain sweep with probes, ladder, Tombstones, deadline and resume; the earnings calendar (dates, EPS estimates and actuals) stored as collected history; real compressed growth measured against the disk.
+   Daily Universe snapshot with the optionable flag; daily bars for every in-scope listing from 1990 with the split check; the full chain sweep with probes, ladder, Tombstones, deadline and resume; real compressed growth measured against the disk.
    Done when a recorded evening and the next morning's open-interest pass finish inside their deadlines and compressed growth is measured against the disk; its use is observed in milestone 3.
 3. **John's research through the API.**
-   The read-only `serve` API over `rs_query` serving collected data for any stock: Popularity history, the Universe, daily bars, options chains with their fetch records and earnings dates; no Alerts, Outcomes or Track records.
+   The read-only `serve` API over `rs_query` serving collected data for any stock: Popularity history, the Universe, daily bars, options chains with their fetch records; no Alerts, Outcomes or Track records.
    Done when John's research agent, working from its own instructions, builds an analysis of a stock he picks from data pulled through the API.
 4. **The Report.**
-   `/report TICKER` and a Report in every Alert's thread: Popularity-plus-price chart, price and volume against Baseline and against the market, next earnings, past Alerts on the stock and the Track record.
+   `/report TICKER` and a Report in every Alert's thread: Popularity-plus-price chart, price and volume against Baseline and against the market, past Alerts on the stock and the Track record.
    Done when friends open Reports from Alerts and on demand.
 5. **Intraday Triggers and options.**
    15-minute Universe quotes with the Unusual price and volume Trigger; the options activity Trigger (intraday volume against open interest on stand-out chains, and a morning open-interest change Trigger once the settle time is probed); the options section of the Report; ranking by how Unusual a candidate is.
    Done when Alerts with price, volume or options reasons post within the budget and get discussed.
-6. **Earnings preview.**
-   A weekly post ranking the coming week's reporters by implied move, Popularity and past earnings reactions.
-   Done when friends use it to pick what to watch that week.
+6. **Earnings preview: moved.**
+   It is a follow-up after the rewrite, below.
 7. **Paper trading experiment.**
    `/trade buy|sell`, positions and a Leaderboard, priced from the 15-minute Universe quotes.
    Done when friends place trades; removed at a later kill-test review if they stop.
 
-Follow-up after milestone 7: the backtesting framework over stored history.
+Follow-ups after milestone 7:
+
+- the backtesting framework over stored history;
+- earnings, after the rewrite: the calendar (dates, EPS estimates and actuals) stored as collected history, next earnings in the Report, and the Earnings preview, a weekly post ranking the coming week's reporters by implied move, Popularity and past earnings reactions (done when friends use it to pick what to watch that week).
 
 ## Evidence
 

@@ -1,5 +1,7 @@
 """earnings_snapshot: the nightly snapshot of Nasdaq's earnings calendar, and its reader.
 
+Nothing schedules the snapshot at present.
+
 Each trading evening the job reads every weekday from a week back to a fixed
 horizon past Nasdaq's forward window and stores the lot as one snapshot dated that
 evening's session. A past day carries actual EPS and surprise, so the week back picks up

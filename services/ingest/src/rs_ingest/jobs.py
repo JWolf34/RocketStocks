@@ -5,7 +5,6 @@ what it needs from `Dependencies`. Read `deps.schwab.client` inside the run,
 never at registration, so a job picks up the client rebuilt after a re-login.
 """
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -19,13 +18,7 @@ from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.chains import sweep_evening_chains, sweep_morning_open_interest
 from rs_ingest.cron import CronTable, Daily, Every, Job
 from rs_ingest.daily_bars import DailyBarsError, sync_daily_bars
-from rs_ingest.earnings_snapshot import (
-    SNAPSHOT_AT,
-    EarningsSnapshotError,
-    RetryingDays,
-    StoredEarningsCalendar,
-    snapshot_earnings,
-)
+from rs_ingest.earnings_snapshot import StoredEarningsCalendar
 from rs_ingest.monitored import (
     MonitoredFilings,
     MonitoredPopularitySource,
@@ -54,13 +47,11 @@ from rs_observability import (
     HealthTracker,
     QuietFailure,
     Source,
-    SourceFailed,
     SweepTally,
 )
 from rs_sources import ApeWisdomClient
 from rs_sources.earnings import EarningsLookup
 from rs_sources.edgar import EdgarClient
-from rs_sources.nasdaq import NasdaqEarningsCalendar
 from rs_sources.schwab import SchwabMarketData, SchwabOptionChains
 from rs_sources.symbol_directory import SymbolDirectory
 
@@ -88,8 +79,6 @@ class Dependencies:
     daily_bars_stop_at: time = BARS_STOP_AT
     # The Outcomes and Track record run, given the database URL; tests replace it.
     run_outcomes: Callable[[str], Awaitable[None]] = run_outcomes_subprocess
-    # The pause between a failed Nasdaq day and its retry; tests replace it.
-    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
 def register_jobs(cron: CronTable, deps: Dependencies) -> None:
@@ -219,36 +208,6 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
         )
     )
 
-    async def earnings_snapshot() -> None:
-        try:
-            report = await snapshot_earnings(
-                session_factory=deps.session_factory,
-                source=RetryingDays(NasdaqEarningsCalendar(deps.http, deps.clock), sleep=deps.sleep),
-                calendar=deps.calendar,
-                clock=deps.clock,
-            )
-        except EarningsSnapshotError as exc:
-            # The snapshot is whole or nothing, so a night that stores nothing is Nasdaq failing:
-            # a failure that repeats every night must reach Ops, not only the logs.
-            await deps.health.report_failed(Source.NASDAQ, exc.reason)
-            raise SourceFailed(Source.NASDAQ) from exc
-        if report is not None:  # an evening already snapshotted says nothing about Nasdaq
-            await deps.health.report_ok(Source.NASDAQ)
-
-    cron.register(
-        Job(
-            "earnings_snapshot",
-            # After the close and the after-hours reports; weekends and holidays find the last
-            # trading evening's snapshot stored and do nothing.
-            Daily(SNAPSHOT_AT, EASTERN),
-            earnings_snapshot,
-            # A restart, even the next morning, takes the latest evening's snapshot if it is missing.
-            run_on_start=True,
-            # About 70 days at 0.25s spacing plus latency; a day that fails ends the run after its
-            # retries, and a hung endpoint must not hold the slot.
-            timeout=timedelta(minutes=30),
-        )
-    )
     poll = _popularity_poll(deps)
     # Runs at startup too: a restart mid-boundary finishes that boundary's alerts.
     cron.register(
