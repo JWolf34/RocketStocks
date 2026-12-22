@@ -149,6 +149,9 @@ Discord lets a bot manage only roles below its own highest role.
 Move the bot's role above every role it manages (Server Settings, Roles, drag the bot's role up).
 It cannot manage the `@everyone` role, a role an integration owns, or any role at or above its own.
 
+The Share button under a `/report` answer posts an ordinary message in the channel or thread where the command was run.
+There the bot needs View Channels, Send Messages (Send Messages in Threads in a thread) and Embed Links; without them the member is told it could not be shared.
+
 Alerts ping by Trigger, so people opt in to what pings them:
 
 1. Create a server role for each Trigger you want pinged, for example `popularity-surge`, and turn on "Allow anyone to @mention this role" for it.
@@ -499,6 +502,23 @@ It takes minutes (the database computes each stock's Baseline for each day), and
 Pass other settings after the dash: `python - --targets 3,4,5 --margins 0.05,0.1`.
 The constants it recommends changing live in `services/ingest/src/rs_ingest/selector.py`.
 
+### Who uses `/report`
+
+`report_use` holds one row per Report `/report` showed: the member's Discord ID, the time and whether it was shared.
+The ticker is never stored.
+Uses and shares per member per week, newest week first, weeks starting Monday, Eastern:
+```
+psql <<'SQL'
+SELECT date_trunc('week', used_at AT TIME ZONE 'America/New_York')::date AS week,
+       member_id,
+       count(*) AS uses,
+       count(*) FILTER (WHERE shared) AS shares
+FROM report_use
+GROUP BY week, member_id
+ORDER BY week DESC, uses DESC;
+SQL
+```
+
 ### The nightly sweep
 
 Every trading evening ingest records the whole market, and the next morning it records the settled open interest.
@@ -845,6 +865,7 @@ Everything lives in the one Postgres database `rocketstocks` in the `timescaledb
 These kinds of data cannot be fetched again:
 
 - Popularity snapshots (`popularity_snapshot`): ApeWisdom serves only the current reading, so a missed poll is gone for good.
+- The `/report` usage record (`report_use`): who used it and when.
 - User state such as paper trades, settings and roles.
   These are written by the bot and live in the same database.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.

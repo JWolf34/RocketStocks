@@ -1,4 +1,4 @@
-"""`/report`: a member asks for one stock's Report and only they see it.
+"""`/report`: a member asks for one stock's Report and only they see it, until they share it.
 
 The ticker is logged only when something about its Report fails.
 """
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.render import suggestion_label
 from rs_bot.report import build_report
+from rs_bot.report_share import ReportUses, ShareView
 from rs_domain import Clock
 from rs_query import search_universe, universe_header, universe_listing
 
@@ -34,6 +35,7 @@ class ReportCommand:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession], clock: Clock) -> None:
         self._session_factory = session_factory
         self._clock = clock
+        self._uses = ReportUses(session_factory)
 
     async def suggest(self, typed: str) -> list[app_commands.Choice[str]]:
         try:
@@ -60,8 +62,13 @@ class ReportCommand:
             elif listed is None:
                 await interaction.followup.send(NOT_TRACKED, ephemeral=True)
             else:
-                report = await build_report(self._session_factory, symbol, self._clock.now())
-                await interaction.followup.send(**report.message(), ephemeral=True)
+                now = self._clock.now()
+                report = await build_report(self._session_factory, symbol, now)
+                view = ShareView(report, symbol, self._uses)
+                view.message = await interaction.followup.send(
+                    **report.message(), view=view, ephemeral=True, wait=True
+                )
+                view.use_id.set_result(await self._uses.record(interaction.user.id, now))
         except Exception:
             logger.exception("/report failed for %s", symbol)
             await interaction.followup.send(FAILED, ephemeral=True)
