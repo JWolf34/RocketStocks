@@ -14,6 +14,7 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.render import Report
+from rs_bot.report import send_with_fallback
 from rs_persistence import ReportUseRepository
 
 logger = logging.getLogger(__name__)
@@ -96,14 +97,8 @@ class ShareView(discord.ui.View):
                 **report.message(),
             )
 
-        try:
-            await send(self._report)
-        except discord.HTTPException as exc:
-            # After a server error the post may exist, so only a refusal is sent again.
-            if self._report.image is None or exc.status >= 500:
-                raise
-            logger.exception("could not share a Report with its chart; trying the text alone")  # no ticker
-            await send(self._report.without_chart())
+        # No ticker in the log: the Report was built.
+        await send_with_fallback(self._report, send, refusal_log="could not share a Report with its chart")
 
     async def on_timeout(self) -> None:
         if self._tapped or self.message is None:

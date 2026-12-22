@@ -10,7 +10,7 @@ from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.render import Report, suggestion_label
-from rs_bot.report import build_report
+from rs_bot.report import build_report, send_with_fallback
 from rs_bot.report_share import ReportUses, ShareView
 from rs_domain import Clock
 from rs_query import search_universe, universe_header, universe_listing
@@ -83,13 +83,14 @@ class ReportCommand:
             )
             return view
 
-        try:
-            return await send(report)
-        except discord.HTTPException:
-            if report.image is None:
-                raise
-            logger.exception("could not attach the chart of the Report on %s", symbol)
-            return await send(report.without_chart())
+        # Retried after any failure: a private answer posted twice costs nobody else anything.
+        view, _ = await send_with_fallback(
+            report,
+            send,
+            refusal_log=f"could not attach the chart of the Report on {symbol}",
+            retry_on=lambda exc: True,
+        )
+        return view
 
 
 def add_report_command(tree: app_commands.CommandTree, reports: ReportCommand) -> None:

@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import report_discord_health
 from rs_bot.render import Report, alert_price_field, report_marker
-from rs_bot.report import build_report
+from rs_bot.report import build_report, refused, send_with_fallback
 from rs_bot.retry_gate import RetryGate
 from rs_domain import ALERT_STALE_AFTER, Clock, Delivery
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
@@ -38,11 +38,6 @@ class ReportSender(Protocol):
     async def send_report(self, thread_id: int, report: Report, *, alert_id: int) -> int: ...
 
     async def find_report(self, thread_id: int, alert_id: int, since: datetime) -> int | None: ...
-
-
-def _refused(exc: discord.HTTPException) -> bool:
-    """Discord turned this message down, so nothing was posted and a smaller one may go."""
-    return 400 <= exc.status < 500 and exc.status != 429
 
 
 class _Preempted(BaseException):
@@ -135,7 +130,14 @@ class ReportDelivery:
             await session.commit()
         if not marked:
             return
-        message_id, refusal = await self._preemptible(self._send(item.thread_id, report, item.alert_id))
+        thread_id = item.thread_id
+        message_id, refusal = await self._preemptible(
+            send_with_fallback(
+                report,
+                lambda shown: self._send_once(thread_id, shown, item.alert_id),
+                refusal_log="Discord refused the chart of the thread Report",
+            )
+        )
         await self._health.report_ok(Source.DISCORD)
         await self._record(item, message_id)
         # The text went where the image did not, so a 403 is the permission to attach.
@@ -169,20 +171,6 @@ class ReportDelivery:
         async with asyncio.timeout(DISCORD_TIMEOUT_SECONDS):
             return await self._sender.find_report(thread_id, alert_id, since)
 
-    async def _send(
-        self, thread_id: int, report: Report, alert_id: int
-    ) -> tuple[int, discord.HTTPException | None]:
-        """Send the Report; if Discord refuses one with an image, send its text alone. Returns
-        the message id and that refusal."""
-        try:
-            return await self._send_once(thread_id, report, alert_id), None
-        except discord.HTTPException as exc:
-            if report.image is None or not _refused(exc):
-                raise
-            refusal = exc
-        logger.warning("Discord refused the chart (%s): posting the text alone", refusal.status)
-        return await self._send_once(thread_id, report.without_chart(), alert_id), refusal
-
     async def _send_once(self, thread_id: int, report: Report, alert_id: int) -> int:
         async with asyncio.timeout(DISCORD_TIMEOUT_SECONDS):
             return await self._sender.send_report(thread_id, report, alert_id=alert_id)
@@ -208,7 +196,7 @@ class ReportDelivery:
     async def _report_discord(self, exc: Exception) -> None:
         # A refusal (a deleted thread, a thread-only permission) is this Report's problem and not
         # Discord failing: reported as that, the next Alert would clear it and it would flap.
-        if not (isinstance(exc, discord.HTTPException) and _refused(exc)):
+        if not (isinstance(exc, discord.HTTPException) and refused(exc)):
             await report_discord_health(self._health, exc)
 
     async def _give_up_stale(self, item: PendingReport) -> None:

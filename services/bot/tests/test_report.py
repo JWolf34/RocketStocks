@@ -1056,3 +1056,19 @@ async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypa
     await report(universe, "ABCD", counters=counters)
 
     assert counters["report_part_failures_total"] == 1
+
+
+async def test_a_share_that_is_rate_limited_is_not_sent_again(universe):
+    sent = await report(universe, "ABCD")
+    tapped = Interaction()
+
+    async def limited(**kwargs):
+        tapped.channel.attempts.append(kwargs)
+        raise discord.HTTPException(SimpleNamespace(status=429, reason="Too Many Requests"), "")
+
+    tapped.channel.send = limited
+
+    await tap(sent["view"], tapped)
+
+    assert len(tapped.channel.attempts) == 1
+    assert tapped.calls[-1] == ("send", {"content": SHARE_FAILED, "ephemeral": True})

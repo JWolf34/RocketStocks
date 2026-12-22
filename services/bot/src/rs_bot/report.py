@@ -5,6 +5,9 @@
 one that fails is logged, counted and says so while the others still show. The chart is read and
 drawn the same way: without it the text says it is unavailable. The past surges are read
 once for their section, the chart's marks and the Track record.
+
+Every way of sending one goes through `send_with_fallback`, so a refused chart never costs
+the text.
 """
 
 import asyncio
@@ -13,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.popularity import (
@@ -56,6 +60,31 @@ from rs_query import (
 logger = logging.getLogger(__name__)
 
 _Field = tuple[str, str]
+
+
+def refused(exc: discord.HTTPException) -> bool:
+    """Discord turned this message down, so nothing was posted and a smaller one may go."""
+    return 400 <= exc.status < 500 and exc.status != 429
+
+
+async def send_with_fallback[T](
+    report: Report,
+    send: Callable[[Report], Awaitable[T]],
+    *,
+    refusal_log: str,
+    retry_on: Callable[[discord.HTTPException], bool] = refused,
+) -> tuple[T, discord.HTTPException | None]:
+    """Send `report`; if Discord fails one with an image in a way `retry_on` accepts, log
+    `refusal_log` and send its text alone. Returns what `send` answered and that failure.
+    By default only a refusal is retried: after any other failure the post may exist."""
+    try:
+        return await send(report), None
+    except discord.HTTPException as exc:
+        if report.image is None or not retry_on(exc):
+            raise
+        failure = exc
+    logger.warning("%s: sending the text alone", refusal_log, exc_info=failure)
+    return await send(report.without_chart()), failure
 
 
 async def _bars(
