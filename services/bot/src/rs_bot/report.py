@@ -16,7 +16,13 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.price import LOOKBACK, price_reading, volume_reading
-from rs_bot.render import price_field, render_report, unreadable_field, volume_field
+from rs_bot.render import (
+    chart_unavailable,
+    price_field,
+    render_report,
+    unreadable_field,
+    volume_field,
+)
 from rs_domain import BENCHMARK, StoredDailyBar
 from rs_query import daily_bars_as_of, security_name
 
@@ -37,6 +43,10 @@ class Report:
         if self.image is None:
             return {"embed": self.embed}
         return {"embed": self.embed, "file": discord.File(io.BytesIO(self.image), filename="report.png")}
+
+    def without_image(self) -> "Report":
+        """The same text with no chart, saying so: for when Discord will not take the image."""
+        return Report(chart_unavailable(self.embed))
 
 
 async def _bars(
@@ -66,8 +76,14 @@ _SECTIONS: tuple[tuple[str, Callable[[AsyncSession, str, datetime], Awaitable[_F
 
 
 async def build_report(
-    session_factory: async_sessionmaker[AsyncSession], symbol: str, as_of: datetime
+    session_factory: async_sessionmaker[AsyncSession],
+    symbol: str,
+    as_of: datetime,
+    *,
+    at_alert: tuple[str, str] | None = None,
+    footer: str | None = None,
 ) -> Report:
+    """`at_alert` (the price saved with an Alert) and `footer` are a thread Report's own."""
     try:
         async with session_factory() as session:
             name = await security_name(session, symbol, as_of)
@@ -75,7 +91,7 @@ async def build_report(
         logger.exception("could not read the company name for the Report on %s", symbol)
         name = None
 
-    fields = []
+    fields = [] if at_alert is None else [at_alert]
     for title, section in _SECTIONS:
         try:
             async with session_factory() as session:
@@ -83,4 +99,4 @@ async def build_report(
         except Exception:
             logger.exception("could not read the %s section of the Report on %s", title, symbol)
             fields.append(unreadable_field(title))
-    return Report(render_report(symbol, name, fields))
+    return Report(render_report(symbol, name, fields, footer=footer))
