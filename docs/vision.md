@@ -39,7 +39,7 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 | **Unusual** | Far from the stock's own Baseline; never a fixed cutoff shared by all stocks | high, big |
 | **Trigger** | A named, versioned rule that decides a stock is worth attention now | signal, alert type, detector |
 | **Alert** | A short Discord post that one stock is worth attention now, with its Triggers as the reasons, a talking point, the Track record and the next Catalyst | notification, signal |
-| **Report** (final name to be decided) | The one per-stock view of RocketStocks' own data, attached to Alerts and available on demand | dossier, stock report, data card |
+| **Report** | The one per-stock view of RocketStocks' own data, attached to Alerts and available on demand | dossier, stock report, data card |
 | **Outcome** | What a stock did after a Trigger hit, posted or not, at 1, 5 and 20 trading days | result, return |
 | **Track record** | Outcomes summarised for one Trigger (and later common Trigger combinations), saying "too few cases" when that is true | base rate, confidence |
 | **Catalyst** | A scheduled event that could move a stock; today only the earnings date | event, news |
@@ -56,7 +56,7 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 - Triggers on Popularity, options activity, and Unusual price and volume.
 - Alerts: at most one per stock per day; later Triggers on the same stock become replies in the Alert's thread; a hard daily budget (about 5 to start, tuned in dev); the strongest candidates win, ranked by how Unusual they are; every candidate is recorded, posted or not.
 - Role pings by Trigger, so people opt in to what pings them.
-- The Report, attached to every Alert and on demand with `/report TICKER`, including a Popularity-plus-price chart.
+- The Report, attached to every Alert and on demand with `/report TICKER` (private, with a button to share it), including a Popularity-plus-price chart.
 - Track records and the rule for cutting Triggers.
 - Export of all collected data (Popularity, the Universe, daily bars, options chains), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
 - The daily Universe snapshot, daily bars for every in-scope listing seeded back to 1990, the nightly full options chain sweep, and intraday polling.
@@ -197,7 +197,7 @@ Evidence paths below refer to tag `v2-foundation-archive-2026-10`.
 ## Process rules
 
 - One milestone in flight; the next is specified only after the current one is in use.
-- A milestone spec is at most about 40 lines, lands with the code, and is rewritten in place when reality differs; there is no deviations log.
+- A milestone spec holds every decision its builders need and no more, lands with the code, and is rewritten in place when reality differs; there is no deviations log.
 - No new ADR while building, unless a decision is contested and hard to reverse.
 - Done means observed use by the people the milestone serves, plus green CI and the rehearsals the milestone touches (token expiry, ingest restart).
 - At every milestone close, run the kill test over what shipped; unused capabilities are removed.
@@ -220,7 +220,8 @@ Each ends in something used; there are no dates.
    The read-only `serve` API over `rs_query` serving collected data for any stock: Popularity history, the Universe, daily bars, options chains with their fetch records; no Alerts, Outcomes or Track records.
    Done when John's research agent, working from its own instructions, builds an analysis of a stock he picks from data pulled through the API.
 4. **The Report.**
-   `/report TICKER` and a Report in every Alert's thread: Popularity-plus-price chart, price and volume against Baseline and against the market, past Alerts on the stock and the Track record.
+   `/report TICKER` and a Report in every Alert's thread: Popularity-plus-price chart, price and volume against Baseline and against the market, and the stock's past Trigger hits with what followed.
+   `/report` adds the Track record of the Triggers that have fired on the stock; in a thread the Alert already shows it.
    Done when friends open Reports from Alerts and on demand.
 5. **Intraday Triggers and options.**
    15-minute Universe quotes with the Unusual price and volume Trigger; the options activity Trigger (intraday volume against open interest on stand-out chains, and a morning open-interest change Trigger once the settle time is probed); the options section of the Report; ranking by how Unusual a candidate is.

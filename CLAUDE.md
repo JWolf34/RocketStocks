@@ -91,7 +91,7 @@ docker compose up -d
 ### Issue tracker
 
 Issues/PRDs live in GitHub Issues (`JWolf34/RocketStocks`) via the `gh` CLI.
-Milestone specs (at most about 40 lines) land with the code, not in the tracker.
+Milestone specs (`docs/specs/`) land with the code, not in the tracker.
 See `docs/agents/issue-tracker.md`.
 
 ### Domain docs
