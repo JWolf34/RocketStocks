@@ -4,16 +4,16 @@ One row per Alert, written by the bot in the transaction that records the Alert 
 with the states, sending mark and attempt count of `alerts`. Alerts posted before this
 revision get no row, so they get no Report. The downgrade drops the table.
 
-Revision ID: 0028
-Revises: 0027
+Revision ID: 0029
+Revises: 0028
 """
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import ENUM
 
-revision = "0028"
-down_revision = "0027"
+revision = "0029"
+down_revision = "0028"
 branch_labels = None
 depends_on = None
 

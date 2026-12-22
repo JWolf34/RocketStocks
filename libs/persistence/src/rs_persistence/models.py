@@ -406,6 +406,17 @@ class TriggerRoleRow(Base):
     role_id: Mapped[int] = mapped_column(BigInteger)
 
 
+class ReportUseRow(Base):
+    """report_use: one Report `/report` showed, and never which stock it was about."""
+
+    __tablename__ = "report_use"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    member_id: Mapped[int] = mapped_column(BigInteger)
+    used_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    shared: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
 class SchwabTokenRow(Base):
     """Single-row (id = 1, CHECK-enforced) OAuth token store; rev-002."""
 

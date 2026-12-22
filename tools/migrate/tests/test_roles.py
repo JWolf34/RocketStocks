@@ -39,6 +39,7 @@ from rs_persistence import (
     DailyBarRepository,
     PopularityRepository,
     ReportDeliveryRepository,
+    ReportUseRepository,
     SchwabTokenStore,
     TokenNoticeRepository,
     TrackRecordRepository,
@@ -93,7 +94,7 @@ def _clear_data(r: Roles) -> None:
     with r.admin() as conn:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
-            " schwab_tokens, schwab_token_notice, trigger_role, report_delivery RESTART IDENTITY"
+            " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use RESTART IDENTITY"
         )
 
 
@@ -244,6 +245,19 @@ def test_bot_maps_triggers_to_roles_and_nobody_else_touches_them(roles):
     with roles.connect("ingest") as conn:
         _denied(conn, "SELECT * FROM trigger_role")
         _denied(conn, "INSERT INTO trigger_role (trigger, role_id) VALUES ('t', 1)")
+
+
+def test_bot_records_report_uses_and_can_change_only_whether_they_were_shared(roles):
+    with roles.connect("bot") as conn:
+        conn.execute("INSERT INTO report_use (member_id, used_at) VALUES (1, now())")
+        conn.execute("UPDATE report_use SET shared = true")
+        assert conn.execute("SELECT member_id, shared FROM report_use").fetchall() == [(1, True)]
+        _denied(conn, "UPDATE report_use SET member_id = 2")
+        _denied(conn, "DELETE FROM report_use")
+    for service in ("ingest", "serve"):
+        with roles.connect(service) as conn:
+            _denied(conn, "SELECT * FROM report_use")
+            _denied(conn, "INSERT INTO report_use (member_id, used_at) VALUES (1, now())")
 
 
 def test_bot_reads_the_universe_but_writes_none_of_it(roles):
@@ -460,6 +474,12 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         assert [r.id for r in await repo.list_in_state(AuthRequestState.CALLBACK_RECEIVED)]
         assert await repo.complete(request.id)
         assert await repo.expire_older_than(NOW + timedelta(days=1)) == 0
+        await s.commit()
+
+    # bot: the usage record of /report.
+    async with bot() as s:
+        uses = ReportUseRepository(s)
+        await uses.mark_shared(await uses.record(42, NOW))
         await s.commit()
 
     # ingest rewrites a Trigger version's Outcomes and Track record; the bot reads the Track record.
