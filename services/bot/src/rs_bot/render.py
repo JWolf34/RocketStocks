@@ -22,6 +22,7 @@ from datetime import date, datetime
 import discord
 
 from rs_analysis.outcomes import MIN_TYPICAL_SESSIONS
+from rs_analysis.popularity import Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
@@ -35,6 +36,7 @@ from rs_domain import (
     TrackRecord,
 )
 from rs_persistence import PendingAlert
+from rs_query import LatestPopularity
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +308,10 @@ def _track_record_text(track_record: Sequence[TrackRecord], failed: bool) -> str
 # --- the Report ---------------------------------------------------------------
 
 _NO_BARS = "No daily bars are stored for this stock."
+_NO_NORMAL = "too little history to say what's normal"
+
+
+CHART_UNAVAILABLE = "The chart is unavailable."
 
 
 def render_report(
@@ -334,19 +340,44 @@ def alert_price_field(alert: Alert) -> tuple[str, str]:
     return name, _clip(_unavailable(fact), MAX_VALUE)
 
 
-def chart_unavailable(embed: discord.Embed) -> discord.Embed:
-    """A copy of a Report's text that says its chart is missing."""
-    copy = embed.copy()
-    copy.description = "The chart is unavailable."
-    return copy
-
-
 def suggestion_label(symbol: str, name: str) -> str:
     return _clip(f"{symbol} · {name}", MAX_CHOICE)
 
 
 def unreadable_field(section: str) -> tuple[str, str]:
     return section, "This section could not be read."
+
+
+def popularity_field(latest: LatestPopularity | None, normal: Normal | None) -> tuple[str, str]:
+    """The stock at the latest poll against its normal; `normal` is None when too few
+    polls say what that is."""
+    if latest is None:
+        return "Popularity", "No Popularity is stored for this stock."
+    lines = [f"As of {_when(latest.polled_at)}"]
+    if latest.listed:
+        now = f"#{latest.last.rank:,} with {_mentions(latest.last.mentions)}"
+        if normal is None:
+            lines.append(f"{now}; {_NO_NORMAL}")
+        elif normal.mentions == 0:
+            lines.append(f"{now}; it is not normally discussed")
+        else:
+            lines.append(f"{now}, {latest.last.mentions / normal.mentions:.1f}x its normal {normal.mentions:,}")
+    else:
+        lines.append("Not listed at the latest poll.")
+        lines.append(f"Last listed {_when(latest.last.polled_at)}")
+        if normal is None:
+            lines.append(f"{_NO_NORMAL.capitalize()}.")
+        elif normal.mentions == 0:
+            lines.append("It is not normally discussed.")
+        else:
+            lines.append(f"Normal: {_mentions(normal.mentions)}")
+    if normal is not None:
+        lines.append(f"Normal rank: #{normal.rank:,}")
+    return "Popularity", "\n".join(lines)
+
+
+def _mentions(count: int) -> str:
+    return f"{count:,} mention{'' if count == 1 else 's'}"
 
 
 def price_field(reading: PriceReading | None) -> tuple[str, str]:
@@ -423,7 +454,7 @@ def _why(gap: Gap) -> str:
         case Missing.SHORT_MOVE_HISTORY:
             return f"under {MIN_TYPICAL_SESSIONS} earlier sessions to say what is typical"
         case Missing.SHORT_VOLUME_HISTORY:
-            return "too little history to say what's normal"
+            return _NO_NORMAL
         case Missing.NO_DEVIATION:
             return f"it had no typical move against {BENCHMARK}"
 

@@ -141,8 +141,9 @@ $COMPOSE restart ingest bot serve
 The bot needs these permissions, granted by its role in the server (and not denied in the Alert channel):
 
 - View Channels, Send Messages, Embed Links and Read Message History, to post Alerts and to check the channel before a resend.
-- Attach Files, for a Report's chart.
-  Without it the Reports post without their charts, each saying the chart is unavailable, and the operator gets one Ops ping per bot run.
+- Attach Files, for a Report's chart: in an Alert's thread, in a `/report` answer and when one is shared.
+  Without it a Report goes out as text alone, saying the chart is unavailable.
+  A thread Report also sends the operator one Ops ping per bot run; `/report` and Share only log it.
 - Create Public Threads and Send Messages in Threads, for the thread under each Alert, its Report and its replies.
 - Manage Roles, so `/pings` can give and take the Alert roles on a member's behalf.
   The member needs no permission of their own.
@@ -152,7 +153,8 @@ Move the bot's role above every role it manages (Server Settings, Roles, drag th
 It cannot manage the `@everyone` role, a role an integration owns, or any role at or above its own.
 
 The Share button under a `/report` answer posts an ordinary message in the channel or thread where the command was run.
-There the bot needs View Channels, Send Messages (Send Messages in Threads in a thread), Embed Links and, for a Report with an image, Attach Files; without them the member is told it could not be shared.
+There the bot needs View Channels, Send Messages (Send Messages in Threads in a thread) and Embed Links; without them the member is told it could not be shared.
+It needs Attach Files there too for the chart; without it the text is shared alone, saying the chart is unavailable.
 
 Alerts ping by Trigger, so people opt in to what pings them:
 

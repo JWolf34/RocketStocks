@@ -3,6 +3,7 @@ after every Alert and reply, built as of the Alert's poll, never posted twice an
 with one Ops ping. The sweep runs over a real migrated database; Discord is faked."""
 
 import asyncio
+import threading
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -10,11 +11,12 @@ import discord
 import pytest
 from sqlalchemy import select, text
 
-import rs_bot.report_delivery
+import rs_bot.chart
+import rs_bot.report
+from rs_analysis.popularity import MentionDay
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_nonce
-from rs_bot.render import report_marker
-from rs_bot.report import Report
+from rs_bot.render import CHART_UNAVAILABLE, report_marker
 from rs_bot.sweep import SweepWorker
 from rs_bot.testing import HIT, FakeDiscord, FixedClock
 from rs_bot.testing import alert as _alert
@@ -24,6 +26,8 @@ from rs_domain import (
     Alert,
     Delivery,
     FactUnavailable,
+    PopularityOrigin,
+    PopularitySnapshot,
     PriceMoveFact,
     StoredDailyBar,
     SurgeFacts,
@@ -32,6 +36,7 @@ from rs_observability import HealthTracker, Source
 from rs_persistence import (
     AlertRepository,
     DailyBarRepository,
+    PopularityRepository,
     ReportDeliveryRepository,
     ReportDeliveryRow,
 )
@@ -83,16 +88,6 @@ def _planted(fake: FakeDiscord, alert_id: int):
     """The Report a killed process sent for `alert_id` and never recorded."""
     embed = discord.Embed(title="AAA").set_footer(text=report_marker(alert_id))
     return fake.plant(embed, report_nonce(alert_id), where=500 + alert_id)
-
-
-def _with_image(monkeypatch) -> None:
-    """A stand-in chart on every Report."""
-    build = rs_bot.report_delivery.build_report
-
-    async def drawn(*args, **kwargs):
-        return Report((await build(*args, **kwargs)).embed, image=b"png")
-
-    monkeypatch.setattr("rs_bot.report_delivery.build_report", drawn)
 
 
 def _refusal(cls: type[discord.HTTPException], status: int) -> discord.HTTPException:
@@ -227,7 +222,7 @@ async def test_a_report_sent_but_not_recorded_is_no_failed_attempt(session_facto
 async def test_a_refused_thread_post_is_not_discord_failing(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
-    fake.send_failures = [_refusal(discord.Forbidden, 403)]
+    fake.send_failures = [_refusal(discord.Forbidden, 403)] * 2  # with the chart, then without
     health = HealthTracker("bot")
 
     await _worker(session_factory, fake, health=health, max_attempts=1).sweep()
@@ -266,20 +261,41 @@ async def test_a_hung_report_send_is_abandoned_as_a_failure(session_factory, mon
 # -- what it shows --------------------------------------------------------------------------
 
 
-def _bar(day: date, close: float, fetched_at: datetime) -> StoredDailyBar:
+def _bar(day: date, close: float, fetched_at: datetime, symbol: str = "GME") -> StoredDailyBar:
     return StoredDailyBar(
-        symbol="GME", session_date=day, open=close, high=close, low=close, close=close,
+        symbol=symbol, session_date=day, open=close, high=close, low=close, close=close,
         volume=1_000_000, fetched_at=fetched_at, adjusted=True,
     )
 
 
-async def test_a_report_sent_late_reads_nothing_newer_than_its_alerts_poll(session_factory):
+def _snapshot(polled_at: datetime, rank: int, mentions: int) -> PopularitySnapshot:
+    return PopularitySnapshot(
+        polled_at=polled_at, source="apewisdom", ticker="GME", rank=rank, mentions=mentions,
+        upvotes=None, fetched_at=polled_at, origin=PopularityOrigin.LIVE,
+    )
+
+
+async def test_a_report_sent_late_reads_nothing_newer_than_its_alerts_poll(session_factory, monkeypatch):
+    drawn = []
+    draw = rs_bot.report.draw_chart
+
+    def keep(symbol, data):
+        drawn.append(data)
+        return draw(symbol, data)
+
+    monkeypatch.setattr(rs_bot.report, "draw_chart", keep)
+    before, later = datetime(2026, 7, 2, 23, 0, tzinfo=UTC), HIT + timedelta(minutes=10)
     async with session_factory() as s:
         await DailyBarRepository(s).insert_many(
             [
-                _bar(date(2026, 7, 2), 20.0, datetime(2026, 7, 2, 23, 0, tzinfo=UTC)),
-                _bar(HIT.date(), 99.0, HIT + timedelta(minutes=10)),
+                _bar(date(2026, 7, 2), 20.0, before),
+                _bar(HIT.date(), 99.0, later),
+                _bar(date(2026, 7, 2), 500.0, before, "SPY"),
+                _bar(HIT.date(), 501.0, later, "SPY"),
             ]
+        )
+        await PopularityRepository(s).insert_many(
+            [_snapshot(HIT, 12, 340), _snapshot(HIT + timedelta(minutes=30), 1, 9999)]
         )
         await s.commit()
     await _insert(session_factory, _surge_alert())
@@ -288,8 +304,15 @@ async def test_a_report_sent_late_reads_nothing_newer_than_its_alerts_poll(sessi
     await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=55))).sweep()
 
     (report,) = fake.reports
-    assert "Price (closed Thu Jul 2 at $20.00)" in [f.name for f in report.embed.fields]
-    assert "99" not in str(report.embed.to_dict())
+    fields = {f.name: f.value for f in report.embed.fields}
+    assert "Price (closed Thu Jul 2 at $20.00)" in fields
+    assert fields["Popularity"].split("\n") == [
+        f"As of <t:{int(HIT.timestamp())}:f> (<t:{int(HIT.timestamp())}:R>)",
+        "#12 with 340 mentions; too little history to say what's normal",
+    ]
+    (data,) = drawn
+    assert data.days[-1] == MentionDay(HIT.date(), 340)
+    assert data.closes == ((date(2026, 7, 2), 20.0),)
 
 
 async def test_the_price_saved_with_the_alert_is_shown_with_its_quote_time(session_factory):
@@ -331,6 +354,7 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
     assert report.embed.title.startswith("TEST-")
     assert {f.name: f.value for f in report.embed.fields} == {
         "Price at the Alert": "unavailable: no price was saved with the Alert",
+        "Popularity": "No Popularity is stored for this stock.",
         "Price": "No daily bars are stored for this stock.",
         "Volume": "No daily bars are stored for this stock.",
     }
@@ -462,7 +486,7 @@ async def test_no_report_ping_while_discord_is_reported_failing(session_factory,
 async def test_a_deleted_thread_is_not_discord_failing_and_still_pings(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
-    fake.send_failures = [_refusal(discord.NotFound, 404)]
+    fake.send_failures = [_refusal(discord.NotFound, 404)] * 2  # with the chart, then without
     health = HealthTracker("bot")
 
     await _worker(session_factory, fake, health=health, max_attempts=1).sweep()
@@ -484,24 +508,43 @@ async def test_a_report_that_cannot_be_built_counts_an_attempt(session_factory, 
     assert (await _row(session_factory, alert_id)).post_attempts == 1
 
 
-# -- the image ------------------------------------------------------------------------------
+# -- the chart ------------------------------------------------------------------------------
 
 
-async def test_a_reports_image_is_attached(session_factory, monkeypatch):
-    _with_image(monkeypatch)
-    await _posted_alert(session_factory)
+def _is_png(image: bytes | None) -> bool:
+    return image is not None and image.startswith(b"\x89PNG")
+
+
+async def test_a_thread_report_has_every_section_its_footer_and_the_chart(session_factory):
+    await _insert(session_factory, _surge_alert())
     fake = FakeDiscord()
 
     await _worker(session_factory, fake).sweep()
 
     (report,) = fake.reports
-    assert (report.image, report.embed.description) == (b"png", None)
+    assert [f.name for f in report.embed.fields] == ["Price at the Alert", "Popularity", "Price", "Volume"]
+    assert report.embed.description is None
+    assert _is_png(report.image)
 
 
-async def test_without_attach_files_the_text_posts_and_the_operator_is_pinged_once(
-    session_factory, monkeypatch, notices
-):
-    _with_image(monkeypatch)
+async def test_a_chart_that_cannot_be_drawn_leaves_the_text_and_its_marker(session_factory, monkeypatch, notices):
+    def broken(*args):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.report, "draw_chart", broken)
+    alert_id = await _posted_alert(session_factory)
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake).sweep()
+
+    (report,) = fake.reports
+    assert (report.image, report.embed.description) == (None, CHART_UNAVAILABLE)
+    assert report.embed.footer.text == report_marker(alert_id)
+    assert (await _row(session_factory, alert_id)).delivery == Delivery.POSTED
+    assert notices == []
+
+
+async def test_without_attach_files_the_text_posts_and_the_operator_is_pinged_once(session_factory, notices):
     first = await _posted_alert(session_factory, "AAA")
     second = await _posted_alert(session_factory, "BBB")
     fake = FakeDiscord()
@@ -509,27 +552,44 @@ async def test_without_attach_files_the_text_posts_and_the_operator_is_pinged_on
 
     await _worker(session_factory, fake).sweep()
 
-    assert [(m.image, m.embed.description) for m in fake.reports] == [(None, "The chart is unavailable.")] * 2
+    assert [(m.image, m.embed.description) for m in fake.reports] == [(None, CHART_UNAVAILABLE)] * 2
+    assert [m.embed.footer.text for m in fake.reports] == [report_marker(first), report_marker(second)]
     for alert_id in (first, second):
         assert (await _row(session_factory, alert_id)).delivery == Delivery.POSTED
     (ping,) = notices
     assert "Attach Files" in ping
 
 
-async def test_any_other_refused_image_posts_the_text_without_a_ping(session_factory, monkeypatch, notices):
-    _with_image(monkeypatch)
+async def test_a_text_only_report_left_unrecorded_is_found_not_sent_again(session_factory, monkeypatch):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database gone")
+
+    alert_id = await _posted_alert(session_factory)
+    fake = FakeDiscord()
+    fake.attach_failure = _refusal(discord.HTTPException, 413)
+    worker = _worker(session_factory, fake)
+    with monkeypatch.context() as patched:
+        patched.setattr(ReportDeliveryRepository, "mark_posted", broken)
+        await worker.sweep()
+
+    await worker.sweep()
+
+    (report,) = fake.reports
+    assert (await _row(session_factory, alert_id)).message_id == report.id
+
+
+async def test_any_other_refused_chart_posts_the_text_without_a_ping(session_factory, notices):
     await _posted_alert(session_factory)
     fake = FakeDiscord()
     fake.attach_failure = _refusal(discord.HTTPException, 413)
 
     await _worker(session_factory, fake).sweep()
 
-    assert fake.reports[0].embed.description == "The chart is unavailable."
+    assert fake.reports[0].embed.description == CHART_UNAVAILABLE
     assert notices == []
 
 
-async def test_a_server_error_on_the_image_is_retried_with_it(session_factory, monkeypatch, notices):
-    _with_image(monkeypatch)
+async def test_a_server_error_on_the_chart_is_retried_with_it(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
     fake.attach_failure = _refusal(discord.DiscordServerError, 503)
@@ -540,5 +600,46 @@ async def test_a_server_error_on_the_image_is_retried_with_it(session_factory, m
 
     fake.attach_failure = None
     await worker.sweep()
-    assert fake.reports[0].image == b"png"
+    assert _is_png(fake.reports[0].image)
     assert (await _row(session_factory, alert_id)).post_attempts == 1
+
+
+async def test_a_new_alert_does_not_wait_for_a_chart_being_drawn(session_factory, monkeypatch, notices):
+    drawing, finish = threading.Event(), threading.Event()
+    figure = rs_bot.chart.chart_figure
+
+    def slow(symbol, data):
+        drawing.set()
+        assert finish.wait(30)
+        return figure(symbol, data)
+
+    monkeypatch.setattr(rs_bot.chart, "chart_figure", slow)
+    first = await _posted_alert(session_factory, "AAA")
+    fake = FakeDiscord()
+    worker = _worker(session_factory, fake)
+    try:
+        async with asyncio.timeout(20):
+            sweeping = asyncio.create_task(worker.sweep())
+            assert await asyncio.to_thread(drawing.wait, 10)
+            (second,) = await _insert(session_factory, _alert("BBB"))
+            worker.wake.set()
+            await sweeping  # returns while the thread is still drawing
+            assert not finish.is_set() and fake.reports == []
+
+            # The next sweep posts the Alert while the abandoned drawing still holds the lock.
+            worker.wake.clear()
+            sweeping = asyncio.create_task(worker.sweep())
+            while second not in [m.nonce for m in fake.messages]:
+                await asyncio.sleep(0.01)
+            assert fake.reports == []
+            finish.set()
+            await sweeping
+    finally:
+        finish.set()
+
+    assert [m.nonce for m in fake.reports] == [f"report-{first}", f"report-{second}"]
+    assert all(_is_png(m.image) for m in fake.reports)
+    for alert_id in (first, second):
+        row = await _row(session_factory, alert_id)
+        assert (row.delivery, row.post_attempts) == (Delivery.POSTED, 0)
+    assert notices == []

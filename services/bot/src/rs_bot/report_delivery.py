@@ -181,7 +181,7 @@ class ReportDelivery:
                     raise
                 refusal = exc
             logger.warning("Discord refused the chart (%s): posting the text alone", refusal.status)
-            text_only = report.without_image()
+            text_only = report.without_chart()
             return await self._sender.send_report(thread_id, text_only, alert_id=alert_id), refusal
 
     async def _record(self, item: PendingReport, message_id: int, sent_at: datetime | None = None) -> None:

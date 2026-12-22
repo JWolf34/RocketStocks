@@ -74,12 +74,7 @@ class ShareView(discord.ui.View):
             # An ordinary message where the command was run: it shows no link back to
             # the private one.
             channel = cast(discord.abc.Messageable, interaction.channel)
-            await channel.send(
-                content=f"Shared by {interaction.user.mention}",
-                allowed_mentions=discord.AllowedMentions.none(),
-                silent=True,  # no push or desktop notification for anyone
-                **self._report.message(),
-            )
+            await self._post(channel, f"Shared by {interaction.user.mention}")
         except Exception:
             logger.exception("could not share a Report")  # it was built, so no ticker
             await interaction.followup.send(SHARE_FAILED, ephemeral=True)
@@ -89,6 +84,26 @@ class ShareView(discord.ui.View):
                 await self._uses.mark_shared(use_id)
         finally:
             self.stop()
+
+    async def _post(self, channel: discord.abc.Messageable, content: str) -> None:
+        """Posts the Report once, as text alone when Discord refuses its chart."""
+
+        async def send(report: Report) -> None:
+            await channel.send(
+                content=content,
+                allowed_mentions=discord.AllowedMentions.none(),
+                silent=True,  # no push or desktop notification for anyone
+                **report.message(),
+            )
+
+        try:
+            await send(self._report)
+        except discord.HTTPException as exc:
+            # After a server error the post may exist, so only a refusal is sent again.
+            if self._report.image is None or exc.status >= 500:
+                raise
+            logger.exception("could not share a Report with its chart; trying the text alone")  # no ticker
+            await send(self._report.without_chart())
 
     async def on_timeout(self) -> None:
         if self._tapped or self.message is None:
