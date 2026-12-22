@@ -21,7 +21,7 @@ guarantee: a skipped poison row posts after its younger siblings once it
 heals.
 
 The Reports owed to Alerts' threads go last (`report_delivery`): every waiting Alert and
-reply is tried first, and a new wake ends the Report pass so the new Alert goes first.
+reply is tried first, and a new wake drops the Report pass so the new Alert goes first.
 """
 
 import asyncio
@@ -106,6 +106,10 @@ class SweepWorker:
         self._retries = RetryGate(clock, retry_gap)  # by alert id
         # Rows whose unreadable history already pinged the operator (one ping per row).
         self._unreadable_pinged: set[int] = set()
+        # Set by the LISTEN loop on NOTIFY and on every (re)connect - so
+        # "sweep on reconnect" is not a special case.
+        self.wake = asyncio.Event()
+        self._stopping = asyncio.Event()
         self._reports = ReportDelivery(
             session_factory,
             sender,
@@ -114,11 +118,9 @@ class SweepWorker:
             max_attempts=max_attempts,
             retry_gap=retry_gap,
             counters=self.counters,
+            wake=self.wake,
+            stopping=self._stopping,
         )
-        # Set by the LISTEN loop on NOTIFY and on every (re)connect - so
-        # "sweep on reconnect" is not a special case.
-        self.wake = asyncio.Event()
-        self._stopping = asyncio.Event()
 
     def request_stop(self) -> None:
         """Graceful shutdown: finish the in-flight post, then return. Rows not
@@ -177,9 +179,9 @@ class SweepWorker:
                         continue  # failed moments ago; a NOTIFY burst must not burn the cap
                     await self._deliver(session, repo, item, track_record_cache)
             await self._thread_stragglers(session, repo)
-        # Last, and ended by a new wake: an Alert waits for one Report in flight at the most.
+        # Last, and dropped on a new wake, so a Report never holds an Alert up.
         before = dict(self.counters)
-        await self._reports.deliver(lambda: self._stopping.is_set() or self.wake.is_set())
+        await self._reports.deliver()
         if pending or self.counters != before:
             logger.info("counters: %s", self.counters)
 

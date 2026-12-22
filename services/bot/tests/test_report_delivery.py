@@ -169,6 +169,74 @@ async def test_a_new_wake_ends_the_report_pass_so_the_new_alert_goes_first(sessi
     assert len(fake.reports) == 2
 
 
+async def test_a_new_alert_does_not_wait_for_a_report_in_flight(session_factory, notices):
+    alert_id = await _posted_alert(session_factory)
+    fake = FakeDiscord()
+    worker = _worker(session_factory, fake)
+
+    async def hang_while_an_alert_arrives():
+        worker.wake.set()
+        await asyncio.sleep(3600)
+
+    fake.before_send = hang_while_an_alert_arrives
+    async with asyncio.timeout(5):
+        await worker.sweep()
+
+    row = await _row(session_factory, alert_id)
+    assert (row.delivery, row.post_attempts) == (Delivery.SENDING, 0)  # dropped, not failed
+    worker.wake.clear()
+    fake.before_send = None
+    await worker.sweep()
+    assert len(fake.reports) == 1
+    assert notices == []
+
+
+async def test_a_stop_lets_the_report_in_flight_finish(session_factory):
+    alert_id = await _posted_alert(session_factory)
+    fake = FakeDiscord()
+    worker = _worker(session_factory, fake)
+
+    async def stop_mid_send():
+        worker.request_stop()
+        await asyncio.sleep(0.05)
+
+    fake.before_send = stop_mid_send
+    await worker.sweep()
+
+    assert (await _row(session_factory, alert_id)).delivery == Delivery.POSTED
+
+
+async def test_a_report_sent_but_not_recorded_is_no_failed_attempt(session_factory, monkeypatch, notices):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database gone")
+
+    alert_id = await _posted_alert(session_factory)
+    fake = FakeDiscord()
+    worker = _worker(session_factory, fake, max_attempts=1)
+    with monkeypatch.context() as patched:
+        patched.setattr(ReportDeliveryRepository, "mark_posted", broken)
+        await worker.sweep()
+
+    await worker.sweep()
+
+    row = await _row(session_factory, alert_id)
+    assert (row.delivery, row.post_attempts, len(fake.reports)) == (Delivery.POSTED, 0, 1)
+    assert notices == []
+
+
+async def test_a_refused_thread_post_is_not_discord_failing(session_factory, notices):
+    alert_id = await _posted_alert(session_factory)
+    fake = FakeDiscord()
+    fake.send_failures = [_refusal(discord.Forbidden, 403)]
+    health = HealthTracker("bot")
+
+    await _worker(session_factory, fake, health=health, max_attempts=1).sweep()
+
+    assert not health.is_failing(Source.DISCORD)
+    (ping,) = notices
+    assert f"#{alert_id}" in ping
+
+
 async def test_a_failing_report_never_stops_or_delays_an_alert(session_factory, notices):
     fake = FakeDiscord()
     fake.fail_when = lambda embed: (embed.footer.text or "").startswith("report for")

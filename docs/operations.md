@@ -486,7 +486,7 @@ Fix the cause first (the bot log names it), then re-queue within an hour of `tri
 psql -c "UPDATE report_delivery SET delivery = CASE WHEN sending_at IS NULL THEN 'pending' ELSE 'sending' END::alert_delivery, post_attempts = 0 WHERE alert_id = <id>"
 ```
 A row that was ever sent goes back to `sending`, so the bot looks for it in the thread first and never posts it twice.
-After the hour a re-queued Report is given up again, with another ping.
+After the hour a re-queued Report is given up again; its ping is left out if the last one for it was under `RS_OPS_DEDUP_WINDOW_SECONDS` (15 minutes) ago.
 
 ### What posts and why
 
