@@ -141,7 +141,9 @@ $COMPOSE restart ingest bot serve
 The bot needs these permissions, granted by its role in the server (and not denied in the Alert channel):
 
 - View Channels, Send Messages, Embed Links and Read Message History, to post Alerts and to check the channel before a resend.
-- Create Public Threads and Send Messages in Threads, for the thread under each Alert and its replies.
+- Attach Files, for a Report's chart.
+  Without it the Reports post without their charts, each saying the chart is unavailable, and the operator gets one Ops ping per bot run.
+- Create Public Threads and Send Messages in Threads, for the thread under each Alert, its Report and its replies.
 - Manage Roles, so `/pings` can give and take the Alert roles on a member's behalf.
   The member needs no permission of their own.
 
@@ -414,6 +416,22 @@ Goal: a send the bot made but did not record is found in history after a restart
    The bot log has `was sent before the last stop and never recorded`, and `posts_reconciled_total` is 1 on the metrics port.
    `posted_at` is the time the message was created in Discord, not the restart time, because the Track record times a case from it.
 
+Then do the same with a Report in flight, within an hour of staging the Alert above:
+
+4. Note the Report the Alert got in its thread:
+   ```
+   psql -c "SELECT alert_id, delivery, message_id FROM report_delivery WHERE alert_id = <id>"
+   ```
+   Expect `posted` with a message id, and one Report in the thread.
+5. Put the Report back as a crash between its send and its record leaves it:
+   ```
+   $COMPOSE stop bot
+   psql -c "UPDATE report_delivery SET delivery = 'sending', posted_at = NULL, message_id = NULL WHERE alert_id = <id>"
+   $COMPOSE start bot
+   ```
+6. Expect the row back at `posted` with the same `message_id` and the thread still showing one Report.
+   The bot log has `the Report was sent and never recorded`.
+
 ## Operating procedures
 
 ### A failed-to-post Alert
@@ -449,6 +467,26 @@ Find rows waiting like this:
 ```
 psql -c "SELECT id, symbol, reply_to, sending_at FROM alerts WHERE delivery = 'sending' ORDER BY id"
 ```
+
+### A given-up Report
+
+Every Alert posted gets one Report in its thread, tracked in `report_delivery` with one row per Alert.
+The bot sends Reports only after every waiting Alert and reply, and waits for the thread to exist.
+It gives a Report up when it is still unposted an hour after the Trigger hit (`delivery` of `stale`), or after `RS_BOT_POST_MAX_ATTEMPTS` failed attempts (`delivery` stays `pending` or `sending`), and sends one Ops ping unless Discord is already reported failing.
+The Alert itself is not affected.
+
+Find them:
+```
+psql -c "SELECT r.alert_id, a.symbol, a.triggered_at, r.delivery, r.post_attempts FROM report_delivery r JOIN alerts a ON a.id = r.alert_id WHERE r.delivery = 'stale' OR (r.delivery IN ('pending', 'sending') AND r.post_attempts >= 5) ORDER BY r.alert_id"
+```
+(use your configured `RS_BOT_POST_MAX_ATTEMPTS` instead of 5.)
+
+Fix the cause first (the bot log names it), then re-queue within an hour of `triggered_at`:
+```
+psql -c "UPDATE report_delivery SET delivery = CASE WHEN sending_at IS NULL THEN 'pending' ELSE 'sending' END::alert_delivery, post_attempts = 0 WHERE alert_id = <id>"
+```
+A row that was ever sent goes back to `sending`, so the bot looks for it in the thread first and never posts it twice.
+After the hour a re-queued Report is given up again, with another ping.
 
 ### What posts and why
 
@@ -823,6 +861,8 @@ Which pings to expect, by cause:
 - `Alert #<id> ... failed to post after N attempts ...`: the procedure above.
   It is sent only when Discord is not already reported failing.
 - `Alert #<id> ... may or may not have posted ...`: the history check above could not be read.
+- `The Report for Alert #<id> <stock> was given up: ...`: see "A given-up Report".
+- `The bot may not attach files, so Reports post without their charts. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
 - The evening sweep or the morning pass failing for a reason that is not Schwab (`Ingest job evening_sweep is failing ...`, `Ingest job morning_open_interest is failing ...`).
   When the Outcomes stage is what failed, the stored Track record stays as it was until the next successful run.
   A few bar symbols failing fails the run without a ping of its own, because one stock never pings.
