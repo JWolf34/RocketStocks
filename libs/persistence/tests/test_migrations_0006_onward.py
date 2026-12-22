@@ -1,4 +1,4 @@
-"""Migrations 0006-0027 against Timescale: the upgrade/downgrade round trip and
+"""Migrations 0006-0028 against Timescale: the upgrade/downgrade round trip and
 the physical layout (hypertables, compression, constraints)."""
 
 import uuid
@@ -887,6 +887,22 @@ def test_0027_backfills_the_requested_spelling_with_the_symbol_and_downgrade_dro
 
         command.downgrade(config, "0026")
         assert "requested_as" not in {c["name"] for c in inspect(engine).get_columns("unpriced_symbol")}
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0028_adds_the_usage_record_without_a_stock_and_downgrade_drops_it(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    try:
+        command.upgrade(config, "0028")
+        columns = {c["name"] for c in inspect(engine).get_columns("report_use")}
+        assert columns == {"id", "member_id", "used_at", "shared"}
+
+        command.downgrade(config, "0027")
+        assert "report_use" not in set(inspect(engine).get_table_names())
 
         command.upgrade(config, "head")
     finally:
