@@ -1,7 +1,7 @@
 """A Report's price and volume maths: what a stock did lately, pure and deterministic.
 
-Bars are aligned on the sessions the stock or SPY has a bar for, which is SPY's own
-calendar unless one of its bars is missing, so a gap never shifts a horizon.
+SPY's stored sessions are the session calendar. Bars are aligned on the sessions the
+stock or SPY has a bar for, so a bar only one of them is missing never shifts a horizon.
 
 - An h-session move is close to close, ending at the stock's latest bar; against the
   benchmark it is the stock's return less the benchmark's over the same sessions.
@@ -12,7 +12,6 @@ calendar unless one of its bars is missing, so a gap never shifts a horizon.
 A number that cannot be computed is None and carries the Gap that says why.
 """
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -28,6 +27,8 @@ from rs_analysis.outcomes import (
     SessionGrid,
     align,
     daily_excess_moves,
+    horizon_move,
+    move_multiple,
     typical_daily_move,
     unadjusted_split,
     usable,
@@ -136,7 +137,7 @@ def _move(
     if daily is None:
         why = Missing.SHORT_MOVE_HISTORY if history.size < MIN_TYPICAL_SESSIONS else Missing.NO_DEVIATION
         return Move(horizon, change, excess, Gap(why))
-    return Move(horizon, change, excess, abs(excess) / (daily * math.sqrt(horizon)))
+    return Move(horizon, change, excess, move_multiple(excess, horizon_move(daily, horizon)))
 
 
 def price_reading(

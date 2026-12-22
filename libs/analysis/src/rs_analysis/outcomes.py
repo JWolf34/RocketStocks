@@ -165,6 +165,16 @@ def typical_daily_move(excess: np.ndarray) -> float | None:
     return sigma if sigma > 0 else None
 
 
+def horizon_move(daily: float, horizon: int) -> float:
+    """The typical move over `horizon` sessions, from the typical daily one."""
+    return daily * math.sqrt(horizon)
+
+
+def move_multiple(excess: float, typical: float) -> float:
+    """The size of an excess move in typical moves."""
+    return abs(excess) / typical
+
+
 def _ordinary_share(
     stock: AlignedBars, benchmark: AlignedBars, first: int, entry: int, horizon: int, typical: float
 ) -> float | None:
@@ -208,7 +218,7 @@ def measure_case(
         stock_return = stock_close / stock_open - 1.0
         benchmark_return = bench_close / bench_open - 1.0
         excess = stock_return - benchmark_return
-        typical = None if daily is None else daily * math.sqrt(horizon)
+        typical = None if daily is None else horizon_move(daily, horizon)
         results.append(
             HorizonResult(
                 horizon,
@@ -220,7 +230,7 @@ def measure_case(
                     benchmark_return=benchmark_return,
                     excess_return=excess,
                     typical_move=typical,
-                    move_multiple=None if typical is None else abs(excess) / typical,
+                    move_multiple=None if typical is None else move_multiple(excess, typical),
                     ordinary_share=(
                         None
                         if typical is None

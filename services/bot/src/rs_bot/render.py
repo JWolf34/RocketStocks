@@ -25,6 +25,7 @@ from rs_analysis.outcomes import MIN_TYPICAL_SESSIONS
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
+    BENCHMARK,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
     EscalationPayload,
@@ -311,7 +312,7 @@ def unreadable_field(section: str) -> tuple[str, str]:
 def price_field(reading: PriceReading | None) -> tuple[str, str]:
     if reading is None:
         return "Price", _NO_BARS
-    head = ["", "move"] if reading.is_benchmark else ["", "move", "vs SPY", "x typical"]
+    head = ["", "move"] if reading.is_benchmark else ["", "move", f"vs {BENCHMARK}", "x typical"]
     rows = [head]
     # reason -> the horizons it applies to, in the order first seen
     reasons: dict[str, list[str]] = {}
@@ -324,7 +325,7 @@ def price_field(reading: PriceReading | None) -> tuple[str, str]:
             cells.append(f"{multiple:.1f}x" if isinstance(multiple, float) else "n/a")
         rows.append(cells)
         # A gap takes the columns after it too, so only the first is explained.
-        for column, value in (("move", move.change), ("vs SPY", move.excess), ("x typical", move.multiple)):
+        for column, value in (("move", move.change), (f"vs {BENCHMARK}", move.excess), ("x typical", move.multiple)):
             if isinstance(value, Gap):
                 reasons.setdefault(f"{column} n/a: {_why(value)}", []).append(label)
                 break
@@ -337,10 +338,10 @@ def price_field(reading: PriceReading | None) -> tuple[str, str]:
     lines = [f"```\n{table}\n```"]
     lines.extend(f"{', '.join(labels)} {reason}" for reason, labels in reasons.items())
     if reading.is_benchmark:
-        lines.append("SPY is the benchmark, so there is nothing to compare it with.")
+        lines.append(f"{BENCHMARK} is the benchmark, so there is nothing to compare it with.")
     if reading.sessions_behind:
         plural = "" if reading.sessions_behind == 1 else "s"
-        lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind SPY's.")
+        lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
     price = f"{reading.close:,.2f}" if reading.close >= 1 else f"{reading.close:.4f}"
     return f"Price (closed {_day(reading.session)} at ${price})", _clip("\n".join(lines), MAX_VALUE)
 
@@ -373,7 +374,7 @@ def _why(gap: Gap) -> str:
         case Missing.NO_BAR:
             return f"no bar stored for {_day(gap.day)}"
         case Missing.NO_BENCHMARK_BAR:
-            return f"no SPY bar stored for {_day(gap.day)}"
+            return f"no {BENCHMARK} bar stored for {_day(gap.day)}"
         case Missing.SUSPECTED_SPLIT:
             return "suspected unadjusted split"
         case Missing.SHORT_MOVE_HISTORY:
@@ -381,7 +382,7 @@ def _why(gap: Gap) -> str:
         case Missing.SHORT_VOLUME_HISTORY:
             return "too little history to say what's normal"
         case Missing.NO_DEVIATION:
-            return "it had no typical move against SPY"
+            return f"it had no typical move against {BENCHMARK}"
 
 
 def _day(day: date | None) -> str:
