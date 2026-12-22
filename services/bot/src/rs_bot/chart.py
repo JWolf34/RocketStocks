@@ -1,5 +1,6 @@
 """A Report's chart: daily mentions as bars above, the closing price as a line below, on
-one date axis, drawn for Discord's dark theme and a phone's width.
+one date axis, drawn for Discord's dark theme and a phone's width. Past surges are marked
+above the bars, solid when posted as an Alert and hollow otherwise.
 
 Drawing blocks, so callers run it off the event loop. matplotlib is not safe to use from
 two threads at once, hence the lock.
@@ -44,6 +45,11 @@ def chart_figure(symbol: str, data: ChartData) -> Figure:
     mentions, price = figure.subplots(2, 1, sharex=True)
     _mentions_panel(mentions, symbol, data)
     _price_panel(price, data)
+    if data.surges:
+        figure.legend(
+            loc="outside lower center", ncols=2, frameon=False, labelcolor=_INK, fontsize=_TEXT - 3,
+            handletextpad=0.2, columnspacing=1.0,
+        )
 
     first, last = data.days[0].day, data.days[-1].day
     price.set_xlim(date2num(first) - 0.5, date2num(last) + 0.5)
@@ -72,8 +78,16 @@ def _mentions_panel(panel: Axes, symbol: str, data: ChartData) -> None:
         x = date2num(day)
         # No edge line: neighbouring days read as one hatched stretch.
         panel.axvspan(x - 0.5, x + 0.5, facecolor="none", edgecolor=_MUTED, hatch="////", linewidth=0)
-    top = max((count for _, count in polled), default=0)
-    panel.set_ylim(0, max(top, 1) * 1.08)
+    top = max(max((count for _, count in polled), default=0), 1)
+    # A row of marks above the tallest bar.
+    panel.set_ylim(0, top * (1.22 if data.surges else 1.08))
+    for posted, label in ((True, "surge posted as an Alert"), (False, "surge not posted")):
+        marked = [date2num(surge.day) for surge in data.surges if surge.posted is posted]
+        if marked:
+            panel.scatter(
+                marked, [top * 1.12] * len(marked), marker="v", s=55, linewidths=1.2,
+                facecolors=_INK if posted else "none", edgecolors=_INK, label=label,
+            )
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
     panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:,.0f}"))
 

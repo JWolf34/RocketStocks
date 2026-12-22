@@ -21,9 +21,10 @@ from datetime import date, datetime
 
 import discord
 
-from rs_analysis.outcomes import MIN_TYPICAL_SESSIONS
+from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
 from rs_analysis.popularity import Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
+from rs_analysis.surges import NoMove, Surge
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
     BENCHMARK,
@@ -34,6 +35,7 @@ from rs_domain import (
     FactUnavailable,
     PopularitySurgePayload,
     TrackRecord,
+    eastern_day,
 )
 from rs_persistence import PendingAlert
 from rs_query import LatestPopularity
@@ -312,6 +314,7 @@ _NO_NORMAL = "too little history to say what's normal"
 
 
 CHART_UNAVAILABLE = "The chart is unavailable."
+MAX_SURGES = 5  # past surges a Report lists
 
 
 def render_report(
@@ -431,6 +434,42 @@ def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
     else:
         text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
     return f"Volume ({_day(reading.session)})", text
+
+
+def past_surges_field(surges: Sequence[Surge], since: datetime | None, as_of: datetime) -> tuple[str, str]:
+    """The latest past surges as a table. `surges` is newest first and `since` is when
+    stored Popularity begins."""
+    month = None
+    if since is not None:
+        begins = eastern_day(since)
+        year = "" if begins.year == eastern_day(as_of).year else f" {begins.year}"
+        month = f"{begins:%B}{year}"
+    if not surges:
+        return "Past surges", "No past surge is stored." if month is None else f"No past surge since {month}."
+    total = f"{len(surges)}" if month is None else f"{len(surges)} since {month}"
+    rows = [("", [f"{horizon}d" for horizon in HORIZONS])]
+    for surge in surges[:MAX_SURGES]:
+        label = f"{surge.day:%b} {surge.day.day:>2}{' *' if surge.posted else ''}"
+        rows.append((label, [move.value if isinstance(move, NoMove) else _excess(move) for move in surge.moves]))
+    label_width = max(len(label) for label, _ in rows[1:])
+    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 2
+    table = "\n".join(
+        label.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells) for label, cells in rows
+    )
+    lines = [f"```\n{table}\n```"]
+    if any(surge.posted for surge in surges[:MAX_SURGES]):
+        lines.append("* posted as an Alert")
+    return f"Past surges ({total}, moves vs {BENCHMARK} after each)", "\n".join(lines)
+
+
+def _excess(move: float) -> str:
+    # Whole per cents from 100 up, so a row still fits a phone.
+    return f"{move * 100:+.0f}%" if abs(move) >= 0.9995 else f"{move * 100:+.1f}%"
+
+
+def track_record_field(trigger: str, records: Sequence[TrackRecord]) -> tuple[str, str]:
+    """One Trigger's Track record, as its Alert shows it."""
+    return f"Track record: {TRIGGER_LABELS[trigger]}", _clip(_track_record_text(records, False), MAX_VALUE)
 
 
 def _percent(value: float | Gap | None) -> str:
