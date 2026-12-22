@@ -177,6 +177,18 @@ class Outcome(BaseModel):
     ordinary_share: float | None = None
 
 
+class PostedAlert(BaseModel):
+    """A stock's posted Alert (not a reply) of one Trigger: its Eastern day, the rule
+    version that fired, when it was triggered and when it posted."""
+
+    model_config = ConfigDict(frozen=True)
+
+    day: date
+    rule_version: str | None = None
+    triggered_at: UtcDatetime
+    posted_at: UtcDatetime
+
+
 # A Track record says "too few cases" below this many Outcomes at a horizon.
 TOO_FEW_CASES_BELOW = 30
 

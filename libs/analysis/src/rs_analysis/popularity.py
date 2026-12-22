@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from rs_analysis.popularity_score import baseline, readings_over
+from rs_analysis.surges import Surge
 from rs_domain import StoredDailyBar
 
 # Calendar days the chart covers, the last of them included: three months.
@@ -43,11 +44,12 @@ class MentionDay:
 
 @dataclass(frozen=True)
 class ChartData:
-    """What a chart draws: every day of its range, and the closing price of every
-    session in it, None where the stock has no bar for that session."""
+    """What a chart draws: every day of its range, the closing price of every session
+    in it, None where the stock has no bar for that session, and the past surges in it."""
 
     days: tuple[MentionDay, ...]
     closes: tuple[tuple[date, float | None], ...]
+    surges: tuple[Surge, ...] = ()
 
 
 def chart_start(last: date) -> date:
@@ -59,6 +61,7 @@ def chart_data(
     highs: Mapping[date, int],
     stock: Sequence[StoredDailyBar],
     benchmark: Sequence[StoredDailyBar],
+    surges: Sequence[Surge] = (),
 ) -> ChartData:
     """The chart ending on `last`. `highs` holds the stock's highest mention reading on
     each day that had any poll. The benchmark's bars say which sessions there were."""
@@ -69,4 +72,8 @@ def chart_data(
     )
     closes = {bar.session_date: bar.close for bar in stock}
     sessions = sorted({bar.session_date for bar in (*stock, *benchmark)})
-    return ChartData(days, tuple((day, closes.get(day)) for day in sessions if first <= day <= last))
+    return ChartData(
+        days,
+        tuple((day, closes.get(day)) for day in sessions if first <= day <= last),
+        tuple(surge for surge in surges if first <= surge.day <= last),
+    )
