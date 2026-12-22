@@ -601,7 +601,7 @@ def test_a_report_with_an_image_sends_it_as_a_fresh_file_each_time():
 async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
     async with session_factory() as session:
         rows = await session.scalars(select(ReportUseRow).order_by(ReportUseRow.id))
-        return [(r.member_id, r.used_at, r.shared) for r in rows]
+        return [(r.discord_user_id, r.used_at, r.shared) for r in rows]
 
 
 async def tap(view: ShareView, interaction: Interaction) -> None:
@@ -756,7 +756,7 @@ async def test_the_usage_record_holds_no_ticker_and_neither_does_the_log(univers
         sent = await report(universe, "BRK.B")
         await tap(sent["view"], Interaction())
 
-    assert set(ReportUseRow.__table__.columns.keys()) == {"id", "member_id", "used_at", "shared"}
+    assert set(ReportUseRow.__table__.columns.keys()) == {"id", "discord_user_id", "used_at", "shared"}
     assert "BRK" not in caplog.text
 
 

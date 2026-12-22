@@ -550,11 +550,11 @@ Uses and shares per member per week, newest week first, weeks starting Monday, E
 ```
 psql <<'SQL'
 SELECT date_trunc('week', used_at AT TIME ZONE 'America/New_York')::date AS week,
-       member_id,
+       discord_user_id,
        count(*) AS uses,
        count(*) FILTER (WHERE shared) AS shares
 FROM report_use
-GROUP BY week, member_id
+GROUP BY week, discord_user_id
 ORDER BY week DESC, uses DESC;
 SQL
 ```

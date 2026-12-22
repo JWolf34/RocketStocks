@@ -412,7 +412,7 @@ class ReportUseRow(Base):
     __tablename__ = "report_use"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
-    member_id: Mapped[int] = mapped_column(BigInteger)
+    discord_user_id: Mapped[int] = mapped_column(BigInteger)
     used_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     shared: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 

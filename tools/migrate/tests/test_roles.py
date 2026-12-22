@@ -258,15 +258,15 @@ def test_bot_maps_triggers_to_roles_and_nobody_else_touches_them(roles):
 
 def test_bot_records_report_uses_and_can_change_only_whether_they_were_shared(roles):
     with roles.connect("bot") as conn:
-        conn.execute("INSERT INTO report_use (member_id, used_at) VALUES (1, now())")
+        conn.execute("INSERT INTO report_use (discord_user_id, used_at) VALUES (1, now())")
         conn.execute("UPDATE report_use SET shared = true")
-        assert conn.execute("SELECT member_id, shared FROM report_use").fetchall() == [(1, True)]
-        _denied(conn, "UPDATE report_use SET member_id = 2")
+        assert conn.execute("SELECT discord_user_id, shared FROM report_use").fetchall() == [(1, True)]
+        _denied(conn, "UPDATE report_use SET discord_user_id = 2")
         _denied(conn, "DELETE FROM report_use")
     for service in ("ingest", "serve"):
         with roles.connect(service) as conn:
             _denied(conn, "SELECT * FROM report_use")
-            _denied(conn, "INSERT INTO report_use (member_id, used_at) VALUES (1, now())")
+            _denied(conn, "INSERT INTO report_use (discord_user_id, used_at) VALUES (1, now())")
 
 
 def test_bot_reads_the_universe_but_writes_none_of_it(roles):

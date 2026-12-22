@@ -29,11 +29,11 @@ class ReportUses:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
-    async def record(self, member_id: int, used_at: datetime) -> int | None:
+    async def record(self, discord_user_id: int, used_at: datetime) -> int | None:
         """The row's id, or None when it could not be written."""
         try:
             async with self._session_factory() as session:
-                use_id = await ReportUseRepository(session).record(member_id, used_at)
+                use_id = await ReportUseRepository(session).record(discord_user_id, used_at)
                 await session.commit()
         except Exception:
             logger.exception("could not record a use of /report")
