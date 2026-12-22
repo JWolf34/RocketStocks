@@ -1,6 +1,6 @@
-"""Alert -> Embed, from the alert row plus the current Track record, and Report -> Embed,
-from the readings of stored data. The bot never calls a vendor: every fact of an Alert was
-written into its payload at alert time.
+"""Alert -> Embed, from the alert row plus the current Track record, and Report -> finished
+message (text and chart), from the readings of stored data. The bot never calls a vendor:
+every fact of an Alert was written into its payload at alert time.
 
 A popularity-surge Alert is a templated talking point, the reasons, the price, the Track
 record and the next Catalyst; a reply in its thread (`reply_to` set) is a short reply
@@ -14,17 +14,21 @@ characters in all. Fields are clipped and, if the total is still over, dropped
 from the end, so the same alert always renders the same embed.
 """
 
+import io
 import logging
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
+from typing import Any
 
 import discord
 
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
-from rs_analysis.popularity import Normal
+from rs_analysis.popularity import ChartData, Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
 from rs_analysis.surges import NoMove, Surge
+from rs_bot.chart import draw_chart
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
     BENCHMARK,
@@ -317,16 +321,56 @@ CHART_UNAVAILABLE = "The chart is unavailable."
 MAX_SURGES = 5  # past surges a Report lists
 
 
+@dataclass(frozen=True)
+class Report:
+    """A finished Report: its text and, when it has one, the image shown above it."""
+
+    embed: discord.Embed
+    image: bytes | None = None
+
+    def message(self) -> dict[str, Any]:
+        """The arguments that send it. A file is read once when sent, so each call makes one."""
+        if self.image is None:
+            return {"embed": self.embed}
+        return {"embed": self.embed, "file": discord.File(io.BytesIO(self.image), filename="report.png")}
+
+    def without_chart(self) -> "Report":
+        """The same text saying the chart is unavailable, with no image."""
+        # A new embed: `Embed.copy` shares its list of fields with the original.
+        embed = discord.Embed(title=self.embed.title, description=CHART_UNAVAILABLE)
+        if self.embed.footer.text is not None:
+            embed.set_footer(text=self.embed.footer.text)
+        _add_fields(embed, [(field.name or "", field.value or "") for field in self.embed.fields])
+        return Report(embed)
+
+
 def render_report(
-    symbol: str, name: str | None, fields: list[tuple[str, str]], *, footer: str | None = None
-) -> discord.Embed:
-    """A Report's text: the stock, then one field per section."""
+    symbol: str,
+    name: str | None,
+    fields: list[tuple[str, str]],
+    *,
+    chart: ChartData | None,
+    footer: str | None = None,
+) -> Report:
+    """The stock, one field per section and the chart drawn from `chart`; with none, the
+    text says the chart is unavailable. Drawing blocks, so a caller with a chart runs this
+    off the event loop."""
     embed = discord.Embed(title=_clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
     if footer is not None:
         embed.set_footer(text=_clip(footer, MAX_FOOTER))
-    for field_name, value in _fit(embed, fields):
-        embed.add_field(name=field_name, value=value, inline=False)
-    return embed
+    image = None
+    if chart is None:
+        embed.description = CHART_UNAVAILABLE
+    else:
+        image = draw_chart(symbol, chart)
+    _add_fields(embed, fields)
+    return Report(embed, image)
+
+
+def _add_fields(embed: discord.Embed, fields: list[tuple[str, str]]) -> None:
+    """Add what fits. Set the title, description and footer first: they count too."""
+    for name, value in _fit(embed, fields):
+        embed.add_field(name=name, value=value, inline=False)
 
 
 def alert_price_field(alert: Alert) -> tuple[str, str]:
@@ -436,9 +480,13 @@ def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
     return f"Volume ({_day(reading.session)})", text
 
 
-def past_surges_field(surges: Sequence[Surge], since: datetime | None, as_of: datetime) -> tuple[str, str]:
+def past_surges_field(
+    surges: Sequence[Surge], since: datetime | None, as_of: datetime, *, is_benchmark: bool = False
+) -> tuple[str, str]:
     """The latest past surges as a table. `surges` is newest first and `since` is when
-    stored Popularity begins."""
+    stored Popularity begins. The benchmark's surges have no moves to show."""
+    if is_benchmark:
+        return "Past surges", f"{BENCHMARK}'s surges are not measured, because moves are measured against {BENCHMARK}."
     month = None
     if since is not None:
         begins = eastern_day(since)

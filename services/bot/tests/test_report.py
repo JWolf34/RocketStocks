@@ -18,12 +18,13 @@ from matplotlib.dates import num2date
 from sqlalchemy import select
 
 import rs_bot.chart
+import rs_bot.render
 import rs_bot.report
 from rs_analysis.popularity import CHART_DAYS
 from rs_bot.commands import register_commands
+from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
-from rs_bot.render import render
-from rs_bot.report import Report
+from rs_bot.render import Report, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
@@ -211,10 +212,13 @@ class Channel:
         self.posts.append(kwargs)
 
 
-async def report(session_factory, ticker: str, now: datetime = NOW) -> dict:
+async def report(
+    session_factory, ticker: str, now: datetime = NOW, counters: dict[str, int] | None = None
+) -> dict:
     """What `/report ticker` answered, having checked that only the caller sees it."""
     interaction = Interaction()
-    await ReportCommand(session_factory, FixedClock(now)).run(interaction, ticker)
+    command = ReportCommand(session_factory, FixedClock(now), new_counters() if counters is None else counters)
+    await command.run(interaction, ticker)
     (first, deferred), (second, sent) = interaction.calls
     assert (first, deferred) == ("defer", {"ephemeral": True, "thinking": True})
     assert second == "send" and sent["ephemeral"] is True
@@ -358,7 +362,7 @@ async def test_nothing_newer_than_the_as_of_time_is_read(universe):
     )
     await store_universe(universe, {"ABCD": "Renamed Later"}, day=NOW.date())
 
-    built = await rs_bot.report.build_report(universe, "ABCD", NOW)
+    built = await rs_bot.report.build_report(universe, "ABCD", NOW, counters=new_counters())
     after = await report(universe, "ABCD", now=evening)
 
     assert built.embed.title == "ABCD · Example Corp"
@@ -387,7 +391,7 @@ async def test_the_ticker_is_not_logged_for_a_report_that_succeeds(universe, cap
 
     with caplog.at_level(logging.INFO):
         await report(universe, "abcd")
-        await ReportCommand(universe, FixedClock(NOW)).suggest("abcd")
+        await ReportCommand(universe, FixedClock(NOW), new_counters()).suggest("abcd")
 
     assert "abcd" not in caplog.text.lower()
 
@@ -415,7 +419,7 @@ async def test_suggestions_put_symbol_matches_before_company_names(session_facto
             "BRK.B": "Sample Holdings",
         },
     )
-    command = ReportCommand(session_factory, FixedClock(NOW))
+    command = ReportCommand(session_factory, FixedClock(NOW), new_counters())
 
     found = await command.suggest("cat")
 
@@ -430,7 +434,7 @@ async def test_suggestions_stop_at_25_and_come_from_the_latest_universe(session_
     await store_universe(session_factory, {"AOLD": "Gone"}, day=date(2026, 12, 17))
     await store_universe(session_factory, {f"A{n:02}": "N" * 200 for n in range(30)})
 
-    found = await ReportCommand(session_factory, FixedClock(NOW)).suggest("a")
+    found = await ReportCommand(session_factory, FixedClock(NOW), new_counters()).suggest("a")
 
     assert [c.value for c in found] == [f"A{n:02}" for n in range(25)]
     assert max(len(c.name) for c in found) == 100
@@ -442,7 +446,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         tree,
         flow=SchwabAuthFlow(universe),
         pings=PingRoles(universe),
-        reports=ReportCommand(universe, FixedClock(NOW)),
+        reports=ReportCommand(universe, FixedClock(NOW), new_counters()),
         admin_user_id=None,
     )
     command = tree.get_command("report")
@@ -577,7 +581,7 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatc
     def broken(*args):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.report, "draw_chart", broken)
+    monkeypatch.setattr(rs_bot.render, "draw_chart", broken)
 
     sent = await report(universe, "ABCD")
 
@@ -601,7 +605,7 @@ def test_a_report_with_an_image_sends_it_as_a_fresh_file_each_time():
 async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
     async with session_factory() as session:
         rows = await session.scalars(select(ReportUseRow).order_by(ReportUseRow.id))
-        return [(r.member_id, r.used_at, r.shared) for r in rows]
+        return [(r.discord_user_id, r.used_at, r.shared) for r in rows]
 
 
 async def tap(view: ShareView, interaction: Interaction) -> None:
@@ -654,7 +658,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
 
     interaction = Refusing()
 
-    await ReportCommand(universe, FixedClock(NOW)).run(interaction, "ABCD")
+    await ReportCommand(universe, FixedClock(NOW), new_counters()).run(interaction, "ABCD")
 
     _, (_, sent) = interaction.calls  # the defer and one answer
     assert "file" not in sent and sent["ephemeral"] is True
@@ -717,7 +721,7 @@ async def test_a_double_tap_shares_once(universe):
 
 async def test_the_button_goes_away_before_discords_limit(universe):
     interaction = Interaction()
-    await ReportCommand(universe, FixedClock(NOW)).run(interaction, "ABCD")
+    await ReportCommand(universe, FixedClock(NOW), new_counters()).run(interaction, "ABCD")
     view = interaction.calls[1][1]["view"]
 
     await view.on_timeout()
@@ -740,7 +744,7 @@ async def test_the_untracked_and_no_universe_answers_have_no_button_and_are_no_u
 async def test_each_report_shown_is_one_row_and_sharing_marks_it(universe):
     later = NOW + timedelta(minutes=5)
     first = await report(universe, "ABCD")
-    command = ReportCommand(universe, FixedClock(later))
+    command = ReportCommand(universe, FixedClock(later), new_counters())
     other = Interaction(member=8)
     await command.run(other, "BRK.B")
 
@@ -756,7 +760,7 @@ async def test_the_usage_record_holds_no_ticker_and_neither_does_the_log(univers
         sent = await report(universe, "BRK.B")
         await tap(sent["view"], Interaction())
 
-    assert set(ReportUseRow.__table__.columns.keys()) == {"id", "member_id", "used_at", "shared"}
+    assert set(ReportUseRow.__table__.columns.keys()) == {"id", "discord_user_id", "used_at", "shared"}
     assert "BRK" not in caplog.text
 
 
@@ -1004,3 +1008,120 @@ async def test_past_surges_that_cannot_be_read_say_so(universe, monkeypatch, cap
     assert fields(sent)["Past surges"] == fields(sent)["Track record"] == "This section could not be read."
     assert "file" in sent
     assert "Past surges section of the Report on ABCD" in caplog.text
+
+
+@pytest.mark.parametrize("alerted", [True, False])
+async def test_spys_past_surges_say_they_are_not_measured(universe, figures, alerted):
+    await store_bars(universe, series("SPY", [100.0] * 80))
+    await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
+    await measured(universe, outcomes(date(2026, 11, 3), 0.02))
+    if alerted:
+        # Of an older rule version than the measured one, so no measurement covers it.
+        await posted(universe, date(2026, 11, 12), symbol="SPY", version="1")
+
+    sent = await report(universe, "SPY")
+
+    assert fields(sent)["Past surges"] == "SPY's surges are not measured, because moves are measured against SPY."
+    assert ("Track record: Popularity surge" in fields(sent)) is alerted
+    [figure] = figures
+    marks = {
+        collection.get_label(): [num2date(x).date() for x, _ in collection.get_offsets()]
+        for collection in figure.axes[0].collections
+    }
+    assert marks == ({"surge posted as an Alert": [date(2026, 11, 12)]} if alerted else {})
+
+
+async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_record(universe):
+    await spy_bars(universe)
+    await posted(universe, date(2026, 11, 12), version="1")
+    await measured(universe, outcomes(date(2026, 11, 3), 0.02, symbol="NEWC"))
+
+    sent = await report(universe, "ABCD")
+
+    assert fields(sent)["Past surges"].startswith("No past surge")
+    assert fields(sent)["Track record: Popularity surge"].startswith("40 cases")
+
+
+@pytest.mark.parametrize(("module", "broken"), [
+    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.report, "past_surges"),
+    (rs_bot.render, "draw_chart"),
+])
+async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, module, broken):
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(module, broken, fail)
+    counters = new_counters()
+
+    await report(universe, "ABCD", counters=counters)
+
+    assert counters["report_part_failures_total"] == 1
+
+
+async def test_a_share_that_is_rate_limited_is_not_sent_again(universe):
+    sent = await report(universe, "ABCD")
+    tapped = Interaction()
+
+    async def limited(**kwargs):
+        tapped.channel.attempts.append(kwargs)
+        raise discord.HTTPException(SimpleNamespace(status=429, reason="Too Many Requests"), "")
+
+    tapped.channel.send = limited
+
+    await tap(sent["view"], tapped)
+
+    assert len(tapped.channel.attempts) == 1
+    assert tapped.calls[-1] == ("send", {"content": SHARE_FAILED, "ephemeral": True})
+
+
+# -- every missing-data reason, as a reader sees it --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("unstored", "line"),
+    [
+        ("ABCD", "5d move n/a: no bar stored for {day}"),
+        ("SPY", "5d vs SPY n/a: no SPY bar stored for {day}"),
+    ],
+)
+async def test_a_session_with_no_bar_is_named(universe, unstored, line):
+    start = sessions(30)[-6]  # where the 5-day move begins
+    bars = series("ABCD", [10.0] * 30) + series("SPY", [100.0] * 30)
+    await store_bars(universe, [b for b in bars if (b.symbol, b.session_date) != (unstored, start)])
+
+    price = section(await report(universe, "ABCD"), "Price")[1]
+
+    assert line.format(day=f"{start:%a %b} {start.day}") in price.split("\n")
+
+
+async def test_a_stock_that_only_ever_moved_with_spy_has_no_multiple(universe):
+    await store_bars(universe, series("ABCD", [10.0] * 261), series("SPY", [100.0] * 261))
+
+    price = section(await report(universe, "ABCD"), "Price")[1]
+
+    assert price.split("\n")[2].split() == ["1d", "+0.0%", "+0.0%", "n/a"]
+    assert "1d, 5d, 20d x typical n/a: it had no typical move against SPY" in price.split("\n")
+
+
+async def test_a_suspected_split_in_the_history_alone_takes_only_the_multiple(universe):
+    # Halved 160 sessions ago, far outside every move shown.
+    closes = [80.0] * 100 + rising(161, 0.03)  # which starts at 40
+    await store_bars(universe, series("ABCD", closes, adjusted=False), series("SPY", [100.0] * 261))
+
+    price = section(await report(universe, "ABCD"), "Price")[1]
+
+    assert price.split("\n")[2].split() == ["1d", "+3.0%", "+3.0%", "n/a"]
+    assert "1d, 5d, 20d x typical n/a: suspected unadjusted split" in price.split("\n")
+    assert "move n/a" not in price
+
+
+async def test_a_normal_volume_of_no_shares_has_no_multiple(universe):
+    await store_bars(
+        universe,
+        series("ABCD", [10.0] * 30, volumes=[0] * 29 + [1_000]),
+        series("SPY", [100.0] * 30),
+    )
+
+    sent = await report(universe, "ABCD")
+
+    assert section(sent, "Volume")[1] == "1.0K shares; its normal is no shares at all, so there is no multiple"

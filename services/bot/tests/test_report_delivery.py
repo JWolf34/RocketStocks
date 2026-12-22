@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select, text
 
 import rs_bot.chart
-import rs_bot.report
+import rs_bot.render
 from rs_analysis.popularity import MentionDay
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_nonce
@@ -277,13 +277,13 @@ def _snapshot(polled_at: datetime, rank: int, mentions: int) -> PopularitySnapsh
 
 async def test_a_report_sent_late_reads_nothing_newer_than_its_alerts_poll(session_factory, monkeypatch):
     drawn = []
-    draw = rs_bot.report.draw_chart
+    draw = rs_bot.render.draw_chart
 
     def keep(symbol, data):
         drawn.append(data)
         return draw(symbol, data)
 
-    monkeypatch.setattr(rs_bot.report, "draw_chart", keep)
+    monkeypatch.setattr(rs_bot.render, "draw_chart", keep)
     before, later = datetime(2026, 7, 2, 23, 0, tzinfo=UTC), HIT + timedelta(minutes=10)
     async with session_factory() as s:
         await DailyBarRepository(s).insert_many(
@@ -363,13 +363,13 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
 
 async def test_a_thread_report_leaves_out_its_own_alert_and_the_track_record(session_factory, monkeypatch):
     drawn = []
-    draw = rs_bot.report.draw_chart
+    draw = rs_bot.render.draw_chart
 
     def keep(symbol, data):
         drawn.append(data)
         return draw(symbol, data)
 
-    monkeypatch.setattr(rs_bot.report, "draw_chart", keep)
+    monkeypatch.setattr(rs_bot.render, "draw_chart", keep)
     earlier = HIT - timedelta(days=4)
     (old,) = await _insert(session_factory, _surge_alert().model_copy(update={"triggered_at": earlier}))
     async with session_factory() as s:
@@ -564,12 +564,14 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text_and_its_marker(sessi
     def broken(*args):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.report, "draw_chart", broken)
+    monkeypatch.setattr(rs_bot.render, "draw_chart", broken)
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
+    worker = _worker(session_factory, fake)
 
-    await _worker(session_factory, fake).sweep()
+    await worker.sweep()
 
+    assert worker.counters["report_part_failures_total"] == 1
     (report,) = fake.reports
     assert (report.image, report.embed.description) == (None, CHART_UNAVAILABLE)
     assert report.embed.footer.text == report_marker(alert_id)

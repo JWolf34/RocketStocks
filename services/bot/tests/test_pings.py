@@ -12,6 +12,7 @@ import pytest
 from discord import app_commands
 
 from rs_bot.commands import SETUP_PERMISSIONS, register_commands
+from rs_bot.counters import new_counters
 from rs_bot.pings import NO_MAPPINGS, PingRoles
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
@@ -269,7 +270,7 @@ def tree(session_factory) -> app_commands.CommandTree:
         tree,
         flow=SchwabAuthFlow(session_factory),
         pings=PingRoles(session_factory),
-        reports=ReportCommand(session_factory, FixedClock()),
+        reports=ReportCommand(session_factory, FixedClock(), new_counters()),
         admin_user_id=None,
     )
     return tree

@@ -20,7 +20,7 @@ def upgrade() -> None:
     op.create_table(
         "report_use",
         sa.Column("id", sa.BigInteger, sa.Identity(always=True), primary_key=True),
-        sa.Column("member_id", sa.BigInteger, nullable=False),
+        sa.Column("discord_user_id", sa.BigInteger, nullable=False),
         sa.Column("used_at", sa.TIMESTAMP(timezone=True), nullable=False),
         sa.Column("shared", sa.Boolean, nullable=False, server_default=sa.false()),
     )

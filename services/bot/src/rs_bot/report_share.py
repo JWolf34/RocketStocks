@@ -13,7 +13,8 @@ from typing import cast
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.report import Report
+from rs_bot.render import Report
+from rs_bot.report import send_with_fallback
 from rs_persistence import ReportUseRepository
 
 logger = logging.getLogger(__name__)
@@ -29,11 +30,11 @@ class ReportUses:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
-    async def record(self, member_id: int, used_at: datetime) -> int | None:
+    async def record(self, discord_user_id: int, used_at: datetime) -> int | None:
         """The row's id, or None when it could not be written."""
         try:
             async with self._session_factory() as session:
-                use_id = await ReportUseRepository(session).record(member_id, used_at)
+                use_id = await ReportUseRepository(session).record(discord_user_id, used_at)
                 await session.commit()
         except Exception:
             logger.exception("could not record a use of /report")
@@ -96,14 +97,8 @@ class ShareView(discord.ui.View):
                 **report.message(),
             )
 
-        try:
-            await send(self._report)
-        except discord.HTTPException as exc:
-            # After a server error the post may exist, so only a refusal is sent again.
-            if self._report.image is None or exc.status >= 500:
-                raise
-            logger.exception("could not share a Report with its chart; trying the text alone")  # no ticker
-            await send(self._report.without_chart())
+        # No ticker in the log: the Report was built.
+        await send_with_fallback(self._report, send, refusal_log="could not share a Report with its chart")
 
     async def on_timeout(self) -> None:
         if self._tapped or self.message is None:

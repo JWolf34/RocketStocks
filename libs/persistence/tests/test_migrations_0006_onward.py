@@ -899,7 +899,7 @@ def test_0028_adds_the_usage_record_without_a_stock_and_downgrade_drops_it(scrat
     try:
         command.upgrade(config, "0028")
         columns = {c["name"] for c in inspect(engine).get_columns("report_use")}
-        assert columns == {"id", "member_id", "used_at", "shared"}
+        assert columns == {"id", "discord_user_id", "used_at", "shared"}
 
         command.downgrade(config, "0027")
         assert "report_use" not in set(inspect(engine).get_table_names())

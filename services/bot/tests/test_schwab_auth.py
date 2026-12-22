@@ -12,6 +12,7 @@ import pytest
 from discord import app_commands
 
 from rs_bot.commands import register_commands
+from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import (
@@ -115,7 +116,7 @@ def _command(session_factory, ingest: FakeIngest, admin_user_id: int | None):
         tree,
         flow=_flow(session_factory, ingest),
         pings=PingRoles(session_factory),
-        reports=ReportCommand(session_factory, FixedClock()),
+        reports=ReportCommand(session_factory, FixedClock(), new_counters()),
         admin_user_id=admin_user_id,
     )
     return tree.get_command("setup").get_command("schwab")

@@ -11,6 +11,7 @@ COUNTER_NAMES = (
     "reports_posted_total",
     "report_failures_total",
     "reports_abandoned_total",
+    "report_part_failures_total",
     "sweeps_total",
     "notify_wakes_total",
     "listen_reconnects_total",
