@@ -13,7 +13,7 @@ from typing import cast
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.report import Report
+from rs_bot.render import Report
 from rs_persistence import ReportUseRepository
 
 logger = logging.getLogger(__name__)

@@ -16,8 +16,7 @@ from datetime import datetime, timedelta
 import aiohttp
 import discord
 
-from rs_bot.render import marked_report_id, marked_row_id
-from rs_bot.report import Report
+from rs_bot.render import Report, marked_report_id, marked_row_id
 from rs_observability import HealthTracker, Source
 
 logger = logging.getLogger(__name__)

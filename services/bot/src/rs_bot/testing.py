@@ -17,8 +17,7 @@ import discord
 
 from rs_bot.discord_sender import report_nonce
 from rs_bot.pings import GuildUnavailable, RoleInfo
-from rs_bot.render import marked_report_id, marked_row_id
-from rs_bot.report import Report
+from rs_bot.render import Report, marked_report_id, marked_row_id
 from rs_domain import Alert, FactUnavailable, PopularitySurgePayload, SurgeFacts
 
 HIT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)  # five minutes before the clock's default now

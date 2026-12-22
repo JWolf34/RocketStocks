@@ -9,8 +9,8 @@ import discord
 from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.render import suggestion_label
-from rs_bot.report import Report, build_report
+from rs_bot.render import Report, suggestion_label
+from rs_bot.report import build_report
 from rs_bot.report_share import ReportUses, ShareView
 from rs_domain import Clock
 from rs_query import search_universe, universe_header, universe_listing

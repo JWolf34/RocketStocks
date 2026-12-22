@@ -18,13 +18,13 @@ from matplotlib.dates import num2date
 from sqlalchemy import select
 
 import rs_bot.chart
+import rs_bot.render
 import rs_bot.report
 from rs_analysis.popularity import CHART_DAYS
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
-from rs_bot.render import render
-from rs_bot.report import Report
+from rs_bot.render import Report, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
@@ -581,7 +581,7 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatc
     def broken(*args):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.report, "draw_chart", broken)
+    monkeypatch.setattr(rs_bot.render, "draw_chart", broken)
 
     sent = await report(universe, "ABCD")
 
@@ -1042,12 +1042,15 @@ async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_re
     assert fields(sent)["Track record: Popularity surge"].startswith("40 cases")
 
 
-@pytest.mark.parametrize("broken", ["security_name", "price_reading", "past_surges", "draw_chart"])
-async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, broken):
+@pytest.mark.parametrize(("module", "broken"), [
+    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.report, "past_surges"),
+    (rs_bot.render, "draw_chart"),
+])
+async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, module, broken):
     def fail(*args, **kwargs):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.report, broken, fail)
+    monkeypatch.setattr(module, broken, fail)
     counters = new_counters()
 
     await report(universe, "ABCD", counters=counters)

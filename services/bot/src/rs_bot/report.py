@@ -8,14 +8,11 @@ once for their section, the chart's marks and the Track record.
 """
 
 import asyncio
-import io
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
 
-import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.popularity import (
@@ -27,9 +24,8 @@ from rs_analysis.popularity import (
 from rs_analysis.popularity_score import baseline_window
 from rs_analysis.price import LOOKBACK, price_reading, volume_reading
 from rs_analysis.surges import Surge, past_surges
-from rs_bot.chart import draw_chart
 from rs_bot.render import (
-    CHART_UNAVAILABLE,
+    Report,
     past_surges_field,
     popularity_field,
     price_field,
@@ -60,26 +56,6 @@ from rs_query import (
 logger = logging.getLogger(__name__)
 
 _Field = tuple[str, str]
-
-
-@dataclass(frozen=True)
-class Report:
-    """A finished Report: its text and, when it has one, the image shown above it."""
-
-    embed: discord.Embed
-    image: bytes | None = None
-
-    def message(self) -> dict[str, Any]:
-        """The arguments that send it. A file is read once when sent, so each call makes one."""
-        if self.image is None:
-            return {"embed": self.embed}
-        return {"embed": self.embed, "file": discord.File(io.BytesIO(self.image), filename="report.png")}
-
-    def without_chart(self) -> "Report":
-        """The same text saying the chart is unavailable, with no image."""
-        embed = self.embed.copy()
-        embed.description = CHART_UNAVAILABLE
-        return Report(embed)
 
 
 async def _bars(
@@ -207,12 +183,11 @@ async def build_report(
         fields.append(unreadable_field("Past surges"))
         if at_alert is None:
             fields.append(unreadable_field("Track record"))
-    embed = render_report(symbol, name, fields, footer=footer)
     try:
         async with session_factory() as session:
             data = await _chart_data(session, symbol, as_of, surges)
         # Drawn with the session closed: renders queue for each other.
-        return Report(embed, image=await asyncio.to_thread(draw_chart, symbol, data))
+        return await asyncio.to_thread(render_report, symbol, name, fields, chart=data, footer=footer)
     except Exception:
         failed("draw the chart")
-        return Report(embed).without_chart()
+        return render_report(symbol, name, fields, chart=None, footer=footer)

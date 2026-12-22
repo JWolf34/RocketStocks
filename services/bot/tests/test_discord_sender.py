@@ -9,8 +9,7 @@ import discord
 import pytest
 
 from rs_bot.discord_sender import HISTORY_MARGIN, ChannelSender
-from rs_bot.render import footer_marker, report_marker
-from rs_bot.report import Report
+from rs_bot.render import Report, footer_marker, report_marker
 
 BOT_ID = 42
 SINCE = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)

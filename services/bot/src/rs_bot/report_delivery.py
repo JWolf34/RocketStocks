@@ -19,8 +19,8 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.render import alert_price_field, report_marker
-from rs_bot.report import Report, build_report
+from rs_bot.render import Report, alert_price_field, report_marker
+from rs_bot.report import build_report
 from rs_bot.retry_gate import RetryGate
 from rs_domain import ALERT_STALE_AFTER, Clock, Delivery
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
