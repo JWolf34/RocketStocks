@@ -436,9 +436,13 @@ def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
     return f"Volume ({_day(reading.session)})", text
 
 
-def past_surges_field(surges: Sequence[Surge], since: datetime | None, as_of: datetime) -> tuple[str, str]:
+def past_surges_field(
+    surges: Sequence[Surge], since: datetime | None, as_of: datetime, *, is_benchmark: bool = False
+) -> tuple[str, str]:
     """The latest past surges as a table. `surges` is newest first and `since` is when
-    stored Popularity begins."""
+    stored Popularity begins. The benchmark's surges have no moves to show."""
+    if is_benchmark:
+        return "Past surges", f"{BENCHMARK}'s surges are not measured, because moves are measured against {BENCHMARK}."
     month = None
     if since is not None:
         begins = eastern_day(since)

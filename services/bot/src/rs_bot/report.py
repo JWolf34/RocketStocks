@@ -123,6 +123,8 @@ class _History:
 
     surges: tuple[Surge, ...]
     records: list[TrackRecord]
+    # A posted Alert or a measured case exists, of whatever rule version.
+    fired: bool
     popularity_since: datetime | None
 
 
@@ -135,8 +137,11 @@ async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> _Hist
     alerts = await posted_alerts(session, POPULARITY_SURGE, symbol)
     days = [outcome.day for outcome in outcomes] + [alert.day for alert in alerts]
     benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=min(days)) if days else ()
-    surges = past_surges(outcomes, alerts, benchmark, measured=measured, as_of=as_of)
-    return _History(surges, records, await popularity_begins(session, as_of))
+    # The benchmark's cases are never measured, so no measurement's version applies to its Alerts.
+    version_of = None if symbol == BENCHMARK else measured
+    surges = past_surges(outcomes, alerts, benchmark, measured=version_of, as_of=as_of)
+    fired = bool(surges) or any(alert.posted_at <= as_of for alert in alerts)
+    return _History(surges, records, fired, await popularity_begins(session, as_of))
 
 
 async def _chart_data(
@@ -184,8 +189,10 @@ async def build_report(
         if at_alert is not None:
             # One Alert a day, so the as-of day's case is the Alert's own.
             surges = tuple(surge for surge in surges if surge.day != eastern_day(as_of))
-        sections = [past_surges_field(surges, history.popularity_since, as_of)]
-        if at_alert is None and surges:
+        sections = [
+            past_surges_field(surges, history.popularity_since, as_of, is_benchmark=symbol == BENCHMARK)
+        ]
+        if at_alert is None and history.fired:
             sections.append(track_record_field(POPULARITY_SURGE, history.records))
         fields.extend(sections)
     except Exception:

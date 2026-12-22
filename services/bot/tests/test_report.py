@@ -1004,3 +1004,35 @@ async def test_past_surges_that_cannot_be_read_say_so(universe, monkeypatch, cap
     assert fields(sent)["Past surges"] == fields(sent)["Track record"] == "This section could not be read."
     assert "file" in sent
     assert "Past surges section of the Report on ABCD" in caplog.text
+
+
+@pytest.mark.parametrize("alerted", [True, False])
+async def test_spys_past_surges_say_they_are_not_measured(universe, figures, alerted):
+    await store_bars(universe, series("SPY", [100.0] * 80))
+    await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
+    await measured(universe, outcomes(date(2026, 11, 3), 0.02))
+    if alerted:
+        # Of an older rule version than the measured one, so no measurement covers it.
+        await posted(universe, date(2026, 11, 12), symbol="SPY", version="1")
+
+    sent = await report(universe, "SPY")
+
+    assert fields(sent)["Past surges"] == "SPY's surges are not measured, because moves are measured against SPY."
+    assert ("Track record: Popularity surge" in fields(sent)) is alerted
+    [figure] = figures
+    marks = {
+        collection.get_label(): [num2date(x).date() for x, _ in collection.get_offsets()]
+        for collection in figure.axes[0].collections
+    }
+    assert marks == ({"surge posted as an Alert": [date(2026, 11, 12)]} if alerted else {})
+
+
+async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_record(universe):
+    await spy_bars(universe)
+    await posted(universe, date(2026, 11, 12), version="1")
+    await measured(universe, outcomes(date(2026, 11, 3), 0.02, symbol="NEWC"))
+
+    sent = await report(universe, "ABCD")
+
+    assert fields(sent)["Past surges"].startswith("No past surge")
+    assert fields(sent)["Track record: Popularity surge"].startswith("40 cases")
