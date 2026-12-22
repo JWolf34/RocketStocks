@@ -102,7 +102,7 @@ class ShareView(discord.ui.View):
             # After a server error the post may exist, so only a refusal is sent again.
             if self._report.image is None or exc.status >= 500:
                 raise
-            logger.exception("could not attach the chart of a shared Report")  # no ticker
+            logger.exception("could not share a Report with its chart; trying the text alone")  # no ticker
             await send(self._report.without_chart())
 
     async def on_timeout(self) -> None:

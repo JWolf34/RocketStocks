@@ -673,7 +673,7 @@ async def test_share_without_attach_files_posts_the_text_once(universe, caplog):
     assert post["content"] == "Shared by <@7>" and post["silent"] is True
     assert sent["embed"].description is None  # the private answer still has its chart
     assert first.calls == [("edit", {"view": None})]
-    assert "could not attach the chart of a shared Report" in caplog.text
+    assert "could not share a Report with its chart" in caplog.text
     assert "ABCD" not in caplog.text
     assert await uses(universe) == [(7, NOW, True)]
 
