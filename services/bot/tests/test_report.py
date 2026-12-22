@@ -1072,3 +1072,56 @@ async def test_a_share_that_is_rate_limited_is_not_sent_again(universe):
 
     assert len(tapped.channel.attempts) == 1
     assert tapped.calls[-1] == ("send", {"content": SHARE_FAILED, "ephemeral": True})
+
+
+# -- every missing-data reason, as a reader sees it --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("unstored", "line"),
+    [
+        ("ABCD", "5d move n/a: no bar stored for {day}"),
+        ("SPY", "5d vs SPY n/a: no SPY bar stored for {day}"),
+    ],
+)
+async def test_a_session_with_no_bar_is_named(universe, unstored, line):
+    start = sessions(30)[-6]  # where the 5-day move begins
+    bars = series("ABCD", [10.0] * 30) + series("SPY", [100.0] * 30)
+    await store_bars(universe, [b for b in bars if (b.symbol, b.session_date) != (unstored, start)])
+
+    price = section(await report(universe, "ABCD"), "Price")[1]
+
+    assert line.format(day=f"{start:%a %b} {start.day}") in price.split("\n")
+
+
+async def test_a_stock_that_only_ever_moved_with_spy_has_no_multiple(universe):
+    await store_bars(universe, series("ABCD", [10.0] * 261), series("SPY", [100.0] * 261))
+
+    price = section(await report(universe, "ABCD"), "Price")[1]
+
+    assert price.split("\n")[2].split() == ["1d", "+0.0%", "+0.0%", "n/a"]
+    assert "1d, 5d, 20d x typical n/a: it had no typical move against SPY" in price.split("\n")
+
+
+async def test_a_suspected_split_in_the_history_alone_takes_only_the_multiple(universe):
+    # Halved 160 sessions ago, far outside every move shown.
+    closes = [80.0] * 100 + rising(161, 0.03)  # which starts at 40
+    await store_bars(universe, series("ABCD", closes, adjusted=False), series("SPY", [100.0] * 261))
+
+    price = section(await report(universe, "ABCD"), "Price")[1]
+
+    assert price.split("\n")[2].split() == ["1d", "+3.0%", "+3.0%", "n/a"]
+    assert "1d, 5d, 20d x typical n/a: suspected unadjusted split" in price.split("\n")
+    assert "move n/a" not in price
+
+
+async def test_a_normal_volume_of_no_shares_has_no_multiple(universe):
+    await store_bars(
+        universe,
+        series("ABCD", [10.0] * 30, volumes=[0] * 29 + [1_000]),
+        series("SPY", [100.0] * 30),
+    )
+
+    sent = await report(universe, "ABCD")
+
+    assert section(sent, "Volume")[1] == "1.0K shares; its normal is no shares at all, so there is no multiple"
