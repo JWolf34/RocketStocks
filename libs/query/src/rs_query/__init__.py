@@ -5,12 +5,18 @@ an AsyncSession (the caller owns it) and returns frozen models, never ORM rows.
 """
 
 from rs_query.chains import Chain, SettledOpenInterest, chain, settled_open_interest
-from rs_query.daily_bars import DailyBars, daily_bars
+from rs_query.daily_bars import DailyBars, daily_bars, daily_bars_as_of
 from rs_query.earnings import TickerEarnings, ticker_earnings
 from rs_query.popularity import PopularityHistory, popularity_history
 from rs_query.token_age import schwab_token_issued_at
 from rs_query.track_records import track_records
-from rs_query.universe import universe_snapshot
+from rs_query.universe import (
+    search_universe,
+    security_name,
+    universe_header,
+    universe_listing,
+    universe_snapshot,
+)
 
 __all__ = [
     "Chain",
@@ -20,10 +26,15 @@ __all__ = [
     "TickerEarnings",
     "chain",
     "daily_bars",
+    "daily_bars_as_of",
     "popularity_history",
     "schwab_token_issued_at",
+    "search_universe",
+    "security_name",
     "settled_open_interest",
     "ticker_earnings",
     "track_records",
+    "universe_header",
+    "universe_listing",
     "universe_snapshot",
 ]

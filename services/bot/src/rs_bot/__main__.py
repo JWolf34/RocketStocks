@@ -28,6 +28,7 @@ from rs_bot.counters import new_counters
 from rs_bot.discord_sender import ChannelSender
 from rs_bot.listener import ListenLoop
 from rs_bot.pings import DiscordGuildRoles, PingRoles
+from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.settings import BotSettings
 from rs_bot.sweep import SweepWorker
@@ -89,12 +90,13 @@ async def run_bot(settings: BotSettings) -> int:
             tree,
             flow=SchwabAuthFlow(session_factory),
             pings=PingRoles(session_factory),
+            reports=ReportCommand(session_factory, SystemClock()),
             admin_user_id=settings.admin_user_id,
         )
         try:
             await tree.sync()
         except Exception:  # alerts do not need the commands, so a failed sync must not stop the bot
-            logger.exception("could not sync slash commands - /setup and /pings may be missing")
+            logger.exception("could not sync slash commands - /report, /setup and /pings may be missing")
         gateway_task = asyncio.create_task(client.connect(), name="gateway")
         try:
             channel = await client.fetch_channel(settings.alert_channel_id)

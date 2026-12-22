@@ -1,5 +1,6 @@
-"""Alert -> Embed, from the alert row plus the current Track record. The bot never
-calls a vendor: every fact was written into the payload at alert time.
+"""Alert -> Embed, from the alert row plus the current Track record, and Report -> Embed,
+from the readings of stored data. The bot never calls a vendor: every fact of an Alert was
+written into its payload at alert time.
 
 A popularity-surge Alert is a templated talking point, the reasons, the price, the Track
 record and the next Catalyst; a reply in its thread (`reply_to` set) is a short reply
@@ -16,12 +17,15 @@ from the end, so the same alert always renders the same embed.
 import logging
 import re
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 
 import discord
 
+from rs_analysis.outcomes import MIN_TYPICAL_SESSIONS
+from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
+    BENCHMARK,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
     EscalationPayload,
@@ -44,6 +48,7 @@ MAX_VALUE = 1024
 MAX_DESCRIPTION = 4096
 MAX_FOOTER = 2048
 MAX_TOTAL = 6000
+MAX_CHOICE = 100  # an autocomplete suggestion
 ELLIPSIS = "..."
 
 # Every embed opens its footer with the row id; delivery finds the bot's own message for a row in
@@ -281,3 +286,114 @@ def _track_record_text(track_record: Sequence[TrackRecord], failed: bool) -> str
         if r.too_few_cases
     )
     return "\n".join(lines)
+
+
+# --- the Report ---------------------------------------------------------------
+
+_NO_BARS = "No daily bars are stored for this stock."
+
+
+def render_report(symbol: str, name: str | None, fields: list[tuple[str, str]]) -> discord.Embed:
+    """A Report's text: the stock, then one field per section."""
+    embed = discord.Embed(title=_clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
+    for field_name, value in _fit(embed, fields):
+        embed.add_field(name=field_name, value=value, inline=False)
+    return embed
+
+
+def suggestion_label(symbol: str, name: str) -> str:
+    return _clip(f"{symbol} · {name}", MAX_CHOICE)
+
+
+def unreadable_field(section: str) -> tuple[str, str]:
+    return section, "This section could not be read."
+
+
+def price_field(reading: PriceReading | None) -> tuple[str, str]:
+    if reading is None:
+        return "Price", _NO_BARS
+    head = ["", "move"] if reading.is_benchmark else ["", "move", f"vs {BENCHMARK}", "x typical"]
+    rows = [head]
+    # reason -> the horizons it applies to, in the order first seen
+    reasons: dict[str, list[str]] = {}
+    for move in reading.moves:
+        label = f"{move.horizon}d"
+        cells = [label, _percent(move.change)]
+        if not reading.is_benchmark:
+            multiple = move.multiple
+            cells.append(_percent(move.excess))
+            cells.append(f"{multiple:.1f}x" if isinstance(multiple, float) else "n/a")
+        rows.append(cells)
+        # A gap takes the columns after it too, so only the first is explained.
+        for column, value in (("move", move.change), (f"vs {BENCHMARK}", move.excess), ("x typical", move.multiple)):
+            if isinstance(value, Gap):
+                reasons.setdefault(f"{column} n/a: {_why(value)}", []).append(label)
+                break
+
+    widths = [max(len(row[i]) for row in rows) for i in range(len(head))]
+    table = "\n".join(
+        "".join(cell.rjust(width if i == 0 else width + 2) for i, (cell, width) in enumerate(zip(row, widths, strict=True)))
+        for row in rows
+    )
+    lines = [f"```\n{table}\n```"]
+    lines.extend(f"{', '.join(labels)} {reason}" for reason, labels in reasons.items())
+    if reading.is_benchmark:
+        lines.append(f"{BENCHMARK} is the benchmark, so there is nothing to compare it with.")
+    if reading.sessions_behind:
+        plural = "" if reading.sessions_behind == 1 else "s"
+        lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
+    price = f"{reading.close:,.2f}" if reading.close >= 1 else f"{reading.close:.4f}"
+    return f"Price (closed {_day(reading.session)} at ${price})", _clip("\n".join(lines), MAX_VALUE)
+
+
+def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
+    if reading is None:
+        return "Volume", _NO_BARS
+    text = f"{_shares(reading.volume)} shares"
+    normal = reading.normal
+    if isinstance(normal, Gap):
+        if normal.why is Missing.SHORT_VOLUME_HISTORY:
+            text += f"; {_why(normal)}"
+        else:
+            text += f"; its normal is n/a: {_why(normal)}"
+    elif normal == 0:
+        text += "; its normal is no shares at all, so there is no multiple"
+    else:
+        text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
+    return f"Volume ({_day(reading.session)})", text
+
+
+def _percent(value: float | Gap | None) -> str:
+    return f"{value * 100:+.1f}%" if isinstance(value, float) else "n/a"
+
+
+def _why(gap: Gap) -> str:
+    match gap.why:
+        case Missing.TOO_FEW_SESSIONS:
+            return "too few sessions stored"
+        case Missing.NO_BAR:
+            return f"no bar stored for {_day(gap.day)}"
+        case Missing.NO_BENCHMARK_BAR:
+            return f"no {BENCHMARK} bar stored for {_day(gap.day)}"
+        case Missing.SUSPECTED_SPLIT:
+            return "suspected unadjusted split"
+        case Missing.SHORT_MOVE_HISTORY:
+            return f"under {MIN_TYPICAL_SESSIONS} earlier sessions to say what is typical"
+        case Missing.SHORT_VOLUME_HISTORY:
+            return "too little history to say what's normal"
+        case Missing.NO_DEVIATION:
+            return f"it had no typical move against {BENCHMARK}"
+
+
+def _day(day: date | None) -> str:
+    """A session date as a date, never as timestamp markup."""
+    assert day is not None
+    return f"{day:%a %b} {day.day}"
+
+
+def _shares(count: float) -> str:
+    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        # 999,960 rounds to 1.0M, not 1000.0K.
+        if count >= size * 0.99995:
+            return f"{count / size:.1f}{unit}"
+    return f"{count:,.0f}"

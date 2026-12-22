@@ -1,7 +1,8 @@
-"""The slash commands the bot registers: `/pings` for every member and the admin `/setup`.
+"""The slash commands the bot registers: `/report` and `/pings` for every member and the
+admin `/setup`.
 
-Handlers are thin: each hands its arguments to `PingRoles` or `SchwabAuthFlow` and sends the
-text back. `/setup` is hidden from members who are not server administrators (Discord's
+Handlers are thin: each hands its arguments to `ReportCommand`, `PingRoles` or
+`SchwabAuthFlow` and sends the answer back. `/setup` is hidden from members who are not server administrators (Discord's
 default member permissions; the Schwab sign-in then checks the owner or configured admin on
 its own). Administrator is the one permission both John and the operator hold and no member
 has by default; a server admin can still widen or narrow it in Server Settings, Integrations.
@@ -19,6 +20,7 @@ from rs_bot.pings import (
     PingRoles,
     role_info,
 )
+from rs_bot.report_command import ReportCommand, add_report_command
 from rs_bot.schwab_auth import SchwabAuthFlow, add_schwab_command
 from rs_bot.triggers import TRIGGER_LABELS
 
@@ -107,6 +109,7 @@ def register_commands(
     *,
     flow: SchwabAuthFlow,
     pings: PingRoles,
+    reports: ReportCommand,
     admin_user_id: int | None,
 ) -> None:
     setup = app_commands.Group(
@@ -119,3 +122,4 @@ def register_commands(
     add_roles_commands(setup, pings)
     tree.add_command(setup)
     add_pings_command(tree, pings)
+    add_report_command(tree, reports)
