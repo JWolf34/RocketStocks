@@ -150,7 +150,7 @@ Move the bot's role above every role it manages (Server Settings, Roles, drag th
 It cannot manage the `@everyone` role, a role an integration owns, or any role at or above its own.
 
 The Share button under a `/report` answer posts an ordinary message in the channel or thread where the command was run.
-There the bot needs View Channels, Send Messages (Send Messages in Threads in a thread) and Embed Links; without them the member is told it could not be shared.
+There the bot needs View Channels, Send Messages (Send Messages in Threads in a thread), Embed Links and, for a Report with an image, Attach Files; without them the member is told it could not be shared.
 
 Alerts ping by Trigger, so people opt in to what pings them:
 

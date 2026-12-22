@@ -64,7 +64,7 @@ class ReportCommand:
             else:
                 now = self._clock.now()
                 report = await build_report(self._session_factory, symbol, now)
-                view = ShareView(report, symbol, self._uses)
+                view = ShareView(report, self._uses)
                 view.message = await interaction.followup.send(
                     **report.message(), view=view, ephemeral=True, wait=True
                 )

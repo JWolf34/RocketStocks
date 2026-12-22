@@ -52,10 +52,9 @@ class ReportUses:
 class ShareView(discord.ui.View):
     """One Report's Share button. It works once; a bot restart ends it."""
 
-    def __init__(self, report: Report, symbol: str, uses: ReportUses) -> None:
+    def __init__(self, report: Report, uses: ReportUses) -> None:
         super().__init__(timeout=SHARE_SECONDS)
         self._report = report
-        self._symbol = symbol
         self._uses = uses
         self._tapped = False
         # Set by the sender: the private message, and the row recording it. The row is
@@ -78,10 +77,11 @@ class ShareView(discord.ui.View):
             await channel.send(
                 content=f"Shared by {interaction.user.mention}",
                 allowed_mentions=discord.AllowedMentions.none(),
+                silent=True,  # no push or desktop notification for anyone
                 **self._report.message(),
             )
         except Exception:
-            logger.exception("could not share the Report on %s", self._symbol)
+            logger.exception("could not share a Report")  # it was built, so no ticker
             await interaction.followup.send(SHARE_FAILED, ephemeral=True)
         else:
             use_id = await self.use_id

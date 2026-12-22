@@ -412,6 +412,7 @@ async def test_share_posts_the_same_report_where_the_command_was_run(universe):
     (post,) = thread.posts
     assert post["embed"] is sent["embed"]
     assert post["content"] == "Shared by <@7>"
+    assert post["silent"] is True
     mentions = post["allowed_mentions"]
     assert (mentions.everyone, mentions.users, mentions.roles, mentions.replied_user) == (False,) * 4
     assert tapped.calls == [("edit", {"view": None})]
@@ -420,7 +421,7 @@ async def test_share_posts_the_same_report_where_the_command_was_run(universe):
 
 async def test_share_posts_the_same_image(universe):
     finished = Report(discord.Embed(title="ABCD"), image=b"png bytes")
-    view = ShareView(finished, "ABCD", ReportUses(universe))
+    view = ShareView(finished, ReportUses(universe))
     view.use_id.set_result(None)
     tapped = Interaction()
 
@@ -518,7 +519,7 @@ async def test_a_share_that_cannot_be_recorded_is_still_posted(universe, monkeyp
     assert await uses(universe) == [(7, NOW, False)]
 
 
-async def test_a_share_discord_refuses_is_said_privately_and_logged_with_its_ticker(universe, caplog):
+async def test_a_share_discord_refuses_is_said_privately_and_logged_without_the_ticker(universe, caplog):
     sent = await report(universe, "ABCD")
     tapped = Interaction()
     tapped.channel.refuses = True
@@ -526,5 +527,6 @@ async def test_a_share_discord_refuses_is_said_privately_and_logged_with_its_tic
     await tap(sent["view"], tapped)
 
     assert tapped.calls[-1] == ("send", {"content": SHARE_FAILED, "ephemeral": True})
-    assert "could not share the Report on ABCD" in caplog.text
+    assert "could not share a Report" in caplog.text
+    assert "ABCD" not in caplog.text
     assert await uses(universe) == [(7, NOW, False)]
