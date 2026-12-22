@@ -52,10 +52,11 @@ SPLIT_TOLERANCE = 0.05
 
 @dataclass(frozen=True)
 class SessionGrid:
-    """Exchange sessions in order, with each one's open instant (UTC)."""
+    """Exchange sessions in order, with each one's open instant (UTC). A grid that only
+    aligns bars carries no opens, and `entry_index` needs them."""
 
     days: tuple[date, ...]
-    opens: tuple[datetime, ...]
+    opens: tuple[datetime, ...] = ()
 
     @classmethod
     def build(cls, calendar: TradingCalendar, start: date, end: date) -> "SessionGrid":
@@ -126,11 +127,16 @@ class HorizonResult:
     measure: Measure | None = None
 
 
-def _usable(price: float) -> bool:
+def usable(price: float) -> bool:
     return math.isfinite(price) and price > 0
 
 
-def _suspected_split(closes: np.ndarray) -> bool:
+def unadjusted_split(bars: AlignedBars, window: slice) -> bool:
+    """Whether the bars in `window` are not all known to be split-adjusted and hold a
+    close-to-close jump that looks like a split."""
+    if bool(np.all(bars.adjusted[window])):
+        return False
+    closes = bars.close[window]
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = closes[1:] / closes[:-1]
     ratio = ratio[np.isfinite(ratio) & (ratio > 0)]
@@ -138,16 +144,21 @@ def _suspected_split(closes: np.ndarray) -> bool:
     return any(bool(np.any(np.abs(ratio / split - 1.0) <= SPLIT_TOLERANCE)) for split in SPLIT_RATIOS)
 
 
-def _typical_daily_move(stock: AlignedBars, benchmark: AlignedBars, first: int, entry: int) -> float | None:
-    """1.4826 x the median absolute deviation of the daily excess moves in sessions [first, entry)."""
+def daily_excess_moves(stock: AlignedBars, benchmark: AlignedBars, first: int, entry: int) -> np.ndarray:
+    """The close-to-close excess moves of sessions [first, entry) that both sides can price."""
     lo = max(first, 1)
     if entry <= lo:
-        return None
+        return np.empty(0)
     with np.errstate(divide="ignore", invalid="ignore"):
         excess = (stock.close[lo:entry] / stock.close[lo - 1 : entry - 1]) - (
             benchmark.close[lo:entry] / benchmark.close[lo - 1 : entry - 1]
         )
-    excess = excess[np.isfinite(excess)]
+    return excess[np.isfinite(excess)]
+
+
+def typical_daily_move(excess: np.ndarray) -> float | None:
+    """1.4826 x the median absolute deviation of the daily excess moves; None for fewer
+    than MIN_TYPICAL_SESSIONS of them or a deviation of zero."""
     if excess.size < MIN_TYPICAL_SESSIONS:
         return None
     sigma = MAD_TO_SIGMA * float(np.median(np.abs(excess - np.median(excess))))
@@ -178,7 +189,7 @@ def measure_case(
     once its exit session is at or before `last_settled`; a due horizon with a missing
     bar is UNPRICED, one not yet due is NOT_MATURED."""
     first = entry - TYPICAL_SESSIONS
-    daily = _typical_daily_move(stock, benchmark, first, entry)
+    daily = typical_daily_move(daily_excess_moves(stock, benchmark, first, entry))
     results = []
     for horizon in HORIZONS:
         exit_ = entry + horizon - 1
@@ -186,11 +197,11 @@ def measure_case(
             results.append(HorizonResult(horizon, Status.NOT_MATURED))
             continue
         prices = (stock.open[entry], stock.close[exit_], benchmark.open[entry], benchmark.close[exit_])
-        if not all(_usable(float(p)) for p in prices):
+        if not all(usable(float(p)) for p in prices):
             results.append(HorizonResult(horizon, Status.UNPRICED))
             continue
         window = slice(max(first - 1, 0), exit_ + 1)
-        if not bool(np.all(stock.adjusted[window])) and _suspected_split(stock.close[window]):
+        if unadjusted_split(stock, window):
             results.append(HorizonResult(horizon, Status.SUSPECTED_SPLIT))
             continue
         stock_open, stock_close, bench_open, bench_close = (float(p) for p in prices)

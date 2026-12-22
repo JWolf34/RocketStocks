@@ -41,6 +41,9 @@ class Verdict(StrEnum):
     STALE = "stale"
 
 
+# The stock every excess move is measured against.
+BENCHMARK = "SPY"
+
 # The one Trigger so far, by the name stored on its Alerts, candidates and Outcomes.
 POPULARITY_SURGE = "popularity_surge"
 
