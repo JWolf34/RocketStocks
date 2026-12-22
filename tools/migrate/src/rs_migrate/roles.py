@@ -107,6 +107,10 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     "trigger_role": {
         "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     },
+    # One row per Report `/report` showed; a share changes only that flag.
+    "report_use": {
+        "bot": ("SELECT", "INSERT", "UPDATE (shared)"),
+    },
     # Stored whole each evening by ingest and never changed; the bot's Report reads it.
     "universe_snapshot": {
         "ingest": _SELECT_INSERT,
