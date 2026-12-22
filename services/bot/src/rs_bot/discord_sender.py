@@ -4,17 +4,21 @@ Every send carries the row id as its nonce. discord.py 2.7.1 sends a given nonce
 `enforce_nonce` set, so Discord returns the message already created by the same author
 with that nonce (inside a window of a few minutes) instead of making a second one. That
 covers a resend soon after a crash only. A later check reads the channel's or thread's
-history for the bot's own message whose footer names the row (`render.marked_row_id`):
-the nonce is not relied on there, since history reads do not reliably carry it.
+history for the bot's own message whose footer names the row (`render.marked_row_id`, or
+`render.marked_report_id` for a thread Report): the nonce is not relied on there, since
+history reads do not reliably carry it. A Report's nonce is text, so it never equals a row id.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 
+import aiohttp
 import discord
 
-from rs_bot.render import marked_row_id
+from rs_bot.render import marked_report_id, marked_row_id
+from rs_bot.report import Report
+from rs_observability import HealthTracker, Source
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +27,31 @@ _THREAD_ALREADY_EXISTS = 160004
 # History is read from the first send's time minus this, so a skew between the database's
 # clock and Discord's cannot hide the message.
 HISTORY_MARGIN = timedelta(minutes=5)
+# Discord's answer about one embed it will not take (a malformed or oversized body).
+_REJECTED_EMBED_STATUS = 400
+
+
+def report_nonce(alert_id: int) -> str:
+    return f"report-{alert_id}"
+
+
+def _discord_health(exc: Exception) -> bool | None:
+    """What a failed send says about Discord: True when it answered (reachable), False when it
+    is failing (a 5xx, a 429, a refused permission, a dropped connection), None when it says
+    nothing (a bug in rendering or sending one Alert), so one bad Alert never flaps Discord."""
+    if isinstance(exc, discord.HTTPException):
+        return exc.status == _REJECTED_EMBED_STATUS
+    if isinstance(exc, aiohttp.ClientError | OSError | TimeoutError | discord.ConnectionClosed):
+        return False
+    return None
+
+
+async def report_discord_health(health: HealthTracker, exc: Exception) -> None:
+    reachable = _discord_health(exc)
+    if reachable:
+        await health.report_ok(Source.DISCORD)
+    elif reachable is False:
+        await health.report_failed(Source.DISCORD, type(exc).__name__)
 
 
 class ChannelSender:
@@ -56,6 +85,13 @@ class ChannelSender:
         )
         return message.id
 
+    async def send_report(self, thread_id: int, report: Report, *, alert_id: int) -> int:
+        thread = await self._thread(thread_id)
+        message = await thread.send(
+            **report.message(), nonce=report_nonce(alert_id), allowed_mentions=discord.AllowedMentions.none()
+        )
+        return message.id
+
     async def open_thread(self, message_id: int, name: str) -> int:
         try:
             thread = await self._channel.get_partial_message(message_id).create_thread(name=name)
@@ -69,10 +105,13 @@ class ChannelSender:
         return thread.id
 
     async def find_alert(self, row_id: int, since: datetime) -> int | None:
-        return await self._find(self._channel, row_id, since)
+        return await self._find(self._channel, marked_row_id, row_id, since)
 
     async def find_reply(self, thread_id: int, row_id: int, since: datetime) -> int | None:
-        return await self._find(await self._thread(thread_id), row_id, since)
+        return await self._find(await self._thread(thread_id), marked_row_id, row_id, since)
+
+    async def find_report(self, thread_id: int, alert_id: int, since: datetime) -> int | None:
+        return await self._find(await self._thread(thread_id), marked_report_id, alert_id, since)
 
     async def _thread(self, thread_id: int) -> discord.Thread:
         thread = await self._client.fetch_channel(thread_id)
@@ -81,12 +120,16 @@ class ChannelSender:
         return thread
 
     async def _find(
-        self, where: discord.abc.Messageable, row_id: int, since: datetime
+        self,
+        where: discord.abc.Messageable,
+        marked: Callable[[discord.Embed], int | None],
+        row_id: int,
+        since: datetime,
     ) -> int | None:
-        """The id of the bot's own message for `row_id`, or None. A failed read raises."""
+        """The id of the bot's own message `marked` for `row_id`, or None. A failed read raises."""
         async for message in where.history(limit=None, after=since - HISTORY_MARGIN):
             if message.author.id != self._bot_user_id:
                 continue
-            if any(marked_row_id(embed) == row_id for embed in message.embeds):
+            if any(marked(embed) == row_id for embed in message.embeds):
                 return message.id
         return None

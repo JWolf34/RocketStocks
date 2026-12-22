@@ -113,8 +113,14 @@ async def _chart_data(session: AsyncSession, symbol: str, as_of: datetime) -> Ch
 
 
 async def build_report(
-    session_factory: async_sessionmaker[AsyncSession], symbol: str, as_of: datetime
+    session_factory: async_sessionmaker[AsyncSession],
+    symbol: str,
+    as_of: datetime,
+    *,
+    at_alert: tuple[str, str] | None = None,
+    footer: str | None = None,
 ) -> Report:
+    """`at_alert` (the price saved with an Alert) and `footer` are a thread Report's own."""
     try:
         async with session_factory() as session:
             name = await security_name(session, symbol, as_of)
@@ -122,7 +128,7 @@ async def build_report(
         logger.exception("could not read the company name for the Report on %s", symbol)
         name = None
 
-    fields = []
+    fields = [] if at_alert is None else [at_alert]
     for title, section in _SECTIONS:
         try:
             async with session_factory() as session:
@@ -130,7 +136,7 @@ async def build_report(
         except Exception:
             logger.exception("could not read the %s section of the Report on %s", title, symbol)
             fields.append(unreadable_field(title))
-    embed = render_report(symbol, name, fields)
+    embed = render_report(symbol, name, fields, footer=footer)
     try:
         async with session_factory() as session:
             data = await _chart_data(session, symbol, as_of)

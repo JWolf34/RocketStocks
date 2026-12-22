@@ -83,6 +83,30 @@ class AlertRow(Base):
     thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
+class ReportDeliveryRow(Base):
+    """report_delivery: the delivery cursor of the Report owed to one posted Alert's thread,
+    with the states, sending mark and attempt count of `alerts`."""
+
+    __tablename__ = "report_delivery"
+    __table_args__ = (
+        Index(
+            "ix_report_delivery_undelivered",
+            "alert_id",
+            postgresql_where=text("delivery IN ('pending', 'sending')"),
+        ),
+    )
+
+    alert_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("alerts.id"), primary_key=True, autoincrement=False)
+    delivery: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in Delivery), name="alert_delivery", create_type=False),
+        server_default=text("'pending'"),
+    )
+    sending_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+
+
 class CandidateRow(Base):
     """candidate: every Trigger hit with the selector's verdict. Rows are decided
     once and never updated; the unique key makes a rerun of a boundary a no-op."""

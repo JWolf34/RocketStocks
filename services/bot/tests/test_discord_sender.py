@@ -9,7 +9,8 @@ import discord
 import pytest
 
 from rs_bot.discord_sender import HISTORY_MARGIN, ChannelSender
-from rs_bot.render import footer_marker
+from rs_bot.render import footer_marker, report_marker
+from rs_bot.report import Report
 
 BOT_ID = 42
 SINCE = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)
@@ -186,3 +187,31 @@ async def test_any_other_refusal_to_start_a_thread_is_raised():
 
     with pytest.raises(discord.HTTPException):
         await _sender(channel).open_thread(321, "GME alert #7")
+
+
+async def test_a_report_is_sent_to_the_thread_with_its_image_a_text_nonce_and_no_mentions():
+    thread = _Thread(555)
+    embed = discord.Embed(title="x")
+
+    await _sender(_Channel(), thread).send_report(555, Report(embed, image=b"png"), alert_id=8)
+
+    (sent,) = thread.sent
+    assert (sent["embed"], sent["nonce"]) == (embed, "report-8")  # never equal to a row id
+    assert sent["file"].fp.read() == b"png"
+    assert sent["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+
+async def test_a_report_and_a_reply_with_the_same_id_are_never_taken_for_each_other():
+    report = SimpleNamespace(
+        id=1,
+        author=SimpleNamespace(id=BOT_ID),
+        embeds=[discord.Embed(title="x").set_footer(text=report_marker(8))],
+    )
+    thread = _Thread(555, [report])
+    sender = _sender(_Channel(), thread)
+
+    assert await sender.find_reply(555, 8, SINCE) is None
+    assert await sender.find_report(555, 8, SINCE) == 1
+
+    thread.planted = [_message(2, 8)]
+    assert await sender.find_report(555, 8, SINCE) is None

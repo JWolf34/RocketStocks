@@ -103,6 +103,14 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ingest": ("SELECT", "INSERT", "UPDATE"),
         "bot": _SELECT,
     },
+    # The bot queues a Report when it records an Alert as posted, then delivers it.
+    "report_delivery": {
+        "bot": (
+            "SELECT",
+            "INSERT",
+            "UPDATE (delivery, sending_at, posted_at, message_id, post_attempts)",
+        ),
+    },
     # Which server role an Alert pings per Trigger; the bot's /setup roles writes it.
     "trigger_role": {
         "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),

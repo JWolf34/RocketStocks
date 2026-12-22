@@ -1,4 +1,4 @@
-"""Migrations 0006-0028 against Timescale: the upgrade/downgrade round trip and
+"""Migrations 0006-0029 against Timescale: the upgrade/downgrade round trip and
 the physical layout (hypertables, compression, constraints)."""
 
 import uuid
@@ -903,6 +903,33 @@ def test_0028_adds_the_usage_record_without_a_stock_and_downgrade_drops_it(scrat
 
         command.downgrade(config, "0027")
         assert "report_use" not in set(inspect(engine).get_table_names())
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0029_adds_report_delivery_with_no_rows_for_posted_alerts_and_downgrade_drops_it(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    try:
+        command.upgrade(config, "0028")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO alerts (symbol, trigger, triggered_at, payload, delivery, posted_at)"
+                    " VALUES ('GME', 'popularity_surge', :at, '{}', 'posted', :at)"
+                ),
+                {"at": datetime(2026, 12, 18, 15, 0, tzinfo=UTC)},
+            )
+
+        command.upgrade(config, "0029")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM report_delivery")).scalar_one() == 0
+        assert inspect(engine).get_pk_constraint("report_delivery")["constrained_columns"] == ["alert_id"]
+
+        command.downgrade(config, "0028")
+        assert "report_delivery" not in inspect(engine).get_table_names()
 
         command.upgrade(config, "head")
     finally:

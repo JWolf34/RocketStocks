@@ -91,7 +91,7 @@ async def test_the_sending_mark_is_committed_before_the_send_and_the_nonce_is_th
 
     await _worker(session_factory, fake).sweep()
 
-    assert seen == [(Delivery.SENDING, True, None)]
+    assert seen[0] == (Delivery.SENDING, True, None)  # the second send is the Alert's Report
     (message,) = fake.messages
     assert message.nonce == row_id
     row = await _row(session_factory, row_id)

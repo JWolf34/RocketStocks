@@ -29,6 +29,7 @@ from rs_domain import (
     BENCHMARK,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
+    Alert,
     EscalationPayload,
     FactUnavailable,
     PopularitySurgePayload,
@@ -65,6 +66,20 @@ def footer_marker(row_id: int) -> str:
 def marked_row_id(embed: discord.Embed) -> int | None:
     """The row id an embed's footer names, or None when it carries none."""
     match = _FOOTER_ID.match(embed.footer.text or "")
+    return None if match is None else int(match.group(1))
+
+
+# A thread Report's footer. It does not open with an Alert's marker, so neither is taken for the other.
+_REPORT_FOOTER_ID = re.compile(r"report for alert #(\d+)")
+
+
+def report_marker(alert_id: int) -> str:
+    return f"report for alert #{alert_id}"
+
+
+def marked_report_id(embed: discord.Embed) -> int | None:
+    """The Alert whose thread Report this embed is, or None when it is not one."""
+    match = _REPORT_FOOTER_ID.fullmatch(embed.footer.text or "")
     return None if match is None else int(match.group(1))
 
 
@@ -299,12 +314,30 @@ _NO_NORMAL = "too little history to say what's normal"
 CHART_UNAVAILABLE = "The chart is unavailable."
 
 
-def render_report(symbol: str, name: str | None, fields: list[tuple[str, str]]) -> discord.Embed:
+def render_report(
+    symbol: str, name: str | None, fields: list[tuple[str, str]], *, footer: str | None = None
+) -> discord.Embed:
     """A Report's text: the stock, then one field per section."""
     embed = discord.Embed(title=_clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
+    if footer is not None:
+        embed.set_footer(text=_clip(footer, MAX_FOOTER))
     for field_name, value in _fit(embed, fields):
         embed.add_field(name=field_name, value=value, inline=False)
     return embed
+
+
+def alert_price_field(alert: Alert) -> tuple[str, str]:
+    """The price saved with the Alert and its quote time, or why the Alert has none."""
+    name = "Price at the Alert"
+    if alert.alert_price is not None and alert.quote_time is not None:
+        return name, f"{_dollars(alert.alert_price)}\nAs of {_when(alert.quote_time)}"
+    try:
+        fact = PopularitySurgePayload.model_validate(alert.payload).facts.price_move
+    except ValueError:  # another Trigger's payload, or one that no longer parses
+        fact = None
+    if not isinstance(fact, FactUnavailable):
+        fact = FactUnavailable(reason="no price was saved with the Alert")
+    return name, _clip(_unavailable(fact), MAX_VALUE)
 
 
 def suggestion_label(symbol: str, name: str) -> str:
@@ -380,8 +413,7 @@ def price_field(reading: PriceReading | None) -> tuple[str, str]:
     if reading.sessions_behind:
         plural = "" if reading.sessions_behind == 1 else "s"
         lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
-    price = f"{reading.close:,.2f}" if reading.close >= 1 else f"{reading.close:.4f}"
-    return f"Price (closed {_day(reading.session)} at ${price})", _clip("\n".join(lines), MAX_VALUE)
+    return f"Price (closed {_day(reading.session)} at {_dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
 
 
 def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
@@ -403,6 +435,10 @@ def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
 
 def _percent(value: float | Gap | None) -> str:
     return f"{value * 100:+.1f}%" if isinstance(value, float) else "n/a"
+
+
+def _dollars(price: float) -> str:
+    return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
 
 
 def _why(gap: Gap) -> str:
