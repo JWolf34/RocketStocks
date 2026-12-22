@@ -72,13 +72,16 @@ class LatestPopularity(BaseModel):
 async def latest_popularity(session: AsyncSession, ticker: str, as_of: datetime) -> LatestPopularity | None:
     """None when no snapshot of `ticker` was polled up to `as_of`."""
     row = PopularitySnapshotRow
-    last = await popularity_history(session, ticker, end=as_of)
-    if last is None:
-        return None
+    # The poll first, and the stock read no later than it: one stored between the two
+    # reads must not make a listed stock look absent.
     polled_at = await session.scalar(
         select(row.polled_at).where(row.polled_at <= as_of).order_by(row.polled_at.desc()).limit(1)
     )
-    assert polled_at is not None  # the stock's own snapshot is one
+    if polled_at is None:
+        return None
+    last = await popularity_history(session, ticker, end=polled_at)
+    if last is None:
+        return None
     return LatestPopularity(polled_at=polled_at, last=last.snapshots[0])
 
 
@@ -116,5 +119,5 @@ async def daily_mentions(session: AsyncSession, ticker: str, first: date, as_of:
     )
     for polled_at, mentions in readings:
         day = eastern_day(polled_at)
-        highs[day] = max(mentions, highs[day])
+        highs[day] = max(mentions, highs.get(day, 0))
     return highs

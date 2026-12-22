@@ -429,7 +429,8 @@ async def test_a_stock_absent_from_the_latest_poll_says_when_it_was_last_listed(
         f"As of {stamp(NOW - timedelta(minutes=30))}",
         "Not listed at the latest poll.",
         f"Last listed {stamp(last_listed)}",
-        "Normal: 60 mentions, rank #85",
+        "Normal: 60 mentions",
+        "Normal rank: #85",
     ]
 
 
@@ -442,15 +443,15 @@ async def test_a_stock_not_normally_discussed_has_no_multiple(universe):
 
     value = fields(await report(universe, "ABCD"))["Popularity"]
 
-    assert value.split("\n")[1:] == ["#12 with 340 mentions; it is not normally discussed"]
+    assert value.split("\n")[1:] == ["#12 with 340 mentions; it is not normally discussed", "Normal rank: #2"]
 
 
 async def test_too_few_polls_say_there_is_too_little_history(universe):
-    await store_popularity(universe, listing("ABCD", polls(date(2026, 12, 18), 47), rank=12, mentions=340))
+    await store_popularity(universe, listing("ABCD", polls(date(2026, 12, 18), 47), rank=12, mentions=1))
 
     value = fields(await report(universe, "ABCD"))["Popularity"]
 
-    assert value.split("\n")[1:] == ["#12 with 340 mentions; too little history to say what's normal"]
+    assert value.split("\n")[1:] == ["#12 with 1 mention; too little history to say what's normal"]
 
 
 @pytest.fixture

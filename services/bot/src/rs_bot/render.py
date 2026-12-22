@@ -322,14 +322,13 @@ def popularity_field(latest: LatestPopularity | None, normal: Normal | None) -> 
         return "Popularity", "No Popularity is stored for this stock."
     lines = [f"As of {_when(latest.polled_at)}"]
     if latest.listed:
-        now = f"#{latest.last.rank:,} with {latest.last.mentions:,} mentions"
+        now = f"#{latest.last.rank:,} with {_mentions(latest.last.mentions)}"
         if normal is None:
             lines.append(f"{now}; {_NO_NORMAL}")
         elif normal.mentions == 0:
             lines.append(f"{now}; it is not normally discussed")
         else:
             lines.append(f"{now}, {latest.last.mentions / normal.mentions:.1f}x its normal {normal.mentions:,}")
-            lines.append(f"Normal rank: #{normal.rank:,}")
     else:
         lines.append("Not listed at the latest poll.")
         lines.append(f"Last listed {_when(latest.last.polled_at)}")
@@ -338,8 +337,14 @@ def popularity_field(latest: LatestPopularity | None, normal: Normal | None) -> 
         elif normal.mentions == 0:
             lines.append("It is not normally discussed.")
         else:
-            lines.append(f"Normal: {normal.mentions:,} mentions, rank #{normal.rank:,}")
+            lines.append(f"Normal: {_mentions(normal.mentions)}")
+    if normal is not None:
+        lines.append(f"Normal rank: #{normal.rank:,}")
     return "Popularity", "\n".join(lines)
+
+
+def _mentions(count: int) -> str:
+    return f"{count:,} mention{'' if count == 1 else 's'}"
 
 
 def price_field(reading: PriceReading | None) -> tuple[str, str]:
