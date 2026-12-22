@@ -96,6 +96,19 @@ def test_nothing_after_the_as_of_time_is_a_case():
     assert [s.day for s in found] == [date(2026, 12, 14)]
 
 
+def test_a_later_runs_outcomes_do_not_reach_an_earlier_as_of_time():
+    # The 7th's 1 day exit was fetched on the 8th; its 5 day exit and the 11th's case came later.
+    later = [
+        outcome(date(2026, 12, 7), 1, 0.02, date(2026, 12, 8)),
+        outcome(date(2026, 12, 7), 5, 0.05, date(2026, 12, 11)),
+        outcome(date(2026, 12, 10), 1, 0.01, date(2026, 12, 11)),
+    ]
+
+    (surge,) = surges(later, as_of=at(date(2026, 12, 10)))
+
+    assert (surge.day, surge.moves) == (date(2026, 12, 7), (0.02, DUE, DUE))
+
+
 def test_the_chart_keeps_the_surges_in_its_range():
     last = date(2026, 12, 21)
     inside, outside = Surge(date(2026, 9, 21), True, ()), Surge(date(2026, 9, 20), False, ())

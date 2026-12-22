@@ -184,9 +184,10 @@ async def build_report(
         if at_alert is not None:
             # One Alert a day, so the as-of day's case is the Alert's own.
             surges = tuple(surge for surge in surges if surge.day != eastern_day(as_of))
-        fields.append(past_surges_field(surges, history.popularity_since, as_of))
+        sections = [past_surges_field(surges, history.popularity_since, as_of)]
         if at_alert is None and surges:
-            fields.append(track_record_field(POPULARITY_SURGE, history.records))
+            sections.append(track_record_field(POPULARITY_SURGE, history.records))
+        fields.extend(sections)
     except Exception:
         logger.exception("could not read the Past surges section of the Report on %s", symbol)
         fields.append(unreadable_field("Past surges"))

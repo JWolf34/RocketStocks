@@ -45,8 +45,13 @@ def past_surges(
     are that rule version's; `alerts` are every posted one; `benchmark` holds its bars
     known at `as_of`.
 
+    An Outcome counts only when its exit bar had been fetched by `as_of`: the job rewrites
+    its rows every night, so a later run's measurements must not reach an earlier Report.
+
     An Alert is a case of its own when it is of the measured version or newer than the
     measurement; one of any version marks the case of its day as posted."""
+    fetched = {bar.session_date: bar.fetched_at for bar in benchmark}
+    outcomes = [o for o in outcomes if o.exit_session in fetched and fetched[o.exit_session] <= as_of]
     case_at = {outcome.day: outcome.case_at for outcome in outcomes}
     for alert in alerts:
         if measured is None or alert.rule_version == measured.rule_version or alert.triggered_at > measured.computed_at:
@@ -54,23 +59,17 @@ def past_surges(
 
     by_horizon = {(outcome.day, outcome.horizon): outcome for outcome in outcomes}
     posted = {alert.day for alert in alerts}
-    fetched = {bar.session_date: bar.fetched_at for bar in benchmark}
     sessions = tuple(sorted(fetched))
     grid = SessionGrid(sessions, tuple(datetime.combine(day, _SESSION_OPENS, EASTERN) for day in sessions))
 
     def move(day: date, horizon: int) -> float | NoMove:
         outcome = by_horizon.get((day, horizon))
         if outcome is not None:
-            known = fetched.get(outcome.exit_session)
-        else:
-            entry = grid.entry_index(case_at[day])
-            exit_ = None if entry is None else entry + horizon - 1
-            known = None if exit_ is None or exit_ >= len(sessions) else fetched[sessions[exit_]]
-        if known is None:
-            return NoMove.DUE
-        if outcome is not None:
             return outcome.excess_return
-        if measured is None or known > measured.computed_at:
+        entry = grid.entry_index(case_at[day])
+        exit_ = None if entry is None else entry + horizon - 1
+        known = None if exit_ is None or exit_ >= len(sessions) else fetched[sessions[exit_]]
+        if known is None or known > as_of or measured is None or known > measured.computed_at:
             return NoMove.DUE
         return NoMove.NOT_AVAILABLE
 
