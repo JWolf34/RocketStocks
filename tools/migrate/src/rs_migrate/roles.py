@@ -97,6 +97,7 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     # Rewritten whole for a Trigger version by the nightly job (delete, insert) and read by the rest.
     "outcome": {
         "ingest": ("SELECT", "INSERT", "DELETE"),
+        "bot": _SELECT,
     },
     # Upserted per horizon by the nightly job; the bot shows it beside an Alert.
     "track_record": {
