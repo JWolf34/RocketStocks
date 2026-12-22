@@ -7,7 +7,7 @@ from that listing.
 from datetime import date, datetime, timedelta
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import (
@@ -121,3 +121,9 @@ async def daily_mentions(session: AsyncSession, ticker: str, first: date, as_of:
         day = eastern_day(polled_at)
         highs[day] = max(mentions, highs.get(day, 0))
     return highs
+
+
+async def popularity_begins(session: AsyncSession, as_of: datetime) -> datetime | None:
+    """The first stored poll up to `as_of`, of any stock; None when none is stored."""
+    row = PopularitySnapshotRow
+    return await session.scalar(select(func.min(row.polled_at)).where(row.polled_at <= as_of))

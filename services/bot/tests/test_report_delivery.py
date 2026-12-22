@@ -357,7 +357,38 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
         "Popularity": "No Popularity is stored for this stock.",
         "Price": "No daily bars are stored for this stock.",
         "Volume": "No daily bars are stored for this stock.",
+        "Past surges": "No past surge is stored.",
     }
+
+
+async def test_a_thread_report_leaves_out_its_own_alert_and_the_track_record(session_factory, monkeypatch):
+    drawn = []
+    draw = rs_bot.report.draw_chart
+
+    def keep(symbol, data):
+        drawn.append(data)
+        return draw(symbol, data)
+
+    monkeypatch.setattr(rs_bot.report, "draw_chart", keep)
+    earlier = HIT - timedelta(days=4)
+    (old,) = await _insert(session_factory, _surge_alert().model_copy(update={"triggered_at": earlier}))
+    async with session_factory() as s:
+        await AlertRepository(s).mark_posted(old, 9, earlier)
+        await s.execute(text("DELETE FROM report_delivery"))
+        await s.commit()
+    await _insert(session_factory, _surge_alert())
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake).sweep()
+
+    (report,) = fake.reports
+    fields = {f.name: f.value for f in report.embed.fields}
+    assert [name for name in fields if name.startswith("Track record")] == []
+    name = "Past surges (1, moves vs SPY after each)"
+    rows = fields[name].split("\n")[2:-2]
+    assert [row.split()[:3] for row in rows] == [[f"{earlier:%b}", str(earlier.day), "*"]]
+    (data,) = drawn
+    assert [(surge.day, surge.posted) for surge in data.surges] == [(earlier.date(), True)]
 
 
 # -- threads and crashes --------------------------------------------------------------------
@@ -522,7 +553,9 @@ async def test_a_thread_report_has_every_section_its_footer_and_the_chart(sessio
     await _worker(session_factory, fake).sweep()
 
     (report,) = fake.reports
-    assert [f.name for f in report.embed.fields] == ["Price at the Alert", "Popularity", "Price", "Volume"]
+    assert [f.name for f in report.embed.fields] == [
+        "Price at the Alert", "Popularity", "Price", "Volume", "Past surges"
+    ]
     assert report.embed.description is None
     assert _is_png(report.image)
 

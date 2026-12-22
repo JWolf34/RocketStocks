@@ -32,6 +32,10 @@ def track_record_from_row(row: TrackRecordRow) -> TrackRecord:
     )
 
 
+def outcome_from_row(row: OutcomeRow) -> Outcome:
+    return Outcome.model_validate(row, from_attributes=True)
+
+
 class TrackRecordRepository:
     """Caller owns the commit, so a version's Outcomes and its Track record commit
     together. Reads go through rs_query."""

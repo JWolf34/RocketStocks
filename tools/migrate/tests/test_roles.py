@@ -49,7 +49,16 @@ from rs_persistence import (
     build_session_factory,
 )
 from rs_persistence.testing import migrated_db_url  # noqa: F401
-from rs_query import daily_bars, daily_bars_as_of, search_universe, universe_header
+from rs_query import (
+    daily_bars,
+    daily_bars_as_of,
+    latest_track_records,
+    popularity_begins,
+    posted_alerts,
+    search_universe,
+    stock_outcomes,
+    universe_header,
+)
 
 NOW = datetime(2026, 7, 6, 14, 0, tzinfo=UTC)
 TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
@@ -275,7 +284,7 @@ def test_ingest_reads_and_writes_schwab_tokens(roles):
         assert conn.execute("SELECT token_data FROM schwab_tokens").fetchone() == ({},)
 
 
-def test_ingest_rewrites_outcomes_and_track_records_and_the_bot_only_reads_track_records(roles):
+def test_ingest_rewrites_outcomes_and_track_records_and_the_bot_only_reads_them(roles):
     outcome = (
         "INSERT INTO outcome (trigger, rule_version, symbol, day, horizon, case_at, hit_at, live,"
         " entry_session, exit_session, stock_return, benchmark_return, excess_return)"
@@ -295,7 +304,10 @@ def test_ingest_rewrites_outcomes_and_track_records_and_the_bot_only_reads_track
         conn.execute(outcome)
     with roles.connect("bot") as conn:
         conn.execute("SELECT * FROM track_record")
-        _denied(conn, "SELECT * FROM outcome")
+        assert len(conn.execute("SELECT * FROM outcome").fetchall()) == 1
+        _denied(conn, outcome)
+        _denied(conn, "DELETE FROM outcome")
+        _denied(conn, "UPDATE outcome SET live = false")
         _denied(conn, record)
         _denied(conn, "UPDATE track_record SET outcomes = 2")
 
@@ -501,6 +513,10 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         assert await universe_header(s) is None
         assert await search_universe(s, "A", "a", 25) == ()
         assert await daily_bars_as_of(s, "AAA", NOW) == ()
+        assert [r.horizon for r in await latest_track_records(s, "surge")] == [5]
+        assert await stock_outcomes(s, "surge", "1", "AAA") == []
+        assert await posted_alerts(s, "surge", "AAA") != []
+        assert await popularity_begins(s, NOW) == NOW
 
     # serve: its read, over a hypertable chunk created after the grants.
     bar = StoredDailyBar(

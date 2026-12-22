@@ -3,7 +3,8 @@
 `build_report` reads nothing newer than its as-of time and answers with a finished
 `Report`, which every way of sending takes as it is. Each section reads for itself, so
 one that fails is logged and says so while the others still show. The chart is read and
-drawn the same way: without it the text says it is unavailable.
+drawn the same way: without it the text says it is unavailable. The past surges are read
+once for their section, the chart's marks and the Track record.
 """
 
 import asyncio
@@ -25,22 +26,35 @@ from rs_analysis.popularity import (
 )
 from rs_analysis.popularity_score import baseline_window
 from rs_analysis.price import LOOKBACK, price_reading, volume_reading
+from rs_analysis.surges import Surge, past_surges
 from rs_bot.chart import draw_chart
 from rs_bot.render import (
     CHART_UNAVAILABLE,
+    past_surges_field,
     popularity_field,
     price_field,
     render_report,
+    track_record_field,
     unreadable_field,
     volume_field,
 )
-from rs_domain import BENCHMARK, StoredDailyBar, eastern_day
+from rs_domain import (
+    BENCHMARK,
+    POPULARITY_SURGE,
+    StoredDailyBar,
+    TrackRecord,
+    eastern_day,
+)
 from rs_query import (
     daily_bars_as_of,
     daily_mentions,
     latest_popularity,
+    latest_track_records,
+    popularity_begins,
     popularity_window,
+    posted_alerts,
     security_name,
+    stock_outcomes,
 )
 
 logger = logging.getLogger(__name__)
@@ -103,13 +117,37 @@ _SECTIONS: tuple[tuple[str, Callable[[AsyncSession, str, datetime], Awaitable[_F
 )
 
 
-async def _chart_data(session: AsyncSession, symbol: str, as_of: datetime) -> ChartData:
+@dataclass(frozen=True)
+class _History:
+    """A stock's past surges, newest first, and what the sections using them also show."""
+
+    surges: tuple[Surge, ...]
+    records: list[TrackRecord]
+    popularity_since: datetime | None
+
+
+async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> _History:
+    records = await latest_track_records(session, POPULARITY_SURGE)
+    measured = records[0] if records else None  # one run writes every horizon
+    outcomes = (
+        [] if measured is None else await stock_outcomes(session, POPULARITY_SURGE, measured.rule_version, symbol)
+    )
+    alerts = await posted_alerts(session, POPULARITY_SURGE, symbol)
+    days = [outcome.day for outcome in outcomes] + [alert.day for alert in alerts]
+    benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=min(days)) if days else ()
+    surges = past_surges(outcomes, alerts, benchmark, measured=measured, as_of=as_of)
+    return _History(surges, records, await popularity_begins(session, as_of))
+
+
+async def _chart_data(
+    session: AsyncSession, symbol: str, as_of: datetime, surges: tuple[Surge, ...]
+) -> ChartData:
     last = eastern_day(as_of)
     first = chart_start(last)
     highs = await daily_mentions(session, symbol, first, as_of)
     stock = await daily_bars_as_of(session, symbol, as_of, since=first)
     benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=first)
-    return chart_data(last, highs, stock, benchmark)
+    return chart_data(last, highs, stock, benchmark, surges)
 
 
 async def build_report(
@@ -120,7 +158,9 @@ async def build_report(
     at_alert: tuple[str, str] | None = None,
     footer: str | None = None,
 ) -> Report:
-    """`at_alert` (the price saved with an Alert) and `footer` are a thread Report's own."""
+    """`at_alert` (the price saved with an Alert) and `footer` are a thread Report's own.
+    One with `at_alert` also leaves out the Track record, which the Alert shows, and the
+    Alert's own day from the past surges."""
     try:
         async with session_factory() as session:
             name = await security_name(session, symbol, as_of)
@@ -136,10 +176,27 @@ async def build_report(
         except Exception:
             logger.exception("could not read the %s section of the Report on %s", title, symbol)
             fields.append(unreadable_field(title))
+    surges: tuple[Surge, ...] = ()
+    try:
+        async with session_factory() as session:
+            history = await _history(session, symbol, as_of)
+        surges = history.surges
+        if at_alert is not None:
+            # One Alert a day, so the as-of day's case is the Alert's own.
+            surges = tuple(surge for surge in surges if surge.day != eastern_day(as_of))
+        sections = [past_surges_field(surges, history.popularity_since, as_of)]
+        if at_alert is None and surges:
+            sections.append(track_record_field(POPULARITY_SURGE, history.records))
+        fields.extend(sections)
+    except Exception:
+        logger.exception("could not read the Past surges section of the Report on %s", symbol)
+        fields.append(unreadable_field("Past surges"))
+        if at_alert is None:
+            fields.append(unreadable_field("Track record"))
     embed = render_report(symbol, name, fields, footer=footer)
     try:
         async with session_factory() as session:
-            data = await _chart_data(session, symbol, as_of)
+            data = await _chart_data(session, symbol, as_of, surges)
         # Drawn with the session closed: renders queue for each other.
         return Report(embed, image=await asyncio.to_thread(draw_chart, symbol, data))
     except Exception:
