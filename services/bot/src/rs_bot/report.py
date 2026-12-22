@@ -2,9 +2,9 @@
 
 `build_report` reads nothing newer than its as-of time and answers with a finished
 `Report`, which every way of sending takes as it is. Each section reads for itself, so
-one that fails is logged, counted and says so while the others still show. The chart is read and
-drawn the same way: without it the text says it is unavailable. The past surges are read
-once for their section, the chart's marks and the Track record.
+one that fails is logged, counted and says so while the others still show. The chart is
+read and drawn the same way: without it the text says it is unavailable. The past surges
+are read once for their section, the chart's marks and the Track record.
 
 Every way of sending one goes through `send_with_fallback`, so a refused chart never costs
 the text.
