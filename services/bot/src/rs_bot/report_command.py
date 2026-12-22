@@ -32,9 +32,12 @@ def normalise_ticker(text: str) -> str:
 class ReportCommand:
     """`/report` without the command tree, from a typed ticker to the reply."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession], clock: Clock) -> None:
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession], clock: Clock, counters: dict[str, int]
+    ) -> None:
         self._session_factory = session_factory
         self._clock = clock
+        self._counters = counters
         self._uses = ReportUses(session_factory)
 
     async def suggest(self, typed: str) -> list[app_commands.Choice[str]]:
@@ -63,7 +66,7 @@ class ReportCommand:
                 await interaction.followup.send(NOT_TRACKED, ephemeral=True)
             else:
                 now = self._clock.now()
-                report = await build_report(self._session_factory, symbol, now)
+                report = await build_report(self._session_factory, symbol, now, counters=self._counters)
                 view = await self._answer(interaction, symbol, report)
                 view.use_id.set_result(await self._uses.record(interaction.user.id, now))
         except Exception:

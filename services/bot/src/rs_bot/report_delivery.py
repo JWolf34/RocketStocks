@@ -125,6 +125,7 @@ class ReportDelivery:
                 self._session_factory,
                 item.alert.symbol,
                 item.alert.triggered_at,  # the Alert's poll: nothing newer is read, however late it is sent
+                counters=self._counters,
                 at_alert=alert_price_field(item.alert),
                 footer=report_marker(item.alert_id),
             )

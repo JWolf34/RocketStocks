@@ -90,7 +90,7 @@ async def run_bot(settings: BotSettings) -> int:
             tree,
             flow=SchwabAuthFlow(session_factory),
             pings=PingRoles(session_factory),
-            reports=ReportCommand(session_factory, SystemClock()),
+            reports=ReportCommand(session_factory, SystemClock(), counters),
             admin_user_id=settings.admin_user_id,
         )
         try:

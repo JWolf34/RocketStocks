@@ -567,9 +567,11 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text_and_its_marker(sessi
     monkeypatch.setattr(rs_bot.report, "draw_chart", broken)
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
+    worker = _worker(session_factory, fake)
 
-    await _worker(session_factory, fake).sweep()
+    await worker.sweep()
 
+    assert worker.counters["report_part_failures_total"] == 1
     (report,) = fake.reports
     assert (report.image, report.embed.description) == (None, CHART_UNAVAILABLE)
     assert report.embed.footer.text == report_marker(alert_id)

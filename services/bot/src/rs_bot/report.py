@@ -2,7 +2,7 @@
 
 `build_report` reads nothing newer than its as-of time and answers with a finished
 `Report`, which every way of sending takes as it is. Each section reads for itself, so
-one that fails is logged and says so while the others still show. The chart is read and
+one that fails is logged, counted and says so while the others still show. The chart is read and
 drawn the same way: without it the text says it is unavailable. The past surges are read
 once for their section, the chart's marks and the Track record.
 """
@@ -160,17 +160,24 @@ async def build_report(
     symbol: str,
     as_of: datetime,
     *,
+    counters: dict[str, int],
     at_alert: tuple[str, str] | None = None,
     footer: str | None = None,
 ) -> Report:
     """`at_alert` (the price saved with an Alert) and `footer` are a thread Report's own.
     One with `at_alert` also leaves out the Track record, which the Alert shows, and the
     Alert's own day from the past surges."""
+
+    def failed(what: str) -> None:
+        """Log and count one part that could not be read or drawn; call while handling it."""
+        counters["report_part_failures_total"] += 1
+        logger.exception("could not %s of the Report on %s", what, symbol)
+
     try:
         async with session_factory() as session:
             name = await security_name(session, symbol, as_of)
     except Exception:
-        logger.exception("could not read the company name for the Report on %s", symbol)
+        failed("read the company name")
         name = None
 
     fields = [] if at_alert is None else [at_alert]
@@ -179,7 +186,7 @@ async def build_report(
             async with session_factory() as session:
                 fields.append(await section(session, symbol, as_of))
         except Exception:
-            logger.exception("could not read the %s section of the Report on %s", title, symbol)
+            failed(f"read the {title} section")
             fields.append(unreadable_field(title))
     surges: tuple[Surge, ...] = ()
     try:
@@ -196,7 +203,7 @@ async def build_report(
             sections.append(track_record_field(POPULARITY_SURGE, history.records))
         fields.extend(sections)
     except Exception:
-        logger.exception("could not read the Past surges section of the Report on %s", symbol)
+        failed("read the Past surges section")
         fields.append(unreadable_field("Past surges"))
         if at_alert is None:
             fields.append(unreadable_field("Track record"))
@@ -207,5 +214,5 @@ async def build_report(
         # Drawn with the session closed: renders queue for each other.
         return Report(embed, image=await asyncio.to_thread(draw_chart, symbol, data))
     except Exception:
-        logger.exception("could not draw the chart of the Report on %s", symbol)
+        failed("draw the chart")
         return Report(embed).without_chart()

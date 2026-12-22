@@ -21,6 +21,7 @@ import rs_bot.chart
 import rs_bot.report
 from rs_analysis.popularity import CHART_DAYS
 from rs_bot.commands import register_commands
+from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
 from rs_bot.render import render
 from rs_bot.report import Report
@@ -211,10 +212,13 @@ class Channel:
         self.posts.append(kwargs)
 
 
-async def report(session_factory, ticker: str, now: datetime = NOW) -> dict:
+async def report(
+    session_factory, ticker: str, now: datetime = NOW, counters: dict[str, int] | None = None
+) -> dict:
     """What `/report ticker` answered, having checked that only the caller sees it."""
     interaction = Interaction()
-    await ReportCommand(session_factory, FixedClock(now)).run(interaction, ticker)
+    command = ReportCommand(session_factory, FixedClock(now), new_counters() if counters is None else counters)
+    await command.run(interaction, ticker)
     (first, deferred), (second, sent) = interaction.calls
     assert (first, deferred) == ("defer", {"ephemeral": True, "thinking": True})
     assert second == "send" and sent["ephemeral"] is True
@@ -358,7 +362,7 @@ async def test_nothing_newer_than_the_as_of_time_is_read(universe):
     )
     await store_universe(universe, {"ABCD": "Renamed Later"}, day=NOW.date())
 
-    built = await rs_bot.report.build_report(universe, "ABCD", NOW)
+    built = await rs_bot.report.build_report(universe, "ABCD", NOW, counters=new_counters())
     after = await report(universe, "ABCD", now=evening)
 
     assert built.embed.title == "ABCD · Example Corp"
@@ -387,7 +391,7 @@ async def test_the_ticker_is_not_logged_for_a_report_that_succeeds(universe, cap
 
     with caplog.at_level(logging.INFO):
         await report(universe, "abcd")
-        await ReportCommand(universe, FixedClock(NOW)).suggest("abcd")
+        await ReportCommand(universe, FixedClock(NOW), new_counters()).suggest("abcd")
 
     assert "abcd" not in caplog.text.lower()
 
@@ -415,7 +419,7 @@ async def test_suggestions_put_symbol_matches_before_company_names(session_facto
             "BRK.B": "Sample Holdings",
         },
     )
-    command = ReportCommand(session_factory, FixedClock(NOW))
+    command = ReportCommand(session_factory, FixedClock(NOW), new_counters())
 
     found = await command.suggest("cat")
 
@@ -430,7 +434,7 @@ async def test_suggestions_stop_at_25_and_come_from_the_latest_universe(session_
     await store_universe(session_factory, {"AOLD": "Gone"}, day=date(2026, 12, 17))
     await store_universe(session_factory, {f"A{n:02}": "N" * 200 for n in range(30)})
 
-    found = await ReportCommand(session_factory, FixedClock(NOW)).suggest("a")
+    found = await ReportCommand(session_factory, FixedClock(NOW), new_counters()).suggest("a")
 
     assert [c.value for c in found] == [f"A{n:02}" for n in range(25)]
     assert max(len(c.name) for c in found) == 100
@@ -442,7 +446,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         tree,
         flow=SchwabAuthFlow(universe),
         pings=PingRoles(universe),
-        reports=ReportCommand(universe, FixedClock(NOW)),
+        reports=ReportCommand(universe, FixedClock(NOW), new_counters()),
         admin_user_id=None,
     )
     command = tree.get_command("report")
@@ -654,7 +658,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
 
     interaction = Refusing()
 
-    await ReportCommand(universe, FixedClock(NOW)).run(interaction, "ABCD")
+    await ReportCommand(universe, FixedClock(NOW), new_counters()).run(interaction, "ABCD")
 
     _, (_, sent) = interaction.calls  # the defer and one answer
     assert "file" not in sent and sent["ephemeral"] is True
@@ -717,7 +721,7 @@ async def test_a_double_tap_shares_once(universe):
 
 async def test_the_button_goes_away_before_discords_limit(universe):
     interaction = Interaction()
-    await ReportCommand(universe, FixedClock(NOW)).run(interaction, "ABCD")
+    await ReportCommand(universe, FixedClock(NOW), new_counters()).run(interaction, "ABCD")
     view = interaction.calls[1][1]["view"]
 
     await view.on_timeout()
@@ -740,7 +744,7 @@ async def test_the_untracked_and_no_universe_answers_have_no_button_and_are_no_u
 async def test_each_report_shown_is_one_row_and_sharing_marks_it(universe):
     later = NOW + timedelta(minutes=5)
     first = await report(universe, "ABCD")
-    command = ReportCommand(universe, FixedClock(later))
+    command = ReportCommand(universe, FixedClock(later), new_counters())
     other = Interaction(member=8)
     await command.run(other, "BRK.B")
 
@@ -1036,3 +1040,16 @@ async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_re
 
     assert fields(sent)["Past surges"].startswith("No past surge")
     assert fields(sent)["Track record: Popularity surge"].startswith("40 cases")
+
+
+@pytest.mark.parametrize("broken", ["security_name", "price_reading", "past_surges", "draw_chart"])
+async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, broken):
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.report, broken, fail)
+    counters = new_counters()
+
+    await report(universe, "ABCD", counters=counters)
+
+    assert counters["report_part_failures_total"] == 1
