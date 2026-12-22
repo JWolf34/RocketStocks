@@ -10,7 +10,7 @@ from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.render import suggestion_label
-from rs_bot.report import build_report
+from rs_bot.report import Report, build_report
 from rs_domain import Clock
 from rs_query import search_universe, universe_header, universe_listing
 
@@ -61,10 +61,19 @@ class ReportCommand:
                 await interaction.followup.send(NOT_TRACKED, ephemeral=True)
             else:
                 report = await build_report(self._session_factory, symbol, self._clock.now())
-                await interaction.followup.send(**report.message(), ephemeral=True)
+                await self._answer(interaction, symbol, report)
         except Exception:
             logger.exception("/report failed for %s", symbol)
             await interaction.followup.send(FAILED, ephemeral=True)
+
+    async def _answer(self, interaction: discord.Interaction, symbol: str, report: Report) -> None:
+        try:
+            await interaction.followup.send(**report.message(), ephemeral=True)
+        except discord.HTTPException:
+            if report.image is None:
+                raise
+            logger.exception("could not attach the chart of the Report on %s", symbol)
+            await interaction.followup.send(**report.without_chart().message(), ephemeral=True)
 
 
 def add_report_command(tree: app_commands.CommandTree, reports: ReportCommand) -> None:
