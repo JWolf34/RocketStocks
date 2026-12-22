@@ -173,16 +173,18 @@ class ReportDelivery:
     ) -> tuple[int, discord.HTTPException | None]:
         """Send the Report; if Discord refuses one with an image, send its text alone. Returns
         the message id and that refusal."""
+        try:
+            return await self._send_once(thread_id, report, alert_id), None
+        except discord.HTTPException as exc:
+            if report.image is None or not _refused(exc):
+                raise
+            refusal = exc
+        logger.warning("Discord refused the chart (%s): posting the text alone", refusal.status)
+        return await self._send_once(thread_id, report.without_chart(), alert_id), refusal
+
+    async def _send_once(self, thread_id: int, report: Report, alert_id: int) -> int:
         async with asyncio.timeout(DISCORD_TIMEOUT_SECONDS):
-            try:
-                return await self._sender.send_report(thread_id, report, alert_id=alert_id), None
-            except discord.HTTPException as exc:
-                if report.image is None or not _refused(exc):
-                    raise
-                refusal = exc
-            logger.warning("Discord refused the chart (%s): posting the text alone", refusal.status)
-            text_only = report.without_chart()
-            return await self._sender.send_report(thread_id, text_only, alert_id=alert_id), refusal
+            return await self._sender.send_report(thread_id, report, alert_id=alert_id)
 
     async def _record(self, item: PendingReport, message_id: int, sent_at: datetime | None = None) -> None:
         try:

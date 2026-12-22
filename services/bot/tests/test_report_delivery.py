@@ -589,6 +589,27 @@ async def test_any_other_refused_chart_posts_the_text_without_a_ping(session_fac
     assert notices == []
 
 
+async def test_a_slow_refusal_leaves_the_text_its_own_time_to_send(session_factory, monkeypatch, notices):
+    monkeypatch.setattr("rs_bot.report_delivery.DISCORD_TIMEOUT_SECONDS", 1.0)
+    alert_id = await _posted_alert(session_factory)
+    fake = FakeDiscord()
+    send = fake.send_report
+
+    async def slow(thread_id, report, *, alert_id):
+        await asyncio.sleep(0.6)  # each send is within the limit, the two together are not
+        if report.image is not None:
+            raise _refusal(discord.HTTPException, 413)
+        return await send(thread_id, report, alert_id=alert_id)
+
+    fake.send_report = slow
+
+    await _worker(session_factory, fake).sweep()
+
+    row = await _row(session_factory, alert_id)
+    assert (row.delivery, row.post_attempts) == (Delivery.POSTED, 0)
+    assert notices == []
+
+
 async def test_a_server_error_on_the_chart_is_retried_with_it(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
