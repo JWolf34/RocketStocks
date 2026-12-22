@@ -21,8 +21,10 @@ same way.
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from statistics import median
+
+from rs_domain import eastern_day_start
 
 BASELINE_DAYS = 14
 # Fewer polled boundaries than a day of half-hourly polls say too little about anyone's
@@ -45,11 +47,24 @@ class Baseline:
     rank_median: float
     rank_spread: float
 
+    @property
+    def normal_mentions(self) -> float:
+        return math.expm1(self.mentions_median)
+
+    @property
+    def normal_rank(self) -> float:
+        return math.exp(self.rank_median)
+
 
 def _centre_and_spread(values: list[float]) -> tuple[float, float]:
     centre = median(values)
     spread = MAD_TO_SIGMA * median(abs(v - centre) for v in values)
     return centre, max(spread, MIN_SPREAD)
+
+
+def baseline_window(day: date) -> tuple[datetime, datetime]:
+    """The span [start, end) whose polled boundaries make the Baseline of the Eastern `day`."""
+    return eastern_day_start(day - timedelta(days=BASELINE_DAYS)), eastern_day_start(day)
 
 
 def readings_over(
