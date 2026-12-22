@@ -20,12 +20,10 @@ from rs_ingest.rate_limit import RateLimiter
 from rs_observability import HealthTracker, QuietFailure, SourceFailed
 from rs_persistence import (
     ChainRepository,
-    EarningsSnapshotRow,
     PopularitySnapshotRow,
     UniverseRepository,
 )
 from rs_sources import ExchangeCalendar
-from rs_sources.nasdaq import EARNINGS_URL
 from rs_sources.schwab import SchwabAuthError, TokenMissingError
 
 NOW = datetime(2026, 10, 20, 22, 0, tzinfo=UTC)
@@ -65,16 +63,6 @@ class RespondingClient:
 async def _trip(reason: str) -> None: ...
 
 
-class Sleeps:
-    """A `sleep` stand-in that records the requested delays and returns at once."""
-
-    def __init__(self) -> None:
-        self.seconds: list[float] = []
-
-    async def __call__(self, seconds: float) -> None:
-        self.seconds.append(seconds)
-
-
 class OutcomesRuns:
     """Stands in for the Outcomes subprocess: notes in `calls` that it ran."""
 
@@ -93,7 +81,6 @@ def _deps(
     schwab,
     http: httpx.AsyncClient | None = None,
     clock=None,
-    sleep=None,
     outcomes: OutcomesRuns | None = None,
 ) -> Dependencies:
     return Dependencies(
@@ -107,16 +94,15 @@ def _deps(
         edgar_user_agent="RocketStocks test@example.com",
         trip_token_gate=_trip,
         health=HealthTracker("ingest"),
-        sleep=sleep or Sleeps(),
         run_outcomes=outcomes or OutcomesRuns(),
     )
 
 
-def _job(session_factory, name: str, *, schwab=None, handler=None, clock=None, sleep=None, outcomes=None):
+def _job(session_factory, name: str, *, schwab=None, handler=None, clock=None, outcomes=None):
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler)) if handler else None
     cron = CronTable()
     register_jobs(
-        cron, _deps(session_factory, SwappableSession(schwab or RecordingClient()), http, clock, sleep, outcomes)
+        cron, _deps(session_factory, SwappableSession(schwab or RecordingClient()), http, clock, outcomes)
     )
     return next(job for job in cron if job.name == name)
 
@@ -153,18 +139,6 @@ async def test_a_run_uses_the_client_current_at_run_time_not_registration_time(s
 
     assert old.symbols == []
     assert rebuilt.symbols == ["SPY"]
-
-
-async def test_the_earnings_snapshot_runs_each_evening_after_the_close_and_once_at_startup(session_factory):
-    cron = CronTable()
-    register_jobs(cron, _deps(session_factory, SwappableSession(RecordingClient())))
-
-    job = next(job for job in cron if job.name == "earnings_snapshot")
-
-    assert job.schedule == Daily(time(20, 30), EASTERN)
-    assert job.run_on_start
-    assert not job.needs_schwab
-    assert job.time_limit == timedelta(minutes=30)
 
 
 async def test_a_single_failed_symbol_fails_the_bars_run_without_a_ping(session_factory, notices):
@@ -224,15 +198,15 @@ async def test_the_evening_sweep_runs_daily_from_the_evenings_start_and_once_at_
     assert job.schedule == Daily(time(18, 5), EASTERN)
     assert job.needs_schwab and job.run_on_start
     assert job.time_limit == timedelta(hours=13)
-    # The Universe and the earnings snapshot are their own jobs, beside it; the passes it
+
+
+async def test_these_are_all_the_scheduled_jobs_and_none_snapshots_earnings(session_factory):
+    cron = CronTable()
+    register_jobs(cron, _deps(session_factory, SwappableSession(RecordingClient())))
+
+    # The Universe snapshot is its own job, beside the evening sweep; the passes the sweep
     # sequences are no jobs of their own.
-    assert {j.name for j in cron} == {
-        "evening_sweep",
-        "morning_open_interest",
-        "universe_snapshot",
-        "earnings_snapshot",
-        "popularity_poll",
-    }
+    assert {job.name for job in cron} == {"evening_sweep", "morning_open_interest", "universe_snapshot", "popularity_poll"}
 
 
 async def test_the_morning_pass_runs_at_7am_eastern_every_day_and_once_at_startup(session_factory):
@@ -498,139 +472,6 @@ async def test_a_morning_failing_above_the_share_pings_schwab_once(session_facto
     await job.run()  # the rerun finds every underlying recorded and judges nothing
 
     assert len(notices) == 1 and notices[0].startswith("Schwab is failing (2 of 2 chains failed)")
-
-
-# Tuesday 2026-10-20, 20:45 Eastern: past the snapshot slot.
-EVENING = FakeClock(datetime(2026, 10, 21, 0, 45, tzinfo=UTC))
-FORWARD_ROW = {
-    "symbol": "AAA",
-    "time": "time-pre-market",
-    "fiscalQuarterEnding": "Dec/2026",
-    "epsForecast": "$0.64",
-    "noOfEsts": "12",
-    "lastYearRptDt": "11/20/2025",
-    "lastYearEPS": "$0.62",
-}
-
-
-def _earnings_handler(failing_days: set[str] | None = None, all_failing: bool = False, listed: bool = True):
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert str(request.url).startswith(EARNINGS_URL)
-        day = request.url.params["date"]
-        if all_failing or day in (failing_days or set()):
-            return httpx.Response(503)
-        rows = [FORWARD_ROW] if listed and day == "2026-10-22" else None
-        return httpx.Response(200, json={"data": {"rows": rows}})
-
-    return handler
-
-
-async def test_a_night_that_stores_nothing_pings_nasdaq_once_and_fails_the_job_without_its_own_ping(
-    session_factory, notices
-):
-    sleeps = Sleeps()
-    job = _job(
-        session_factory,
-        "earnings_snapshot",
-        handler=_earnings_handler(all_failing=True),
-        clock=EVENING,
-        sleep=sleeps,
-    )
-
-    for _ in range(2):
-        with pytest.raises(SourceFailed):
-            await job.run()
-
-    assert notices == ["Nasdaq is failing (a calendar day failed). See the ingest logs."]
-    assert sleeps.seconds == [30.0, 120.0, 30.0, 120.0]  # the first day alone, asked three times each night
-
-
-async def test_one_failed_calendar_day_after_its_retries_pings_nasdaq_and_stores_nothing(session_factory, notices):
-    sleeps = Sleeps()
-    job = _job(
-        session_factory, "earnings_snapshot", handler=_earnings_handler({"2026-10-21"}), clock=EVENING, sleep=sleeps
-    )
-
-    with pytest.raises(SourceFailed):
-        await job.run()
-
-    assert sleeps.seconds == [30.0, 120.0]
-    assert len(notices) == 1 and notices[0].startswith("Nasdaq is failing")
-    async with session_factory() as session:
-        assert await session.scalar(select(func.count()).select_from(EarningsSnapshotRow)) == 0
-
-
-async def test_a_day_that_fails_once_is_retried_and_the_snapshot_is_stored(session_factory, notices):
-    attempts: dict[str, int] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        day = request.url.params["date"]
-        attempts[day] = attempts.get(day, 0) + 1
-        if day == "2026-10-21" and attempts[day] == 1:
-            return httpx.Response(503)
-        return _earnings_handler()(request)
-
-    sleeps = Sleeps()
-    job = _job(session_factory, "earnings_snapshot", handler=handler, clock=EVENING, sleep=sleeps)
-
-    await job.run()
-
-    assert sleeps.seconds == [30.0] and attempts["2026-10-21"] == 2
-    assert notices == []
-    async with session_factory() as session:
-        assert await session.scalar(select(func.count()).select_from(EarningsSnapshotRow)) == 1
-
-
-async def test_a_calendar_listing_nothing_anywhere_is_nasdaq_failing(session_factory, notices):
-    job = _job(session_factory, "earnings_snapshot", handler=_earnings_handler(listed=False), clock=EVENING)
-
-    with pytest.raises(SourceFailed):
-        await job.run()
-
-    assert notices == ["Nasdaq is failing (no earnings listed). See the ingest logs."]
-
-
-async def test_a_healthy_snapshot_is_stored_and_recovers_nasdaq(session_factory, notices):
-    failing = {"on": True}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return _earnings_handler(all_failing=failing["on"])(request)
-
-    job = _job(session_factory, "earnings_snapshot", handler=handler, clock=EVENING)
-    with pytest.raises(SourceFailed):
-        await job.run()
-
-    failing["on"] = False
-    await job.run()
-
-    assert [n.split(" (")[0] for n in notices] == ["Nasdaq is failing", "Nasdaq recovered."]
-    async with session_factory() as session:
-        [row] = (await session.scalars(select(EarningsSnapshotRow))).all()
-    assert (row.ticker, row.report_date, row.snapshot_date) == ("AAA", date(2026, 10, 22), date(2026, 10, 20))
-
-
-async def test_a_restart_the_morning_after_a_missed_slot_takes_that_evenings_snapshot_once(session_factory, notices):
-    requests: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request.url.params["date"])
-        return _earnings_handler()(request)
-
-    # Ingest was down over Tuesday's 20:30 slot and starts again at 07:30 Eastern on Wednesday.
-    await _job(session_factory, "earnings_snapshot", handler=handler, clock=MORNING).run()
-
-    async with session_factory() as session:
-        [row] = (await session.scalars(select(EarningsSnapshotRow))).all()
-    assert (row.snapshot_date, row.fetched_at) == (EVENING_SESSION, MORNING.now())
-    assert requests[0] == "2026-10-13"  # Tuesday evening's window, a week back from the 20th
-
-    # Another restart that morning finds Tuesday's snapshot and asks Nasdaq nothing.
-    requests.clear()
-    await _job(session_factory, "earnings_snapshot", handler=handler, clock=AFTER_OPEN).run()
-
-    assert requests == [] and notices == []
-    async with session_factory() as session:
-        assert await session.scalar(select(func.count()).select_from(EarningsSnapshotRow)) == 1
 
 
 async def test_a_failed_apewisdom_listing_pings_apewisdom_and_fails_the_poll_without_its_own_ping(

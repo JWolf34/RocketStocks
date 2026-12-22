@@ -8,7 +8,7 @@ raised once the last stage has run. A dead or missing Schwab token is the except
 the run at once, the daemon pauses Schwab jobs, and the whole run is owed again once sign-in
 reopens the gate, when every stage skips what it had already finished.
 
-The Universe and the earnings snapshot are their own jobs and run beside the evening sequence.
+The Universe snapshot is its own job and runs beside the evening sequence.
 """
 
 import logging
