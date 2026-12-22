@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import Alert, Delivery
@@ -190,7 +191,8 @@ class AlertRepository:
         already settled (or never existed) and the first record stands - the caller warns
         rather than overwrites.
 
-        Recording an Alert (not a reply) also queues its Report, in the same transaction."""
+        Recording an Alert (not a reply) also queues its Report, in the same transaction; a
+        row put back and recorded again keeps the Report it already has."""
         recorded = (
             await self._session.execute(
                 cursor.update_undelivered(
@@ -206,7 +208,7 @@ class AlertRepository:
             return None
         stamp, reply_to = recorded
         if reply_to is None:
-            await self._session.execute(insert(ReportDeliveryRow).values(alert_id=alert_id))
+            await self._session.execute(pg_insert(ReportDeliveryRow).values(alert_id=alert_id).on_conflict_do_nothing())
         return stamp
 
     async def mark_stale(self, alert_id: int) -> bool:

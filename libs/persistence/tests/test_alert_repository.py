@@ -285,6 +285,18 @@ async def test_recording_an_alert_as_posted_queues_its_report_in_the_same_transa
     assert (pending.alert_id, pending.delivery, pending.thread_id) == (alert_id, Delivery.PENDING, None)
 
 
+async def test_an_alert_put_back_and_recorded_again_keeps_the_report_it_has(session_factory):
+    alert_id = await _insert_committed(session_factory, ALERT)
+    async with session_factory() as s:
+        await AlertRepository(s).mark_posted(alert_id, 1)
+        await ReportDeliveryRepository(s).mark_posted(alert_id, 2)
+        await s.execute(text("UPDATE alerts SET delivery = 'sending', posted_at = NULL, message_id = NULL"))
+        assert await AlertRepository(s).mark_posted(alert_id, 1) is not None
+        await s.commit()
+    async with session_factory() as s:
+        assert await ReportDeliveryRepository(s).list_undelivered(5) == []  # still posted: not sent again
+
+
 async def test_mark_posted_takes_the_time_the_message_was_created_when_given(session_factory):
     alert_id = await _insert_committed(session_factory, ALERT)
     sent_at = datetime(2026, 7, 6, 14, 32, tzinfo=UTC)
