@@ -4,6 +4,7 @@ The database is real, the clock fixed and every row synthetic; the interaction i
 stand-in that records what Discord would be told.
 """
 
+import asyncio
 import logging
 import math
 import threading
@@ -14,6 +15,7 @@ import discord
 import pytest
 from discord import app_commands
 from matplotlib.dates import num2date
+from sqlalchemy import select
 
 import rs_bot.chart
 import rs_bot.report
@@ -22,6 +24,7 @@ from rs_bot.commands import register_commands
 from rs_bot.pings import PingRoles
 from rs_bot.report import Report
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
+from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FixedClock
 from rs_domain import (
@@ -33,7 +36,13 @@ from rs_domain import (
     UniverseSnapshot,
     eastern_day_start,
 )
-from rs_persistence import DailyBarRepository, PopularityRepository, UniverseRepository
+from rs_persistence import (
+    DailyBarRepository,
+    PopularityRepository,
+    ReportUseRepository,
+    ReportUseRow,
+    UniverseRepository,
+)
 
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)  # Monday, 10:00 Eastern
 LAST = date(2026, 12, 18)  # the Friday before
@@ -137,17 +146,58 @@ def stamp(at: datetime) -> str:
     return f"<t:{int(at.timestamp())}:f> (<t:{int(at.timestamp())}:R>)"
 
 
+def missing_permissions() -> discord.Forbidden:
+    return discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions")
+
+
 class Interaction:
-    def __init__(self) -> None:
+    def __init__(self, member: int = 7, channel: "Channel | None" = None) -> None:
         self.calls: list[tuple[str, dict]] = []
-        self.response = SimpleNamespace(defer=self._defer)
+        self.user = SimpleNamespace(id=member, mention=f"<@{member}>")
+        self.channel = channel or Channel()
+        self.response = SimpleNamespace(defer=self._defer, edit_message=self._edit)
         self.followup = SimpleNamespace(send=self._send)
+        self.message = Message()
 
     async def _defer(self, **kwargs) -> None:
         self.calls.append(("defer", kwargs))
 
-    async def _send(self, content: str | None = None, **kwargs) -> None:
+    async def _edit(self, **kwargs) -> None:
+        self.calls.append(("edit", kwargs))
+
+    async def _send(self, content: str | None = None, **kwargs) -> "Message":
         self.calls.append(("send", {"content": content, **kwargs}))
+        return self.message
+
+
+class Message:
+    """The private answer, as far as it can be edited."""
+
+    def __init__(self) -> None:
+        self.edits: list[dict] = []
+
+    async def edit(self, **kwargs) -> None:
+        self.edits.append(kwargs)
+
+
+class Channel:
+    """The channel or thread the command was run in."""
+
+    def __init__(self) -> None:
+        self.posts: list[dict] = []
+        self.refuses = False
+        self.refuses_files = False
+        self.fails = False
+        self.attempts: list[dict] = []
+
+    async def send(self, **kwargs) -> None:
+        self.attempts.append(kwargs)
+        await asyncio.sleep(0)  # so a second tap can arrive while the first is posting
+        if self.fails:
+            raise discord.DiscordServerError(SimpleNamespace(status=502, reason="Bad Gateway"), "")
+        if self.refuses or (self.refuses_files and "file" in kwargs):
+            raise missing_permissions()
+        self.posts.append(kwargs)
 
 
 async def report(session_factory, ticker: str, now: datetime = NOW) -> dict:
@@ -524,25 +574,6 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatc
     assert "chart of the Report on ABCD" in caplog.text
 
 
-async def test_a_chart_discord_refuses_leaves_the_text(universe, caplog):
-    class Refusing(Interaction):
-        async def _send(self, content: str | None = None, **kwargs) -> None:
-            if "file" in kwargs:
-                response = SimpleNamespace(status=403, reason="Forbidden")
-                raise discord.Forbidden(response, "Missing Permissions")
-            await super()._send(content, **kwargs)
-
-    interaction = Refusing()
-
-    await ReportCommand(universe, FixedClock(NOW)).run(interaction, "ABCD")
-
-    _, sent = interaction.calls[-1]
-    assert "file" not in sent and sent["ephemeral"] is True
-    assert sent["embed"].description == "The chart is unavailable."
-    assert list(fields(sent)) == ["Popularity", "Price", "Volume"]
-    assert "could not attach the chart of the Report on ABCD" in caplog.text
-
-
 def test_a_report_with_an_image_sends_it_as_a_fresh_file_each_time():
     finished = Report(discord.Embed(title="ABCD"), image=b"png bytes")
 
@@ -552,3 +583,210 @@ def test_a_report_with_an_image_sends_it_as_a_fresh_file_each_time():
     assert first["file"] is not second["file"]
     assert first["file"].fp.read() == second["file"].fp.read() == b"png bytes"
     assert Report(discord.Embed()).message().keys() == {"embed"}
+
+
+async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
+    async with session_factory() as session:
+        rows = await session.scalars(select(ReportUseRow).order_by(ReportUseRow.id))
+        return [(r.member_id, r.used_at, r.shared) for r in rows]
+
+
+async def tap(view: ShareView, interaction: Interaction) -> None:
+    (button,) = view.children
+    assert button.label == "Share"
+    await button.callback(interaction)
+
+
+async def test_share_posts_the_same_report_where_the_command_was_run(universe, figures):
+    await store_bars(universe, series("ABCD", [10.0] * 30), series("SPY", [100.0] * 30))
+    sent = await report(universe, "ABCD")
+    image = sent["file"].fp.read()
+    sent["file"].close()  # as sending it does
+    await store_bars(universe, [bar("ABCD", NOW.date(), 99.0, 1)])  # a rebuild would show this
+    thread = Channel()
+    tapped = Interaction(channel=thread)
+
+    await tap(sent["view"], tapped)
+
+    (post,) = thread.posts
+    assert post["embed"] is sent["embed"]
+    assert image.startswith(b"\x89PNG") and post["file"].fp.read() == image
+    assert len(figures) == 1  # the chart is not drawn again
+    assert await uses(universe) == [(7, NOW, True)]
+    assert post["content"] == "Shared by <@7>"
+    assert post["silent"] is True
+    mentions = post["allowed_mentions"]
+    assert (mentions.everyone, mentions.users, mentions.roles, mentions.replied_user) == (False,) * 4
+    assert tapped.calls == [("edit", {"view": None})]
+    assert sent["view"].is_finished()
+
+
+async def test_share_posts_the_same_image(universe):
+    finished = Report(discord.Embed(title="ABCD"), image=b"png bytes")
+    view = ShareView(finished, ReportUses(universe))
+    view.use_id.set_result(None)
+    tapped = Interaction()
+
+    await tap(view, tapped)
+
+    assert tapped.channel.posts[0]["file"].fp.read() == b"png bytes"
+
+
+async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(universe, caplog):
+    class Refusing(Interaction):
+        async def _send(self, content: str | None = None, **kwargs) -> Message:
+            if "file" in kwargs:
+                raise missing_permissions()
+            return await super()._send(content, **kwargs)
+
+    interaction = Refusing()
+
+    await ReportCommand(universe, FixedClock(NOW)).run(interaction, "ABCD")
+
+    _, (_, sent) = interaction.calls  # the defer and one answer
+    assert "file" not in sent and sent["ephemeral"] is True
+    assert sent["embed"].description == "The chart is unavailable."
+    assert list(fields(sent)) == ["Popularity", "Price", "Volume"]
+    assert "could not attach the chart of the Report on ABCD" in caplog.text
+    assert await uses(universe) == [(7, NOW, False)]
+
+    tapped = Interaction()
+    await tap(sent["view"], tapped)
+
+    (post,) = tapped.channel.attempts  # the chart is not tried again
+    assert post["embed"] is sent["embed"] and "file" not in post
+    assert await uses(universe) == [(7, NOW, True)]
+
+
+async def test_share_without_attach_files_posts_the_text_once(universe, caplog):
+    sent = await report(universe, "ABCD")
+    channel = Channel()
+    channel.refuses_files = True
+    first, second = Interaction(channel=channel), Interaction(channel=channel)
+
+    await asyncio.gather(tap(sent["view"], first), tap(sent["view"], second))
+
+    (post,) = channel.posts
+    assert "file" not in post
+    assert post["embed"].description == "The chart is unavailable."
+    assert post["embed"].to_dict()["fields"] == sent["embed"].to_dict()["fields"]
+    assert post["content"] == "Shared by <@7>" and post["silent"] is True
+    assert sent["embed"].description is None  # the private answer still has its chart
+    assert first.calls == [("edit", {"view": None})]
+    assert "could not attach the chart of a shared Report" in caplog.text
+    assert "ABCD" not in caplog.text
+    assert await uses(universe) == [(7, NOW, True)]
+
+
+async def test_a_share_that_may_have_posted_is_not_sent_again(universe):
+    sent = await report(universe, "ABCD")
+    tapped = Interaction()
+    tapped.channel.fails = True
+
+    await tap(sent["view"], tapped)
+
+    assert len(tapped.channel.attempts) == 1
+    assert tapped.calls[-1] == ("send", {"content": SHARE_FAILED, "ephemeral": True})
+    assert await uses(universe) == [(7, NOW, False)]
+
+
+async def test_a_double_tap_shares_once(universe):
+    await store_bars(universe, series("ABCD", [10.0] * 30), series("SPY", [100.0] * 30))
+    view = (await report(universe, "ABCD"))["view"]
+    channel = Channel()
+    first, second = Interaction(channel=channel), Interaction(channel=channel)
+
+    await asyncio.gather(tap(view, first), tap(view, second))
+
+    assert len(channel.posts) == 1
+    assert second.calls == [("defer", {})]
+
+
+async def test_the_button_goes_away_before_discords_limit(universe):
+    interaction = Interaction()
+    await ReportCommand(universe, FixedClock(NOW)).run(interaction, "ABCD")
+    view = interaction.calls[1][1]["view"]
+
+    await view.on_timeout()
+
+    assert 10 * 60 < view.timeout < 15 * 60
+    assert interaction.message.edits == [{"view": None}]
+
+
+@pytest.mark.parametrize("stored", [True, False])
+async def test_the_untracked_and_no_universe_answers_have_no_button_and_are_no_use(session_factory, stored):
+    if stored:
+        await store_universe(session_factory, {"ABCD": "Example Corp"})
+
+    sent = await report(session_factory, "ZZZZ")
+
+    assert "view" not in sent
+    assert await uses(session_factory) == []
+
+
+async def test_each_report_shown_is_one_row_and_sharing_marks_it(universe):
+    later = NOW + timedelta(minutes=5)
+    first = await report(universe, "ABCD")
+    command = ReportCommand(universe, FixedClock(later))
+    other = Interaction(member=8)
+    await command.run(other, "BRK.B")
+
+    assert await uses(universe) == [(7, NOW, False), (8, later, False)]
+
+    await tap(first["view"], Interaction())
+
+    assert await uses(universe) == [(7, NOW, True), (8, later, False)]
+
+
+async def test_the_usage_record_holds_no_ticker_and_neither_does_the_log(universe, caplog):
+    with caplog.at_level(logging.INFO):
+        sent = await report(universe, "BRK.B")
+        await tap(sent["view"], Interaction())
+
+    assert set(ReportUseRow.__table__.columns.keys()) == {"id", "member_id", "used_at", "shared"}
+    assert "BRK" not in caplog.text
+
+
+async def test_a_use_that_cannot_be_recorded_still_shows_and_shares(universe, monkeypatch, caplog):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(ReportUseRepository, "record", broken)
+
+    sent = await report(universe, "ABCD")
+    tapped = Interaction()
+    await tap(sent["view"], tapped)
+
+    assert sent["embed"].title == "ABCD · Example Corp"
+    assert len(tapped.channel.posts) == 1
+    assert "could not record a use of /report" in caplog.text
+    assert "ABCD" not in caplog.text
+
+
+async def test_a_share_that_cannot_be_recorded_is_still_posted(universe, monkeypatch, caplog):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(ReportUseRepository, "mark_shared", broken)
+    sent = await report(universe, "ABCD")
+    tapped = Interaction()
+
+    await tap(sent["view"], tapped)
+
+    assert len(tapped.channel.posts) == 1
+    assert tapped.calls == [("edit", {"view": None})]
+    assert "could not record that a Report was shared" in caplog.text
+    assert await uses(universe) == [(7, NOW, False)]
+
+
+async def test_a_share_discord_refuses_is_said_privately_and_logged_without_the_ticker(universe, caplog):
+    sent = await report(universe, "ABCD")
+    tapped = Interaction()
+    tapped.channel.refuses = True
+
+    await tap(sent["view"], tapped)
+
+    assert tapped.calls[-1] == ("send", {"content": SHARE_FAILED, "ephemeral": True})
+    assert "could not share a Report" in caplog.text
+    assert "ABCD" not in caplog.text
+    assert await uses(universe) == [(7, NOW, False)]
