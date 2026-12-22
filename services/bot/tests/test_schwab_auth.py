@@ -13,12 +13,14 @@ from discord import app_commands
 
 from rs_bot.commands import register_commands
 from rs_bot.pings import PingRoles
+from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import (
     DENIED,
     SchwabAuthFlow,
     is_authorized,
     looks_like_callback,
 )
+from rs_bot.testing import FixedClock
 from rs_domain import AuthRequestState
 from rs_persistence import AuthRequestRepository
 
@@ -113,6 +115,7 @@ def _command(session_factory, ingest: FakeIngest, admin_user_id: int | None):
         tree,
         flow=_flow(session_factory, ingest),
         pings=PingRoles(session_factory),
+        reports=ReportCommand(session_factory, FixedClock()),
         admin_user_id=admin_user_id,
     )
     return tree.get_command("setup").get_command("schwab")

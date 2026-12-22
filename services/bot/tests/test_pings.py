@@ -13,8 +13,9 @@ from discord import app_commands
 
 from rs_bot.commands import SETUP_PERMISSIONS, register_commands
 from rs_bot.pings import NO_MAPPINGS, PingRoles
+from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
-from rs_bot.testing import FakeMember, FakeRoles
+from rs_bot.testing import FakeMember, FakeRoles, FixedClock
 from rs_domain import POPULARITY_SURGE
 from rs_persistence import TriggerRoleRepository
 
@@ -265,7 +266,11 @@ def _interaction(member: FakeMember, *server_roles) -> tuple[SimpleNamespace, Re
 def tree(session_factory) -> app_commands.CommandTree:
     tree = app_commands.CommandTree(discord.Client(intents=discord.Intents.default()))
     register_commands(
-        tree, flow=SchwabAuthFlow(session_factory), pings=PingRoles(session_factory), admin_user_id=None
+        tree,
+        flow=SchwabAuthFlow(session_factory),
+        pings=PingRoles(session_factory),
+        reports=ReportCommand(session_factory, FixedClock()),
+        admin_user_id=None,
     )
     return tree
 
