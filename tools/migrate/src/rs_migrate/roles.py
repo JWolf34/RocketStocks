@@ -97,23 +97,38 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     # Rewritten whole for a Trigger version by the nightly job (delete, insert) and read by the rest.
     "outcome": {
         "ingest": ("SELECT", "INSERT", "DELETE"),
+        "bot": _SELECT,
     },
     # Upserted per horizon by the nightly job; the bot shows it beside an Alert.
     "track_record": {
         "ingest": ("SELECT", "INSERT", "UPDATE"),
         "bot": _SELECT,
     },
+    # The bot queues a Report when it records an Alert as posted, then delivers it.
+    "report_delivery": {
+        "bot": (
+            "SELECT",
+            "INSERT",
+            "UPDATE (delivery, sending_at, posted_at, message_id, post_attempts)",
+        ),
+    },
     # Which server role an Alert pings per Trigger; the bot's /setup roles writes it.
     "trigger_role": {
         "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     },
-    # Stored whole each evening by ingest and never changed; no bot reader exists yet.
+    # One row per Report `/report` showed; a share changes only that flag.
+    "report_use": {
+        "bot": ("SELECT", "INSERT", "UPDATE (shared)"),
+    },
+    # Stored whole each evening by ingest and never changed; the bot's Report reads it.
     "universe_snapshot": {
         "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
         "serve": _SELECT,
     },
     "universe_listing": {
         "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
         "serve": _SELECT,
     },
     "unpriced_symbol": {

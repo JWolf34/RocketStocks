@@ -1,0 +1,146 @@
+# Spec: Milestone 4: The Report
+
+Kind: Spec
+Map: none
+Ref: none
+
+`docs/vision.md` is the authority; this spec is rewritten in place when reality differs.
+
+## Problem statement
+An Alert says one stock is worth attention now, but a friend who wants to know more has to leave Discord.
+RocketStocks already stores the stock's Popularity history, daily bars and what it did after earlier Trigger hits, and none of it is visible there.
+There is also no way to ask about a stock that has no Alert.
+
+## Solution
+A Report: one per-stock view of RocketStocks' own data, readable on a phone.
+It posts by itself into every Alert's thread and stays as posted.
+`/report TICKER` gives the current one privately, with a Share button that posts that same Report for everyone.
+
+## User stories
+1. As a friend reading an Alert, I want its Report in the thread, so that I can see the background and discuss the same numbers as everyone else.
+2. As a friend curious about a stock, I want to look it up privately, so that I don't fill the channel.
+3. As a friend who found something, I want to share the Report I'm looking at, so that others can talk about it.
+4. As any reader, I want every gap named with its reason, so that I never mistake missing data for zero.
+5. As John, I want to know who uses `/report` and how often, but not which tickers, so that the kill test has facts and lookups stay private.
+6. As the operator, I want a failed Report never to delay an Alert, and to be told when one is given up.
+
+## Implementation decisions
+
+### Layout
+Sections in this order, sized for a phone (invented stock and numbers):
+
+```
+[chart: mentions over closing price]
+ABCD · Example Corp
+Popularity (as of 2:30 PM today)
+  #12 with 340 mentions, 5.7x its normal 60
+  Normal rank: #85
+Price (closed Mon Dec 21 at $42.10)
+        move  vs SPY  x typical
+   1d  +6.2%   +5.9%       2.4x
+   5d  +9.8%   +8.7%       1.6x
+  20d  +3.1%   +1.0%       0.1x
+Volume (Mon Dec 21)
+  18.4M shares, 3.1x its normal 5.9M
+Past surges (6 since March, moves vs SPY after each)
+             1d     5d    20d
+  Dec  8 * +2.1%  +0.4%    due
+  Nov 12 * -0.8%  -3.2%  +1.5%
+  Sep  3   +4.0%  +1.1%  -6.2%
+  * posted as an Alert
+Track record: Popularity surge (the table the Alert shows)
+```
+
+- Milestone 5's options section goes after Volume; earnings goes after Price when it returns.
+- Moments use Discord timestamp markup; session dates are shown as dates.
+- The wording describes and never advises, and nothing is labelled "Unusual": a multiple is shown, and deciding what is Unusual belongs to a Trigger.
+- The Report goes through the bot's one rendering layer and its size limits.
+
+### One Report, two uses
+- One build takes a stock and an as-of time and reads nothing newer than that time.
+- A thread Report's as-of time is its Alert's poll, so the two show the same Popularity reading. `/report` uses now.
+- The thread Report also repeats the price saved with the Alert, with its quote time, or the reason it is missing.
+- The thread Report leaves out the Track record, which the Alert above it shows, and leaves its own Alert out of Past surges.
+- `/report` shows the Track record of each Trigger that has fired on the stock, and none when no Trigger has.
+- `rs_query` reads, `rs_analysis` holds the maths, and the bot combines and renders them. The bot still never calls a vendor.
+
+### Popularity
+- The current reading is the stock's reading at the latest poll. If it was absent from that poll, the section says so and gives when it was last listed.
+- Normal is the existing Popularity Baseline: the median over the 14 days before the current Eastern day, where absence at a completed poll counts as zero mentions. It uses the code that ranks Alerts.
+- When normal is zero mentions there is no multiple: the text says the stock is not normally discussed.
+- With too few polls for a Baseline, the reading is shown with "too little history to say what's normal".
+
+### Price
+- Prices are stored daily closes, dated by session. During the day that is the previous session; the new close arrives with the evening sweep.
+- A move over 1, 5 or 20 sessions is close to close. "vs SPY" subtracts SPY's move over the same sessions.
+- "x typical" is the size of the move against SPY over the stock's typical move for that many sessions, using the Outcomes definition (at least 120 of 250 sessions), measured on the sessions before the move began.
+- SPY's stored sessions are the session calendar. A stock whose last bar is older than SPY's says how many sessions behind it is.
+- A window holding what looks like an unadjusted split shows "n/a" with that reason.
+- SPY's own Report shows its moves and says there is no benchmark to compare it with.
+
+### Volume
+- Normal volume is the median of the 60 sessions before the one shown. Milestone 5's Trigger uses the same definition.
+- Under 20 earlier sessions, volume is shown with "too little history to say what's normal".
+
+### Chart
+- Two panels on one date axis covering 3 months: daily mentions as bars above, the closing price as a line below. The range is not selectable.
+- A day's bar is its highest mention reading. A completed poll day without the stock is zero; a day with no polls at all is hatched "no data".
+- Every past surge in the range is marked, solid when it was posted as an Alert and hollow otherwise.
+- It is drawn with matplotlib, off the event loop, as an image that suits Discord's dark theme, and sits above the text.
+- If drawing or attaching fails, the text goes out and says the chart is unavailable.
+
+### Past surges
+- A row is one case of a Trigger on one Eastern day, as Outcomes define it, posted or not, live or replayed. Only the rule version most recently measured is used.
+- The latest five are listed, newest first, with the total and the month stored Popularity begins. No average is shown.
+- Posted Alerts appear at once. An unposted hit appears after the nightly job first measures it.
+- A cell is "due" until the nightly run that can measure it has finished, and "n/a" when that run could not.
+- The title stays "Past surges" while Popularity surge is the only Trigger.
+
+### Missing data
+- A section that cannot be computed stays in place with its reason. It is never dropped and never shown as zero.
+- A section that fails unexpectedly is logged and says it could not be read; the others still show.
+
+### Thread delivery
+- Recording an Alert as posted also queues its Report, in the same transaction, so Alerts posted before this ships get none.
+- Reports have their own delivery table keyed by Alert, with the same states, sending mark and attempt count as Alerts.
+- The sweep delivers every waiting Alert and reply before any Report, so a Report never holds one up.
+- After a crash, the bot looks in the thread for its own Report for that Alert before sending, so a Report never posts twice. Its footer marker and nonce cannot be confused with an Alert's.
+- A Report still unposted an hour after the Trigger hit, or out of attempts, is given up with one Ops ping, unless Discord is already reported failing.
+- A Report pings nobody. An escalation reply brings no second Report.
+
+### `/report` and Share
+- `/report` is for every member, in the server only. The answer is visible only to the person who ran it.
+- The ticker field suggests up to 25 stocks from the latest Universe, symbol matches before company names.
+- Input is normalised: any case, a leading `$`, and `BRK/B` or `BRK-B` for `BRK.B`.
+- A stock outside the latest Universe gets a private "I don't track that". With no Universe stored, it says that instead.
+- Share posts the same text and image, without rebuilding them, where the command was run, with "shared by" the member and no notification to anyone.
+- A Report can be shared once. The button goes away after that, or shortly before Discord's 15-minute limit. A bot restart also ends it.
+
+### Usage record
+- A new table holds one row per Report shown by `/report`: the member's Discord ID, the time and whether it was shared.
+- The ticker is never stored, and is logged only when a Report fails. Failing to record a use never blocks the Report.
+- `docs/operations.md` gives the query for uses per member per week.
+
+### Database, permissions and docs
+- The two new tables come with Alembic migrations and bot-only grants. The bot gains read access to Outcomes and the Universe tables; `serve` gains nothing.
+- The bot needs Discord's Attach Files permission, added to `docs/operations.md`. Without it, Reports post without charts and the operator is pinged once.
+- `/report`'s past days are cached if the imported history makes it slow; the ticket records the time measured.
+- Rewritten in place: the vision and `CONTEXT.md` (the name Report is final, the Track record rule), ADR 0004 (private `/report` with Share, the Report in the thread), and the 40-line spec cap in the vision and `CLAUDE.md`.
+
+## Testing decisions
+- Tests check what a reader sees and what is stored, over a real migrated TimescaleDB with a fixed clock and synthetic rows. Discord is faked at its edge.
+- Main seam, new: the `/report` handler, from a ticker to the message sent. It covers every section, each missing-data reason, normalisation, suggestions, privacy, Share and the usage row.
+- Second seam, existing: the delivery sweep with the fake Discord. It covers Alert before Report, retry, a crash between send and record, giving up, the as-of rule and no Report for older Alerts.
+- The new maths (moves, normal volume, chart days) also gets direct tests in `rs_analysis`, as the Outcomes maths does.
+- The chart is tested through the data it draws, plus one check that a valid image comes out. There are no pixel comparisons.
+- The role tests prove the bot can read Outcomes and the Universe, and still cannot read Schwab tokens.
+- Gates: ruff, mypy, import-linter, the clock and plan-citation gates, the migration drift check and CI's image build, with the chart drawn as the image's non-root user.
+
+## Out of scope
+Options and earnings sections; prices during the day; new Triggers; choosing a chart range; Reports for already posted Alerts; editing a posted Report; a Report button on Alerts; Reports through `serve`; AI-written text; comparing stocks; watchlists.
+
+## Done
+- On portainer, a real Alert gets its Report in the thread, and the chart and tables read properly on a phone.
+- The usage record shows at least one friend besides John running `/report`, and at least one says they read Reports in Alert threads.
+- The bot-restart rehearsal passes with a Report in flight, and CI is green.
+- The kill test runs over what shipped.

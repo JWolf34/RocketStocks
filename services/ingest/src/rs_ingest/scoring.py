@@ -30,6 +30,7 @@ from rs_analysis.popularity_score import (
     BASELINE_DAYS,
     Baseline,
     baseline,
+    baseline_window,
     raw_score,
     readings_over,
 )
@@ -102,11 +103,7 @@ class PopularityScorer:
         if missing:
             bottoms = await self._window_bottoms(day)
             async with self._session_factory() as session:
-                present = await PopularityRepository(session).readings(
-                    missing,
-                    eastern_day_start(day - timedelta(days=BASELINE_DAYS)),
-                    eastern_day_start(day),
-                )
+                present = await PopularityRepository(session).readings(missing, *baseline_window(day))
             for ticker in missing:
                 self._baselines[(day, ticker)] = baseline(readings_over(bottoms, present.get(ticker, {})))
         return {ticker: self._baselines[(day, ticker)] for ticker in tickers}

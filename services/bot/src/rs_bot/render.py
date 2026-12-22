@@ -1,5 +1,6 @@
-"""Alert -> Embed, from the alert row plus the current Track record. The bot never
-calls a vendor: every fact was written into the payload at alert time.
+"""Alert -> Embed, from the alert row plus the current Track record, and Report -> finished
+message (text and chart), from the readings of stored data. The bot never calls a vendor:
+every fact of an Alert was written into its payload at alert time.
 
 A popularity-surge Alert is a templated talking point, the reasons, the price, the Track
 record and the next Catalyst; a reply in its thread (`reply_to` set) is a short reply
@@ -13,23 +14,35 @@ characters in all. Fields are clipped and, if the total is still over, dropped
 from the end, so the same alert always renders the same embed.
 """
 
+import io
 import logging
 import re
 from collections.abc import Sequence
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
 
 import discord
 
+from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
+from rs_analysis.popularity import ChartData, Normal
+from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
+from rs_analysis.surges import NoMove, Surge
+from rs_bot.chart import draw_chart
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
+    BENCHMARK,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
+    Alert,
     EscalationPayload,
     FactUnavailable,
     PopularitySurgePayload,
     TrackRecord,
+    eastern_day,
 )
 from rs_persistence import PendingAlert
+from rs_query import LatestPopularity
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +57,7 @@ MAX_VALUE = 1024
 MAX_DESCRIPTION = 4096
 MAX_FOOTER = 2048
 MAX_TOTAL = 6000
+MAX_CHOICE = 100  # an autocomplete suggestion
 ELLIPSIS = "..."
 
 # Every embed opens its footer with the row id; delivery finds the bot's own message for a row in
@@ -58,6 +72,20 @@ def footer_marker(row_id: int) -> str:
 def marked_row_id(embed: discord.Embed) -> int | None:
     """The row id an embed's footer names, or None when it carries none."""
     match = _FOOTER_ID.match(embed.footer.text or "")
+    return None if match is None else int(match.group(1))
+
+
+# A thread Report's footer. It does not open with an Alert's marker, so neither is taken for the other.
+_REPORT_FOOTER_ID = re.compile(r"report for alert #(\d+)")
+
+
+def report_marker(alert_id: int) -> str:
+    return f"report for alert #{alert_id}"
+
+
+def marked_report_id(embed: discord.Embed) -> int | None:
+    """The Alert whose thread Report this embed is, or None when it is not one."""
+    match = _REPORT_FOOTER_ID.fullmatch(embed.footer.text or "")
     return None if match is None else int(match.group(1))
 
 
@@ -281,3 +309,252 @@ def _track_record_text(track_record: Sequence[TrackRecord], failed: bool) -> str
         if r.too_few_cases
     )
     return "\n".join(lines)
+
+
+# --- the Report ---------------------------------------------------------------
+
+_NO_BARS = "No daily bars are stored for this stock."
+_NO_NORMAL = "too little history to say what's normal"
+
+
+CHART_UNAVAILABLE = "The chart is unavailable."
+MAX_SURGES = 5  # past surges a Report lists
+
+
+@dataclass(frozen=True)
+class Report:
+    """A finished Report: its text and, when it has one, the image shown above it."""
+
+    embed: discord.Embed
+    image: bytes | None = None
+
+    def message(self) -> dict[str, Any]:
+        """The arguments that send it. A file is read once when sent, so each call makes one."""
+        if self.image is None:
+            return {"embed": self.embed}
+        return {"embed": self.embed, "file": discord.File(io.BytesIO(self.image), filename="report.png")}
+
+    def without_chart(self) -> "Report":
+        """The same text saying the chart is unavailable, with no image."""
+        # A new embed: `Embed.copy` shares its list of fields with the original.
+        embed = discord.Embed(title=self.embed.title, description=CHART_UNAVAILABLE)
+        if self.embed.footer.text is not None:
+            embed.set_footer(text=self.embed.footer.text)
+        _add_fields(embed, [(field.name or "", field.value or "") for field in self.embed.fields])
+        return Report(embed)
+
+
+def render_report(
+    symbol: str,
+    name: str | None,
+    fields: list[tuple[str, str]],
+    *,
+    chart: ChartData | None,
+    footer: str | None = None,
+) -> Report:
+    """The stock, one field per section and the chart drawn from `chart`; with none, the
+    text says the chart is unavailable. Drawing blocks, so a caller with a chart runs this
+    off the event loop."""
+    embed = discord.Embed(title=_clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
+    if footer is not None:
+        embed.set_footer(text=_clip(footer, MAX_FOOTER))
+    image = None
+    if chart is None:
+        embed.description = CHART_UNAVAILABLE
+    else:
+        image = draw_chart(symbol, chart)
+    _add_fields(embed, fields)
+    return Report(embed, image)
+
+
+def _add_fields(embed: discord.Embed, fields: list[tuple[str, str]]) -> None:
+    """Add what fits. Set the title, description and footer first: they count too."""
+    for name, value in _fit(embed, fields):
+        embed.add_field(name=name, value=value, inline=False)
+
+
+def alert_price_field(alert: Alert) -> tuple[str, str]:
+    """The price saved with the Alert and its quote time, or why the Alert has none."""
+    name = "Price at the Alert"
+    if alert.alert_price is not None and alert.quote_time is not None:
+        return name, f"{_dollars(alert.alert_price)}\nAs of {_when(alert.quote_time)}"
+    try:
+        fact = PopularitySurgePayload.model_validate(alert.payload).facts.price_move
+    except ValueError:  # another Trigger's payload, or one that no longer parses
+        fact = None
+    if not isinstance(fact, FactUnavailable):
+        fact = FactUnavailable(reason="no price was saved with the Alert")
+    return name, _clip(_unavailable(fact), MAX_VALUE)
+
+
+def suggestion_label(symbol: str, name: str) -> str:
+    return _clip(f"{symbol} · {name}", MAX_CHOICE)
+
+
+def unreadable_field(section: str) -> tuple[str, str]:
+    return section, "This section could not be read."
+
+
+def popularity_field(latest: LatestPopularity | None, normal: Normal | None) -> tuple[str, str]:
+    """The stock at the latest poll against its normal; `normal` is None when too few
+    polls say what that is."""
+    if latest is None:
+        return "Popularity", "No Popularity is stored for this stock."
+    lines = [f"As of {_when(latest.polled_at)}"]
+    if latest.listed:
+        now = f"#{latest.last.rank:,} with {_mentions(latest.last.mentions)}"
+        if normal is None:
+            lines.append(f"{now}; {_NO_NORMAL}")
+        elif normal.mentions == 0:
+            lines.append(f"{now}; it is not normally discussed")
+        else:
+            lines.append(f"{now}, {latest.last.mentions / normal.mentions:.1f}x its normal {normal.mentions:,}")
+    else:
+        lines.append("Not listed at the latest poll.")
+        lines.append(f"Last listed {_when(latest.last.polled_at)}")
+        if normal is None:
+            lines.append(f"{_NO_NORMAL.capitalize()}.")
+        elif normal.mentions == 0:
+            lines.append("It is not normally discussed.")
+        else:
+            lines.append(f"Normal: {_mentions(normal.mentions)}")
+    if normal is not None:
+        lines.append(f"Normal rank: #{normal.rank:,}")
+    return "Popularity", "\n".join(lines)
+
+
+def _mentions(count: int) -> str:
+    return f"{count:,} mention{'' if count == 1 else 's'}"
+
+
+def price_field(reading: PriceReading | None) -> tuple[str, str]:
+    if reading is None:
+        return "Price", _NO_BARS
+    head = ["", "move"] if reading.is_benchmark else ["", "move", f"vs {BENCHMARK}", "x typical"]
+    rows = [head]
+    # reason -> the horizons it applies to, in the order first seen
+    reasons: dict[str, list[str]] = {}
+    for move in reading.moves:
+        label = f"{move.horizon}d"
+        cells = [label, _percent(move.change)]
+        if not reading.is_benchmark:
+            multiple = move.multiple
+            cells.append(_percent(move.excess))
+            cells.append(f"{multiple:.1f}x" if isinstance(multiple, float) else "n/a")
+        rows.append(cells)
+        # A gap takes the columns after it too, so only the first is explained.
+        for column, value in (("move", move.change), (f"vs {BENCHMARK}", move.excess), ("x typical", move.multiple)):
+            if isinstance(value, Gap):
+                reasons.setdefault(f"{column} n/a: {_why(value)}", []).append(label)
+                break
+
+    widths = [max(len(row[i]) for row in rows) for i in range(len(head))]
+    table = "\n".join(
+        "".join(cell.rjust(width if i == 0 else width + 2) for i, (cell, width) in enumerate(zip(row, widths, strict=True)))
+        for row in rows
+    )
+    lines = [f"```\n{table}\n```"]
+    lines.extend(f"{', '.join(labels)} {reason}" for reason, labels in reasons.items())
+    if reading.is_benchmark:
+        lines.append(f"{BENCHMARK} is the benchmark, so there is nothing to compare it with.")
+    if reading.sessions_behind:
+        plural = "" if reading.sessions_behind == 1 else "s"
+        lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
+    return f"Price (closed {_day(reading.session)} at {_dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
+
+
+def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
+    if reading is None:
+        return "Volume", _NO_BARS
+    text = f"{_shares(reading.volume)} shares"
+    normal = reading.normal
+    if isinstance(normal, Gap):
+        if normal.why is Missing.SHORT_VOLUME_HISTORY:
+            text += f"; {_why(normal)}"
+        else:
+            text += f"; its normal is n/a: {_why(normal)}"
+    elif normal == 0:
+        text += "; its normal is no shares at all, so there is no multiple"
+    else:
+        text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
+    return f"Volume ({_day(reading.session)})", text
+
+
+def past_surges_field(
+    surges: Sequence[Surge], since: datetime | None, as_of: datetime, *, is_benchmark: bool = False
+) -> tuple[str, str]:
+    """The latest past surges as a table. `surges` is newest first and `since` is when
+    stored Popularity begins. The benchmark's surges have no moves to show."""
+    if is_benchmark:
+        return "Past surges", f"{BENCHMARK}'s surges are not measured, because moves are measured against {BENCHMARK}."
+    month = None
+    if since is not None:
+        begins = eastern_day(since)
+        year = "" if begins.year == eastern_day(as_of).year else f" {begins.year}"
+        month = f"{begins:%B}{year}"
+    if not surges:
+        return "Past surges", "No past surge is stored." if month is None else f"No past surge since {month}."
+    total = f"{len(surges)}" if month is None else f"{len(surges)} since {month}"
+    rows = [("", [f"{horizon}d" for horizon in HORIZONS])]
+    for surge in surges[:MAX_SURGES]:
+        label = f"{surge.day:%b} {surge.day.day:>2}{' *' if surge.posted else ''}"
+        rows.append((label, [move.value if isinstance(move, NoMove) else _excess(move) for move in surge.moves]))
+    label_width = max(len(label) for label, _ in rows[1:])
+    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 2
+    table = "\n".join(
+        label.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells) for label, cells in rows
+    )
+    lines = [f"```\n{table}\n```"]
+    if any(surge.posted for surge in surges[:MAX_SURGES]):
+        lines.append("* posted as an Alert")
+    return f"Past surges ({total}, moves vs {BENCHMARK} after each)", "\n".join(lines)
+
+
+def _excess(move: float) -> str:
+    # Whole per cents from 100 up, so a row still fits a phone.
+    return f"{move * 100:+.0f}%" if abs(move) >= 0.9995 else f"{move * 100:+.1f}%"
+
+
+def track_record_field(trigger: str, records: Sequence[TrackRecord]) -> tuple[str, str]:
+    """One Trigger's Track record, as its Alert shows it."""
+    return f"Track record: {TRIGGER_LABELS[trigger]}", _clip(_track_record_text(records, False), MAX_VALUE)
+
+
+def _percent(value: float | Gap | None) -> str:
+    return f"{value * 100:+.1f}%" if isinstance(value, float) else "n/a"
+
+
+def _dollars(price: float) -> str:
+    return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
+
+
+def _why(gap: Gap) -> str:
+    match gap.why:
+        case Missing.TOO_FEW_SESSIONS:
+            return "too few sessions stored"
+        case Missing.NO_BAR:
+            return f"no bar stored for {_day(gap.day)}"
+        case Missing.NO_BENCHMARK_BAR:
+            return f"no {BENCHMARK} bar stored for {_day(gap.day)}"
+        case Missing.SUSPECTED_SPLIT:
+            return "suspected unadjusted split"
+        case Missing.SHORT_MOVE_HISTORY:
+            return f"under {MIN_TYPICAL_SESSIONS} earlier sessions to say what is typical"
+        case Missing.SHORT_VOLUME_HISTORY:
+            return _NO_NORMAL
+        case Missing.NO_DEVIATION:
+            return f"it had no typical move against {BENCHMARK}"
+
+
+def _day(day: date | None) -> str:
+    """A session date as a date, never as timestamp markup."""
+    assert day is not None
+    return f"{day:%a %b} {day.day}"
+
+
+def _shares(count: float) -> str:
+    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        # 999,960 rounds to 1.0M, not 1000.0K.
+        if count >= size * 0.99995:
+            return f"{count / size:.1f}{unit}"
+    return f"{count:,.0f}"

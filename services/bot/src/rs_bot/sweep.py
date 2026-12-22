@@ -19,6 +19,9 @@ is told once, unless Discord itself is already reported failing.
 Strict id-order posting is a normal-operation property, not a failure-mode
 guarantee: a skipped poison row posts after its younger siblings once it
 heals.
+
+The Reports owed to Alerts' threads go last (`report_delivery`): every waiting Alert and
+reply is tried first, and a new wake drops the Report pass so the new Alert goes first.
 """
 
 import asyncio
@@ -28,13 +31,15 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from typing import Protocol
 
-import aiohttp
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.counters import new_counters
+from rs_bot.discord_sender import report_discord_health
 from rs_bot.pings import GuildRoles, GuildUnavailable
 from rs_bot.render import render, render_generic
+from rs_bot.report_delivery import ReportDelivery, ReportSender
+from rs_bot.retry_gate import RetryGate
 from rs_domain import (
     ALERT_STALE_AFTER,
     POPULARITY_SURGE,
@@ -54,22 +59,7 @@ from rs_query import track_records
 
 logger = logging.getLogger(__name__)
 
-# Discord's answer about one embed it will not take (a malformed or oversized body).
-_REJECTED_EMBED_STATUS = 400
-
-
-def _discord_health(exc: Exception) -> bool | None:
-    """What a failed send says about Discord: True when it answered (reachable), False when it
-    is failing (a 5xx, a 429, a refused permission, a dropped connection), None when it says
-    nothing (a bug in rendering or sending one Alert), so one bad Alert never flaps Discord."""
-    if isinstance(exc, discord.HTTPException):
-        return exc.status == _REJECTED_EMBED_STATUS
-    if isinstance(exc, aiohttp.ClientError | OSError | TimeoutError | discord.ConnectionClosed):
-        return False
-    return None
-
-
-class AlertSender(Protocol):
+class AlertSender(ReportSender, Protocol):
     """The Discord seam: tests fake this; the daemon backs it with the resolved alert
     channel. Sends return the Discord message id (an Alert's `role_ids` are the roles it
     pings; a reply pings nobody); a `find` returns the bot's own message
@@ -109,18 +99,28 @@ class SweepWorker:
         self._health = health
         self._sweep_seconds = sweep_seconds
         self._max_attempts = max_attempts
-        self._retry_gap = timedelta(seconds=sweep_seconds if retry_gap_seconds is None else retry_gap_seconds)
+        retry_gap = timedelta(seconds=sweep_seconds if retry_gap_seconds is None else retry_gap_seconds)
         # The server's roles, to ping the one mapped to an Alert's Trigger; None pings nobody.
         self._roles = roles
         self.counters = counters if counters is not None else new_counters()
-        # Retry gate per alert id (in memory: a restart retries at once).
-        self._retry_not_before: dict[int, datetime] = {}
+        self._retries = RetryGate(clock, retry_gap)  # by alert id
         # Rows whose unreadable history already pinged the operator (one ping per row).
         self._unreadable_pinged: set[int] = set()
         # Set by the LISTEN loop on NOTIFY and on every (re)connect - so
         # "sweep on reconnect" is not a special case.
         self.wake = asyncio.Event()
         self._stopping = asyncio.Event()
+        self._reports = ReportDelivery(
+            session_factory,
+            sender,
+            clock=clock,
+            health=health,
+            max_attempts=max_attempts,
+            retry_gap=retry_gap,
+            counters=self.counters,
+            wake=self.wake,
+            stopping=self._stopping,
+        )
 
     def request_stop(self) -> None:
         """Graceful shutdown: finish the in-flight post, then return. Rows not
@@ -159,21 +159,6 @@ class SweepWorker:
                 cache[key] = ([], True)
         return cache[key]
 
-    def _hold(self, alert_id: int) -> None:
-        """Keep an Alert out of the sweep until the retry gap has passed."""
-        self._retry_not_before[alert_id] = self._clock.now() + self._retry_gap
-
-    def _held(self, alert_id: int) -> bool:
-        not_before = self._retry_not_before.get(alert_id)
-        return not_before is not None and not_before > self._clock.now()
-
-    async def _report_discord(self, exc: Exception) -> None:
-        reachable = _discord_health(exc)
-        if reachable:
-            await self._health.report_ok(Source.DISCORD)
-        elif reachable is False:
-            await self._health.report_failed(Source.DISCORD, type(exc).__name__)
-
     async def sweep(self) -> None:
         """One drain pass over the cursor: every row still pending or sending, id
         order, no LIMIT - the sweep drains fully."""
@@ -190,11 +175,14 @@ class SweepWorker:
                 # alert_id is the cross-service join key (ingest's insert log
                 # carries the same field).
                 with unit_of_work(alert_id=item.id):
-                    if self._held(item.id):
+                    if self._retries.held(item.id):
                         continue  # failed moments ago; a NOTIFY burst must not burn the cap
                     await self._deliver(session, repo, item, track_record_cache)
             await self._thread_stragglers(session, repo)
-        if pending:
+        # Last, and dropped on a new wake, so a Report never holds an Alert up.
+        before = dict(self.counters)
+        await self._reports.deliver()
+        if pending or self.counters != before:
             logger.info("counters: %s", self.counters)
 
     async def _deliver(
@@ -249,7 +237,7 @@ class SweepWorker:
             role_ids, missing_role = await self._role_pings(session, alert)
         except GuildUnavailable:
             # Not a deleted role: wait for the server to be known rather than post without the ping.
-            self._hold(item.id)
+            self._retries.hold(item.id)
             logger.warning("server unknown to the gateway - alert id=%d waits to be pinged", item.id)
             return
         try:
@@ -360,8 +348,8 @@ class SweepWorker:
         try:
             thread_id = await self._sender.open_thread(message_id, _thread_name(symbol, alert_id))
         except Exception as exc:
-            await self._report_discord(exc)
-            self._hold(alert_id)
+            await report_discord_health(self._health, exc)
+            self._retries.hold(alert_id)
             logger.error(
                 "could not start the thread for alert id=%d message_id=%d", alert_id, message_id, exc_info=True
             )
@@ -377,7 +365,7 @@ class SweepWorker:
             if self._stopping.is_set():
                 break
             with unit_of_work(alert_id=alert_id):
-                if self._held(alert_id):
+                if self._retries.held(alert_id):
                     continue  # failed moments ago
                 await self._open_thread(session, repo, alert_id, message_id, symbol)
 
@@ -398,8 +386,8 @@ class SweepWorker:
 
     async def _history_unreadable(self, item: PendingAlert, exc: Exception) -> None:
         """Without the history there is no telling whether the row posted, so it is not sent."""
-        await self._report_discord(exc)
-        self._hold(item.id)
+        await report_discord_health(self._health, exc)
+        self._retries.hold(item.id)
         logger.error(
             "could not read history to check alert id=%d %s - not posting it", item.id, item.alert.symbol, exc_info=True
         )
@@ -420,11 +408,11 @@ class SweepWorker:
         item: PendingAlert,
         exc: Exception,
     ) -> None:
-        await self._report_discord(exc)
+        await report_discord_health(self._health, exc)
         self.counters["post_failures_total"] += 1
         attempts = await repo.increment_post_attempts(item.id)
         await session.commit()
-        self._hold(item.id)
+        self._retries.hold(item.id)
         logger.error(
             "send failed (attempt %s of %d): alert id=%d %s %s triggered_at=%s payload=%s",
             attempts,

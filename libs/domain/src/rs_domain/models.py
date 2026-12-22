@@ -41,6 +41,9 @@ class Verdict(StrEnum):
     STALE = "stale"
 
 
+# The stock every excess move is measured against.
+BENCHMARK = "SPY"
+
 # The one Trigger so far, by the name stored on its Alerts, candidates and Outcomes.
 POPULARITY_SURGE = "popularity_surge"
 
@@ -172,6 +175,18 @@ class Outcome(BaseModel):
     typical_move: float | None = None
     move_multiple: float | None = None
     ordinary_share: float | None = None
+
+
+class PostedAlert(BaseModel):
+    """A stock's posted Alert (not a reply) of one Trigger: its Eastern day, the rule
+    version that fired, when it was triggered and when it posted."""
+
+    model_config = ConfigDict(frozen=True)
+
+    day: date
+    rule_version: str | None = None
+    triggered_at: UtcDatetime
+    posted_at: UtcDatetime
 
 
 # A Track record says "too few cases" below this many Outcomes at a horizon.

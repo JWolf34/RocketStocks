@@ -40,7 +40,7 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_domain import Clock, StoredDailyBar, TradingCalendar
+from rs_domain import BENCHMARK, Clock, StoredDailyBar, TradingCalendar
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.replay import replayed_hits
 from rs_ingest.sessions import last_settled_session
@@ -54,8 +54,6 @@ from rs_sources.schwab import (
 )
 
 logger = logging.getLogger(__name__)
-
-BENCHMARK = "SPY"
 
 # A symbol with no bars asks from here; Schwab serves what it has (about 30 years of daily history).
 SEED_START = date(1990, 1, 1)

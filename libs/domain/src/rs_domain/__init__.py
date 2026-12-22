@@ -13,6 +13,7 @@ from rs_domain.days import EASTERN, eastern_day, eastern_day_start
 from rs_domain.earnings import EarningsOrigin, EarningsTime, StoredEarnings
 from rs_domain.models import (
     ALERT_STALE_AFTER,
+    BENCHMARK,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
     Alert,
@@ -22,6 +23,7 @@ from rs_domain.models import (
     Outcome,
     PopularityOrigin,
     PopularitySnapshot,
+    PostedAlert,
     SchwabAuthRequest,
     StoredDailyBar,
     TrackRecord,
@@ -46,6 +48,7 @@ from rs_domain.universe import (
 
 __all__ = [
     "ALERT_STALE_AFTER",
+    "BENCHMARK",
     "EASTERN",
     "POPULARITY_SURGE",
     "Alert",
@@ -69,6 +72,7 @@ __all__ = [
     "Outcome",
     "PopularityOrigin",
     "PopularitySnapshot",
+    "PostedAlert",
     "PriceMoveFact",
     "SchwabAuthRequest",
     "StoredDailyBar",

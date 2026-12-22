@@ -52,7 +52,7 @@ _Avoid_: limit, quota
 A message in an Alert's thread when a later candidate on the same stock that day escalates (a new sub-rule, or a clear rise in strength); it never pings.
 _Avoid_: update, follow-up
 
-**Report** (final name to be decided):
+**Report**:
 The one per-stock view of RocketStocks' own data, attached to Alerts and available on demand.
 _Avoid_: dossier, stock report, data card
 

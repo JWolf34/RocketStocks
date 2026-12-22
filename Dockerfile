@@ -41,7 +41,10 @@ FROM python:3.13-slim@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c
 RUN groupadd --system app && useradd --system --gid app --home-dir /app app
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+# matplotlib (the Report's chart) needs a cache directory the non-root user can write,
+# and scans the fonts into it here, not at each start.
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 MPLCONFIGDIR=/app/.matplotlib
+RUN python -c "import matplotlib.font_manager" && chown -R app:app "$MPLCONFIGDIR"
 USER app
 # No default CMD. Compose picks the daemon: python -m rs_ingest |
 # rs_bot | rs_serve | rs_migrate upgrade. CMD [] clears the base image's
