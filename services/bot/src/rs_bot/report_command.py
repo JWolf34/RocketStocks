@@ -10,7 +10,7 @@ from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.render import suggestion_label
-from rs_bot.report import build_report
+from rs_bot.report import Report, build_report
 from rs_bot.report_share import ReportUses, ShareView
 from rs_domain import Clock
 from rs_query import search_universe, universe_header, universe_listing
@@ -64,14 +64,29 @@ class ReportCommand:
             else:
                 now = self._clock.now()
                 report = await build_report(self._session_factory, symbol, now)
-                view = ShareView(report, self._uses)
-                view.message = await interaction.followup.send(
-                    **report.message(), view=view, ephemeral=True, wait=True
-                )
+                view = await self._answer(interaction, symbol, report)
                 view.use_id.set_result(await self._uses.record(interaction.user.id, now))
         except Exception:
             logger.exception("/report failed for %s", symbol)
             await interaction.followup.send(FAILED, ephemeral=True)
+
+    async def _answer(self, interaction: discord.Interaction, symbol: str, report: Report) -> ShareView:
+        """Sends the private answer; its Share button holds the Report that was shown."""
+
+        async def send(shown: Report) -> ShareView:
+            view = ShareView(shown, self._uses)
+            view.message = await interaction.followup.send(
+                **shown.message(), view=view, ephemeral=True, wait=True
+            )
+            return view
+
+        try:
+            return await send(report)
+        except discord.HTTPException:
+            if report.image is None:
+                raise
+            logger.exception("could not attach the chart of the Report on %s", symbol)
+            return await send(report.without_chart())
 
 
 def add_report_command(tree: app_commands.CommandTree, reports: ReportCommand) -> None:

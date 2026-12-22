@@ -89,8 +89,25 @@ jobs:
         with:
           context: .
           push: false
+          load: true
+          tags: rocketstocks:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # The Report's chart, drawn as the image's own non-root user.
+      - name: Draw a chart in the image
+        run: |
+          docker run --rm -i rocketstocks:ci python - <<'EOF'
+          import os
+          from datetime import date
+
+          from rs_analysis.popularity import chart_data
+          from rs_bot.chart import draw_chart
+
+          assert os.getuid() != 0
+          data = chart_data(date(2026, 1, 30), {date(2026, 1, 30): 12}, (), ())
+          assert draw_chart("ABCD", data).startswith(b"\x89PNG")
+          EOF
 
   compose-smoke:
     name: compose smoke (db + migrate gate)
