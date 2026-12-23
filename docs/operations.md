@@ -820,6 +820,38 @@ It reads the Schwab token without writing it, keeps to 20 calls a minute by defa
    $COMPOSE run --rm --no-deps --user "$(id -u):$(id -g)" -v ~/sweep-probe:/probe ingest python -m rs_ingest.tools.sweep_probe summary /probe
    ```
 
+### The volume probe
+
+The volume probe measures how volume builds through a day and whether Schwab's live quotes, five-minute bars and daily bars count it the same way.
+It fixes the volume curve that Volume surge and the Report use, and its results go in `docs/reference/schwab-facts.md`.
+It reads the stored Universe and the Schwab token without writing either, keeps to 20 calls a minute by default, and its output holds vendor payloads, so it goes in a directory outside the repo and is never committed.
+It needs a current Schwab sign-in and a stored Universe, not stored daily bars.
+
+1. Start it detached on a trading day while the market is open, by 11:00 ET if you can (10:00 America/Chicago), from an image built from the code that has it (`$COMPOSE build`).
+   Its first Schwab call is a check, and it exits non-zero at once when the token or Schwab does not answer.
+   ```
+   mkdir -p ~/volume-probe
+   $COMPOSE run -d --no-deps --name volume-probe --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe ingest python -m rs_ingest.tools.volume_probe run --out /probe
+   docker logs -f volume-probe
+   ```
+   It runs beside ingest; its rate limit is its own, so start it in market hours, when no pass of the nightly sweep is running.
+   It takes about 40 minutes to size its sample and about 20 to fetch the sample's history, and compares live volume every half hour while the market is open.
+   After the close it waits: one quote call at 20:05 ET, then the day's bars from 04:05 ET the next morning, between the evening sweep and the morning pass, and it is done a few minutes later (`probe complete`).
+   Started with less than two hours of the session left, or outside one, it compares the next session and waits for it.
+2. If it stops (`volume probe stopped: ...`, a restart of the host), fix what it names, remove the container and start it again with the same `--out`: it resumes where its records stop.
+   Do the same when it ends with `no live comparison was taken`; a session that passed without one is replaced by the next.
+   ```
+   docker rm -f volume-probe
+   ```
+3. Print the summary, and paste it into the operator ticket.
+   It holds counts, times, shares and ratios only, and ends with two curves in the form the code will take: all sizes, and $1M and over (the Trigger's floor, leaving out stocks under $1M), each labelled with what it covers.
+   The code takes one of them: say which on the operator ticket.
+   When the captured data can only build one, the output says so.
+   ```
+   $COMPOSE run --rm --no-deps --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe ingest python -m rs_ingest.tools.volume_probe summary /probe
+   ```
+4. Copy the numbers into `docs/reference/schwab-facts.md`, then remove the container (`docker rm volume-probe`); delete `~/volume-probe` once nothing needs its payloads.
+
 ### Disk space
 
 The chains add about 1.9 million contract rows a night (about 9.7 million a five-session week), kept compressed and indefinitely.

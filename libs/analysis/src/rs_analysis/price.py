@@ -159,6 +159,12 @@ def price_reading(
     )
 
 
+def normal_volume(earlier: Sequence[int]) -> float | None:
+    """The median of the sessions' volumes before the one being judged; None with too few."""
+    recent = earlier[-NORMAL_VOLUME_SESSIONS:]
+    return float(np.median(recent)) if len(recent) >= MIN_NORMAL_VOLUME_SESSIONS else None
+
+
 def volume_reading(
     stock: Sequence[StoredDailyBar], benchmark: Sequence[StoredDailyBar]
 ) -> VolumeReading | None:
@@ -170,11 +176,12 @@ def volume_reading(
     by_day = {bar.session_date: bar.volume for bar in stock}
     first = max(last - NORMAL_VOLUME_SESSIONS, 0)
     earlier = [by_day[day] for day in grid.days[first:last] if day in by_day]
+    median = normal_volume(earlier)
     normal: float | Gap
-    if len(earlier) < MIN_NORMAL_VOLUME_SESSIONS:
+    if median is None:
         normal = Gap(Missing.SHORT_VOLUME_HISTORY)
     elif unadjusted_split(aligned, slice(first, last + 1)):
         normal = Gap(Missing.SUSPECTED_SPLIT)
     else:
-        normal = float(np.median(earlier))
+        normal = median
     return VolumeReading(session=grid.days[last], volume=by_day[grid.days[last]], normal=normal)
