@@ -41,6 +41,7 @@ from rs_domain import (
     EarningsTime,
     FetchStatus,
     PopularityOrigin,
+    ReadingOrigin,
     Verdict,
 )
 
@@ -171,6 +172,35 @@ class DailyBarRow(Base):
     volume: Mapped[int] = mapped_column(BigInteger)
     fetched_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     adjusted: Mapped[bool] = mapped_column(Boolean)
+
+
+class IntradayReadingRow(Base):
+    """intraday_reading hypertable, partitioned by polled_at (the 15-minute mark)."""
+
+    __tablename__ = "intraday_reading"
+    __table_args__ = (Index("ix_intraday_reading_symbol_polled_at", "symbol", "polled_at"),)
+
+    polled_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), primary_key=True)
+    symbol: Mapped[str] = mapped_column(Text, primary_key=True)
+    price: Mapped[float] = mapped_column(Double)
+    previous_close: Mapped[float | None] = mapped_column(Double)
+    volume: Mapped[int] = mapped_column(BigInteger)
+    quote_time: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    origin: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in ReadingOrigin), name="reading_origin", create_type=False)
+    )
+
+
+class IntradayPollRow(Base):
+    """intraday_poll: how one poll of the intraday job went."""
+
+    __tablename__ = "intraday_poll"
+
+    polled_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), primary_key=True)
+    asked: Mapped[int] = mapped_column(Integer)
+    read: Mapped[int] = mapped_column(Integer)
+    failed: Mapped[int] = mapped_column(Integer)
+    completed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
 
 
 class BarRequestRow(Base):
