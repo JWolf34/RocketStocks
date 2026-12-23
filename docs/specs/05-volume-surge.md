@@ -100,6 +100,7 @@ Options (session of Mon Dec 21)
 - Normal contracts use the Volume definition: 60 sessions, at least 20.
 - Total open interest is what the morning pass settled for that session, or the chain's own until then, with its session named. Each of the three most traded contracts is compared with the open interest its chain carried, from before that session's trades.
 - The priced-in move is the at-the-money call plus put over the stock's price, on the first expiry at least 7 days out. Missing or too-wide quotes give a reason instead.
+  7 days count from the chain's session, the stock's price is the one the chain carried, and each contract is priced at the middle of its bid and ask. A leg with no bid, or an ask under its bid, is missing. The quotes are too wide when the two spreads together are more than half of the two middles together. Adjusted (non-standard) contracts are left out.
 - "No listed options" and a chain that could not be fetched are said as such.
 - Past surges becomes **Past hits**, covering both Triggers, each row marked P or V.
 - `/report` shows the Track record of each Trigger and kind that has fired on the stock.

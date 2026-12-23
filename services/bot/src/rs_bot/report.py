@@ -14,11 +14,12 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from rs_analysis.options import options_activity
 from rs_analysis.popularity import (
     ChartData,
     chart_data,
@@ -26,10 +27,18 @@ from rs_analysis.popularity import (
     normal_popularity,
 )
 from rs_analysis.popularity_score import baseline_window
-from rs_analysis.price import LOOKBACK, price_reading, volume_reading
+from rs_analysis.price import (
+    LOOKBACK,
+    NORMAL_VOLUME_SESSIONS,
+    price_reading,
+    volume_reading,
+)
 from rs_analysis.surges import Surge, past_surges
 from rs_bot.render import (
+    NoOptions,
     Report,
+    no_options_field,
+    options_field,
     past_surges_field,
     popularity_field,
     price_field,
@@ -41,19 +50,24 @@ from rs_bot.render import (
 from rs_domain import (
     BENCHMARK,
     POPULARITY_SURGE,
+    FetchStatus,
     StoredDailyBar,
     TrackRecord,
     eastern_day,
 )
 from rs_query import (
+    chain,
     daily_bars_as_of,
     daily_mentions,
+    evening_sessions,
     latest_popularity,
     latest_track_records,
+    optionable,
     popularity_begins,
     popularity_window,
     posted_alerts,
     security_name,
+    settled_open_interest_as_of,
     stock_outcomes,
 )
 
@@ -114,11 +128,41 @@ async def _volume(session: AsyncSession, symbol: str, as_of: datetime) -> _Field
     return volume_field(volume_reading(*await _bars(session, symbol, as_of)))
 
 
+async def _session_before(session: AsyncSession, day: date, as_of: datetime) -> date | None:
+    """The session before `day`, by SPY's bars as known at `as_of`; None with no recent one."""
+    # Ten days hold any weekend and market closure.
+    bars = await daily_bars_as_of(session, BENCHMARK, as_of, since=day - timedelta(days=10))
+    return max((bar.session_date for bar in bars if bar.session_date < day), default=None)
+
+
+async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
+    """The latest evening chain stored by `as_of`, against the sessions before it."""
+    if await optionable(session, symbol, as_of) is False:
+        return no_options_field(NoOptions.NOT_LISTED)
+    sessions = await evening_sessions(session, symbol, as_of, limit=NORMAL_VOLUME_SESSIONS + 1)
+    stored = await chain(session, symbol, sessions[0].session_date) if sessions else None
+    if stored is None:
+        return no_options_field(NoOptions.NOT_STORED)
+    day, status = stored.fetch.session_date, stored.fetch.status
+    if status is not FetchStatus.OK:
+        return no_options_field(NoOptions.EMPTY if status is FetchStatus.EMPTY else NoOptions.NOT_FETCHED, day)
+    earlier = sessions[1:]
+    activity = options_activity(
+        day,
+        stored.contracts,
+        settled=await settled_open_interest_as_of(session, symbol, day, as_of),
+        previous_session=await _session_before(session, day, as_of),
+        earlier_totals=[s.contracts_traded for s in earlier if s.contracts_traded is not None],
+    )
+    return options_field(day, activity)
+
+
 # In the order a Report shows them.
 _SECTIONS: tuple[tuple[str, Callable[[AsyncSession, str, datetime], Awaitable[_Field]]], ...] = (
     ("Popularity", _popularity),
     ("Price", _price),
     ("Volume", _volume),
+    ("Options", _options),
 )
 
 

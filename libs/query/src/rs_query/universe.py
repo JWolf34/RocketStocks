@@ -2,8 +2,9 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from rs_domain import UniverseHeader, UniverseListing, UniverseSnapshot
 from rs_persistence import UniverseListingRow, UniverseRepository, UniverseSnapshotRow
@@ -28,14 +29,23 @@ async def universe_listing(session: AsyncSession, symbol: str, day: date) -> Uni
 
 async def security_name(session: AsyncSession, symbol: str, as_of: datetime) -> str | None:
     """The name the newest snapshot no later than `as_of` that lists `symbol` gave it."""
-    query = (
-        select(UniverseListingRow.security_name)
+    return await session.scalar(_listed_as_of(UniverseListingRow.security_name, symbol, as_of))
+
+
+async def optionable(session: AsyncSession, symbol: str, as_of: datetime) -> bool | None:
+    """Whether the newest snapshot no later than `as_of` that lists `symbol` marked it
+    optionable; None when none lists it."""
+    return await session.scalar(_listed_as_of(UniverseListingRow.optionable, symbol, as_of))
+
+
+def _listed_as_of[T](column: InstrumentedAttribute[T], symbol: str, as_of: datetime) -> Select[tuple[T]]:
+    return (
+        select(column)
         .join(UniverseSnapshotRow, UniverseSnapshotRow.snapshot_date == UniverseListingRow.snapshot_date)
         .where(UniverseListingRow.symbol == symbol, UniverseSnapshotRow.as_of <= as_of)
         .order_by(UniverseSnapshotRow.snapshot_date.desc())
         .limit(1)
     )
-    return await session.scalar(query)
 
 
 async def search_universe(
