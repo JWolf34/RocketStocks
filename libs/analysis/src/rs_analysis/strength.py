@@ -21,7 +21,7 @@ MIN_REFERENCE_DAYS = 7
 
 
 class ReferenceUnavailable(RuntimeError):
-    """The stored Popularity covers too few days, or holds no hit, to rank a candidate."""
+    """The Trigger's stored history covers too few days, or holds no hit, to rank a candidate."""
 
 
 @dataclass(frozen=True)
@@ -47,15 +47,18 @@ class Reference:
         return bisect_right(self.scores, score) / len(self.scores)
 
 
-def build_reference(hits: Sequence[ScoredHit], days: Collection[date], target: int) -> Reference:
+def build_reference(
+    hits: Sequence[ScoredHit], days: Collection[date], target: int, *, source: str = "history"
+) -> Reference:
     """Rank `hits` (those of the polled `days`) and set the bar for `target` stocks on a typical day.
+    `source` names what the hits were replayed from, for the reason there is no reference.
 
     The bar is the strongest score that a typical day still has `target` stocks at
     or above; when even the weakest score leaves a typical day short of `target`,
     every hit clears it."""
     if len(days) < MIN_REFERENCE_DAYS:
         raise ReferenceUnavailable(
-            f"{len(days)} day(s) of Popularity to rank against, need at least {MIN_REFERENCE_DAYS}"
+            f"{len(days)} day(s) of {source} to rank against, need at least {MIN_REFERENCE_DAYS}"
         )
     if not hits:
         raise ReferenceUnavailable("no hit in the reference days to rank against")
