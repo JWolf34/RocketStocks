@@ -125,8 +125,8 @@ class ReferenceScorer[H: Hit]:
                     observed.append(past)
             reference = build_reference(hits, observed, self._bar_target, source=self._history.source)
             logger.info(
-                "reference for %s: %d hit(s) over %d polled day(s), bar %.3f (score %.2f)",
-                day, len(hits), len(observed), reference.bar, reference.bar_score,
+                "%s reference for %s: %d hit(s) over %d polled day(s), bar %.3f (score %.2f)",
+                self._history.source, day, len(hits), len(observed), reference.bar, reference.bar_score,
             )
             self._references[day] = reference
         return self._references[day]
