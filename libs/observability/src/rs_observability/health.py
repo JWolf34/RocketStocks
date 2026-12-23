@@ -31,6 +31,9 @@ class Source(StrEnum):
 
     APEWISDOM = "ApeWisdom"
     SCHWAB = "Schwab"
+    # The 15-minute batch quotes, judged a poll at a time: single quotes succeeding in between
+    # must not report a failing poll as recovered.
+    SCHWAB_INTRADAY = "Schwab intraday quotes"
     NASDAQ = "Nasdaq"
     # The symbol files, on another host than the earnings API: each fails and recovers on its own,
     # and the listing files apart from `options.txt` (one failing night must not hide the other's).

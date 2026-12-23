@@ -19,6 +19,7 @@ from rs_ingest.chains import sweep_evening_chains, sweep_morning_open_interest
 from rs_ingest.cron import CronTable, Daily, Every, Job
 from rs_ingest.daily_bars import DailyBarsError, sync_daily_bars
 from rs_ingest.earnings_snapshot import StoredEarningsCalendar
+from rs_ingest.intraday_poll import INTRADAY_POLL_MINUTES, poll_intraday
 from rs_ingest.monitored import (
     MonitoredFilings,
     MonitoredPopularitySource,
@@ -205,6 +206,28 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
             # A restart during the evening still takes the night's snapshot.
             run_on_start=True,
             timeout=MAX_WAIT + timedelta(minutes=30),
+        )
+    )
+
+    async def intraday_poll() -> None:
+        await poll_intraday(
+            session_factory=deps.session_factory,
+            source=SchwabMarketData(deps.schwab.client, deps.calendar),
+            limiter=deps.schwab_limiter,
+            calendar=deps.calendar,
+            clock=deps.clock,
+            health=deps.health,
+        )
+
+    cron.register(
+        Job(
+            "intraday_poll",
+            # Slots outside a session's marks find nothing due. No startup run, and a late run
+            # does nothing: a missed poll is not caught up.
+            Every(INTRADAY_POLL_MINUTES),
+            intraday_poll,
+            needs_schwab=True,
+            timeout=timedelta(minutes=10),
         )
     )
 

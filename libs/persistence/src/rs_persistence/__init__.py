@@ -21,6 +21,7 @@ from rs_persistence.chains import ChainRepository
 from rs_persistence.daily_bars import DailyBarRepository
 from rs_persistence.earnings_snapshots import EarningsSnapshotRepository
 from rs_persistence.engine import build_engine, build_session_factory, psycopg_conninfo
+from rs_persistence.intraday import IntradayRepository
 from rs_persistence.models import (
     AlertRow,
     BarRequestRow,
@@ -29,6 +30,8 @@ from rs_persistence.models import (
     ChainFetchRow,
     DailyBarRow,
     EarningsSnapshotRow,
+    IntradayPollRow,
+    IntradayReadingRow,
     OptionContractRow,
     OptionOpenInterestRow,
     OutcomeRow,
@@ -88,6 +91,9 @@ __all__ = [
     "DailyBarRow",
     "EarningsSnapshotRepository",
     "EarningsSnapshotRow",
+    "IntradayPollRow",
+    "IntradayReadingRow",
+    "IntradayRepository",
     "OptionContractRow",
     "OptionOpenInterestRow",
     "OutcomeRow",
