@@ -1623,6 +1623,16 @@ async def test_too_little_history_and_no_previous_close_are_named(universe, synt
     assert lines["Volume"].endswith("; too little history to say what's normal")
 
 
+async def test_a_quote_from_an_earlier_day_carries_its_date(universe):
+    await store_day_history(universe)
+    mark, quoted = eastern(NOW.date(), 11), eastern(LAST, 16)
+    await store_polls(universe, reading("ABCD", mark, 20.0, 0, 20.0).model_copy(update={"quote_time": quoted}))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Price"].endswith(f"as of {stamp(quoted)}")
+
+
 async def test_spys_own_line_has_no_benchmark(universe):
     await store_day_history(universe)
     mark = eastern(NOW.date(), 11)

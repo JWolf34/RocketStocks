@@ -454,7 +454,9 @@ def price_today_line(day: date, reading: IntradayReading, today: PriceToday, *, 
         moved += f" ({BENCHMARK} n/a: {_why(against)})"
     elif against is not None:
         moved += f" ({BENCHMARK} {_percent(against)})"
-    when = _clock_time(reading.quote_time)
+    # A stock that has not traded today still carries an earlier quote, which needs its date.
+    quoted = reading.quote_time
+    when = _clock_time(quoted) if eastern_day(quoted) == day else _when(quoted)
     return f"{_today_head(day)}{_dollars(reading.price)}, {moved}, as of {when}{_old(stale)}"
 
 
