@@ -9,6 +9,7 @@ from rs_ingest.tools.volume_probe.runner import NO_SESSION_BAR, ProbeStopped
 from rs_sources.schwab import TokenMissingError
 
 COMPARED = ("SPY", "TINY", "SMALL", "MID.A", "BIG")
+DAY = "2026-10-28"
 
 
 def keys(harness) -> list[str]:
@@ -29,9 +30,9 @@ async def test_a_run_through_a_session_and_past_its_close_captures_everything(ha
     assert {"batch/100", "batch/200", "batch/250"} <= captured
     assert {f"history/{symbol}" for symbol in ("SPY", "TINY", "SMALL", "MID.A", "BIG")} <= captured
     assert {f"older/{symbol}" for symbol in COMPARED} <= captured
-    assert {"round/01/quote", "close/quote", "evening/quote"} <= captured
-    assert {f"round/01/bars/{symbol}" for symbol in COMPARED} <= captured
-    assert {f"evening/{kind}/{symbol}" for kind in ("bars", "daily") for symbol in COMPARED} <= captured
+    assert {f"{DAY}/{call}" for call in ("round/01/quote", "close/quote", "evening/quote")} <= captured
+    assert {f"{DAY}/round/01/bars/{symbol}" for symbol in COMPARED} <= captured
+    assert {f"{DAY}/after/{kind}/{symbol}" for kind in ("bars", "daily") for symbol in COMPARED} <= captured
     assert len(keys(harness)) == len(captured)  # nothing was asked twice
     assert all(record.ok for record in harness.out.records if record.key != "batch/250")
 
@@ -40,16 +41,19 @@ async def test_live_quotes_are_half_hourly_and_their_bars_are_fetched_after_them
     await harness.run()
 
     records = {record.key: record for record in harness.out.records}
-    rounds = sorted(key for key in records if key.startswith("round/") and key.endswith("/quote"))
+    rounds = sorted(key for key in records if "/round/" in key and key.endswith("/quote"))
     times = [records[key].at for key in rounds]
     assert len(rounds) >= 10
     assert times[-1] <= at(15, 50).isoformat()
     for key in rounds:
-        number = key.split("/")[1]
-        bars = records[f"round/{number}/bars/BIG"]
+        bars = records[key.replace("quote", "bars/BIG")]
         assert bars.at >= (at.parse(records[key].at) + timedelta(minutes=6)).isoformat()
-    assert at(16, 1).isoformat() <= records["close/quote"].at <= at(16, 11).isoformat()
-    assert records["evening/quote"].at >= at(18).isoformat()
+    assert at(16, 1).isoformat() <= records[f"{DAY}/close/quote"].at <= at(16, 11).isoformat()
+    assert records[f"{DAY}/evening/quote"].at >= at(20, 5).isoformat()
+    # The bars of the whole day wait for the next morning, clear of ingest's nightly passes.
+    after = [record.at for key, record in records.items() if "/after/" in key]
+    morning = at(4, 5) + timedelta(days=1)
+    assert morning.isoformat() <= min(after) and max(after) < (morning + timedelta(hours=3)).isoformat()
 
 
 async def test_class_shares_are_asked_in_schwabs_spelling(harness):
@@ -85,7 +89,7 @@ async def test_a_stopped_run_resumes_without_asking_again(harness):
 
     assert keys(harness)[: len(before)] == before
     assert len(keys(harness)) == len(set(keys(harness)))
-    assert "evening/daily/BIG" in keys(harness)
+    assert f"{DAY}/after/daily/BIG" in keys(harness)
 
 
 async def test_a_dead_token_stops_the_run_and_the_same_command_picks_it_up(harness):
@@ -119,11 +123,11 @@ async def test_a_long_row_of_failures_stops_the_run(harness, response):
 
 
 async def test_a_daily_bar_that_is_late_is_asked_for_again(harness):
-    harness.schwab.daily_bar_from = timedelta(hours=3)
+    harness.schwab.daily_bar_from = timedelta(hours=13)
 
     await harness.run()
 
-    asked = [record for record in harness.out.records if record.key == "evening/daily/BIG"]
+    asked = [record for record in harness.out.records if record.key == f"{DAY}/after/daily/BIG"]
     assert [record.detail for record in asked[:-1]] == [NO_SESSION_BAR] * (len(asked) - 1)
     assert len(asked) > 1 and asked[-1].ok
 
@@ -138,4 +142,4 @@ async def test_a_run_restarted_the_next_day_takes_no_quote_for_the_session_that_
     await harness.run()
 
     assert not [key for key in keys(harness) if key.endswith("/quote")]
-    assert "evening/daily/BIG" in keys(harness)
+    assert f"{DAY}/after/daily/BIG" in keys(harness)

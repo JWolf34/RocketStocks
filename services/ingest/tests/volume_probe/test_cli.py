@@ -19,6 +19,14 @@ from rs_persistence.testing import migrated_db_url  # noqa: F401
 TOKEN = {"creation_timestamp": 1, "token": {"access_token": "a", "refresh_token": "r"}}
 
 
+class FixedClock:
+    def __init__(self, now: datetime) -> None:
+        self._now = now
+
+    def now(self) -> datetime:
+        return self._now
+
+
 class Client:
     def set_timeout(self, timeout: object) -> None:
         pass
@@ -93,6 +101,7 @@ def test_a_new_run_draws_company_shares_from_the_stored_universe(environment, tm
 
     monkeypatch.setattr(cli, "build_schwab_client", build)
     monkeypatch.setattr(cli.VolumeProbeRunner, "run", run)
+    monkeypatch.setattr(cli, "SystemClock", lambda: FixedClock(datetime(2026, 10, 28, 14, tzinfo=UTC)))
     out = tmp_path / "probe"
 
     assert cli.main(["run", "--out", str(out), "--pool", "5", "--seed", "7"]) == 0
@@ -100,6 +109,12 @@ def test_a_new_run_draws_company_shares_from_the_stored_universe(environment, tm
     plan = VolumeProbeDir(out).load_plan()
     assert sorted(plan.pool) == ["AAA", "BBB"]
     assert (plan.listings, plan.company_shares, plan.seed) == (4, 2, 7)
+    assert plan.session_day == date(2026, 10, 28)
+
+    # Resumed the next day with no live comparison taken, it compares that day's session.
+    monkeypatch.setattr(cli, "SystemClock", lambda: FixedClock(datetime(2026, 10, 29, 14, tzinfo=UTC)))
+    assert cli.main(["run", "--out", str(out)]) == 0
+    assert VolumeProbeDir(out).load_plan().session_day == date(2026, 10, 29)
 
 
 def test_the_summary_command_needs_no_database(tmp_path, capsys):

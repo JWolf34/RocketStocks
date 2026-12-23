@@ -23,6 +23,8 @@ async def test_it_says_which_sum_agrees_with_the_quote_and_the_daily_bar(harness
     assert "five-minute, regular and the bar at the close: median 0.967" in after
     assert "five-minute, pre-market and regular: median 0.890" in after
     assert "quote just after the close: median 1.000" in after
+    at_close = text.split("At the close")[1].split("After the close")[0]
+    assert "with extended hours, with the bar at the close: median 1.000" in at_close
     assert "Agrees: all extended hours" in after
 
 
@@ -38,8 +40,10 @@ async def test_it_prints_the_curve_in_code_form_by_share_of_the_session(harness)
     assert "with extended hours." in code
     assert "3 stocks of $1M and over" in code
     table = text.split("Share of the daily bar's volume")[1].split("Half days")[0]
-    assert "by size: under $1M, $1M to $10M, $10M to $100M, $100M and over" in table
-    assert "0.500 | 46.2% (46.2%-46.2%), 42.9%" in table
+    header = "| all sizes | under $1M | $1M to $10M | $10M to $100M | $100M and over"
+    assert header in table
+    half_way = next(line for line in table.splitlines() if line.strip().startswith("0.500"))
+    assert half_way.count("46.2% (46.2%-46.2%)") == 6 and "42.9% (42.9%-42.9%)" in half_way
 
 
 async def test_half_days_are_reported_apart_from_the_full_day_curve(harness):
@@ -48,7 +52,7 @@ async def test_half_days_are_reported_apart_from_the_full_day_curve(harness):
     half = text.split("Half days")[1].split("Curve in code form")[0]
     assert "1 sessions, 3 stock-days" in half
     # Half a half day: 2,400 of its 5,500; the full-day curve there is 46.2%.
-    assert "0.500 | 43.6%, 46.2%" in half
+    assert "0.500 | 43.6% (43.6%-43.6%), 46.2%" in half
 
 
 async def test_it_reports_the_quote_call_and_the_history(harness):

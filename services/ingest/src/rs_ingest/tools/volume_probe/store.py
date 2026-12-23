@@ -1,7 +1,7 @@
 """The volume probe's output directory: its plan, one record per call, and the raw payloads.
 
-A call's key names it (`batch/500`, `daily/AAPL`, `history/AAPL`, `round/02/bars/AAPL`,
-`evening/daily/AAPL`).
+A call's key names it (`batch/500`, `daily/AAPL`, `history/AAPL`); the calls that compare one
+session carry its date (`2026-10-28/round/02/bars/AAPL`, `2026-10-28/after/daily/AAPL`).
 """
 
 import json
@@ -67,6 +67,10 @@ class Plan:
     compare_per_group: int
     sample: dict[str, tuple[str, ...]] | None = None  # size group -> symbols, once sized
 
+    def key(self, call: str) -> str:
+        """The key of a call that belongs to the session compared."""
+        return f"{self.session_day.isoformat()}/{call}"
+
     def with_sample(self, sample: dict[str, tuple[str, ...]]) -> "Plan":
         return replace(self, sample=sample)
 
@@ -105,10 +109,10 @@ class VolumeProbeDir(RecordDir[Record, Plan]):
     record_type = Record
     plan_type = Plan
 
-    def rounds(self) -> list[Record]:
+    def rounds(self, plan: Plan) -> list[Record]:
         """The quote record of each live round taken so far."""
         rounds: list[Record] = []
-        while (record := self.latest(f"round/{len(rounds) + 1:02d}/quote")) is not None:
+        while (record := self.latest(plan.key(f"round/{len(rounds) + 1:02d}/quote"))) is not None:
             rounds.append(record)
         return rounds
 

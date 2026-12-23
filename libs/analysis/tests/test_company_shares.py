@@ -26,6 +26,8 @@ def listing(name: str, *, symbol: str = "ABCD", etf: bool = False) -> UniverseLi
         "Example Ltd. - Class A Ordinary Shares",
         "Example Partners L.P. Common Units representing Limited Partner Interests",
         "Example Partners L.P. Units Representing Limited Partner Interests",
+        "Example Enterprises L.P. - Depositary Units",
+        "Example Partners LP Limited Partnership Units",
         "Preferred Bank - Common Stock",
         "Bright Example Corp. Common Stock",
         "United Example Inc. Common Stock",

@@ -2,11 +2,12 @@
 
 import random
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 from rs_analysis.company_shares import is_company_share
 from rs_domain import TradingCalendar, UniverseListing, eastern_day
-from rs_ingest.tools.volume_probe.runner import BATCH_SIZES
+from rs_ingest.tools.volume_probe.runner import BATCH_SIZES, LAST_ROUND_BEFORE_CLOSE
 from rs_ingest.tools.volume_probe.store import Plan
 
 # A session closer to its close than this leaves no time to draw the sample and compare it.
@@ -22,6 +23,13 @@ def session_to_compare(now: datetime, calendar: TradingCalendar) -> date:
             return day
         day += timedelta(days=1)
     raise ValueError(f"no session within {_SEARCH_DAYS} days of {now.isoformat()}")
+
+
+def moved_on(plan: Plan, *, compared_live: bool, now: datetime, calendar: TradingCalendar) -> Plan:
+    """A resumed plan whose session can no longer be compared live, and never was, takes another."""
+    if compared_live or now <= calendar.session_close(plan.session_day) - LAST_ROUND_BEFORE_CLOSE:
+        return plan
+    return replace(plan, session_day=session_to_compare(now, calendar))
 
 
 def build_plan(

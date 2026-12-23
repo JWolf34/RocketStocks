@@ -22,7 +22,7 @@ from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.settings import IngestSettings
 from rs_ingest.tools.sweep_probe.preflight import PreflightError, preflight
 from rs_ingest.tools.sweep_probe.tokens import ReadOnlyTokenStore
-from rs_ingest.tools.volume_probe.planning import build_plan
+from rs_ingest.tools.volume_probe.planning import build_plan, moved_on
 from rs_ingest.tools.volume_probe.runner import ProbeStopped, VolumeProbeRunner
 from rs_ingest.tools.volume_probe.store import VolumeProbeDir
 from rs_ingest.tools.volume_probe.summary import build_summary
@@ -120,6 +120,13 @@ async def _run(args: argparse.Namespace) -> None:
             logger.info("plan written", extra={"out": str(args.out)})
         else:
             logger.info("resuming the plan in the output directory; --seed and the sizes are ignored")
+            moved = moved_on(plan, compared_live=bool(out.rounds(plan)), now=clock.now(), calendar=calendar)
+            if moved != plan:
+                logger.warning(
+                    "the planned session passed without a live comparison; comparing %s instead", moved.session_day
+                )
+                plan = moved
+                out.save_plan(plan)
         await VolumeProbeRunner(
             plan=plan,
             out=out,

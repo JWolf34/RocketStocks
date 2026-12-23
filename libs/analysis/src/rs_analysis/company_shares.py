@@ -14,7 +14,7 @@ _OTHER_SECURITY = re.compile(
     r"""
     \bwarrants?\b
     | \brights?\b
-    | (?<!common\s)\bunits?\b(?!\s+representing\s+(?:limited|common))
+    | (?<!common\s)(?<!depositary\s)(?<!partnership\s)\bunits?\b(?!\s+representing\s+(?:limited|common))
     | \bpreferred\s+(?:stock|shares?|securities|units?|series)\b
     | \bpreference\s+(?:shares?|stock)\b
     | \bperpetual\s+preferred\b

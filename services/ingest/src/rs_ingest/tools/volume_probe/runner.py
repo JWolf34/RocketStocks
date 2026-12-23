@@ -5,11 +5,12 @@ In order of priority:
 
 1. Live comparisons of the compared stocks: every half hour of the session one quote call
    for all of them, then (a few minutes later, so the bars cover that moment) each one's
-   five-minute bars of the day; and one quote call just after the close.
+   five-minute bars of the day; a quote call just after the close, and one once extended
+   hours are over.
 2. The survey: how many symbols a quote call takes, the daily history that sizes the drawn
    company shares, the five-minute history of the sample, and an older window of a few of them.
-3. Two hours after the close: each compared stock's daily bar and five-minute bars of the
-   day, and a last quote.
+3. Early the next morning, when the day's bars are whole and before ingest's morning pass:
+   each compared stock's daily bar and five-minute bars of the session.
 
 A call with no answer or a 5xx is made once more. A dead or missing token stops the run, and
 so does a long row of failures; the same command picks it up again.
@@ -25,7 +26,7 @@ from typing import Any, Protocol
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
 
-from rs_domain import Clock, TradingCalendar, eastern_day, eastern_day_start
+from rs_domain import EASTERN, Clock, TradingCalendar, eastern_day, eastern_day_start
 from rs_ingest.chains import ATTEMPTS
 from rs_ingest.tools.sweep_probe.payloads import parse_json_object
 from rs_ingest.tools.sweep_probe.store import error_text, slug
@@ -62,10 +63,13 @@ LAST_ROUND_BEFORE_CLOSE = timedelta(minutes=10)
 BARS_AFTER_QUOTE = timedelta(minutes=6)
 CLOSE_QUOTE_AFTER = timedelta(minutes=1)
 CLOSE_QUOTE_WITHIN = timedelta(minutes=10)
-EVENING_AFTER_CLOSE = timedelta(hours=2)
-# A daily bar that is not there yet is asked for again this often, until this long after the close.
+# Eastern times. Extended hours end at 20:00; ingest's evening sweep is running then, so only
+# the one quote call is made. The bars wait for the gap before its morning pass at 07:00.
+EVENING_QUOTE_AT = timedelta(hours=20, minutes=5)  # on the session's day
+AFTER_BARS_AT = timedelta(days=1, hours=4, minutes=5)  # from the session's day
+# A daily bar that is not there yet is asked for again this often, until this time.
 DAILY_RETRY = timedelta(minutes=30)
-DAILY_GIVE_UP = timedelta(hours=4)
+DAILY_GIVE_UP_AT = timedelta(days=1, hours=6, minutes=30)
 NO_SESSION_BAR = "no daily bar for the session yet"
 # A client is reused this long; a token ingest refreshed or a re-login is then picked up.
 CLIENT_MAX_AGE = timedelta(minutes=5)
@@ -122,6 +126,11 @@ def _end_of(day: date) -> datetime:
     return eastern_day_start(day + timedelta(days=1)) - timedelta(seconds=1)
 
 
+def _eastern(day: date, since_midnight: timedelta) -> datetime:
+    """The Eastern wall-clock time `since_midnight` of `day` (days carry into later dates)."""
+    return datetime.combine(day, datetime.min.time(), tzinfo=EASTERN) + since_midnight
+
+
 class VolumeProbeRunner:
     def __init__(
         self,
@@ -144,6 +153,9 @@ class VolumeProbeRunner:
         self._timer = timer
         self._open = calendar.session_open(plan.session_day)
         self._close = calendar.session_close(plan.session_day)
+        self._evening_quote_at = _eastern(plan.session_day, EVENING_QUOTE_AT)
+        self._after_bars_at = _eastern(plan.session_day, AFTER_BARS_AT)
+        self._daily_give_up_at = _eastern(plan.session_day, DAILY_GIVE_UP_AT)
         self._client: Any | None = None
         self._client_built: datetime | None = None
         self._tried: set[str] = set()  # asked by this run; a failure is left to the next one
@@ -152,7 +164,7 @@ class VolumeProbeRunner:
     async def run(self) -> None:
         logger.info("probe starting", extra={"session": self._plan.session_day.isoformat()})
         while True:
-            step = self._live_step() or self._survey_step() or self._evening_step()
+            step = self._live_step() or self._survey_step() or self._after_step()
             if step is not None:
                 await self._call(step)
                 continue
@@ -160,6 +172,10 @@ class VolumeProbeRunner:
             if until is None:
                 break
             await self._sleep(min(max((until - self._clock.now()).total_seconds(), 1.0), WAIT_CHUNK_SECONDS))
+        if not self._out.rounds(self._plan):
+            logger.warning(
+                "no live comparison was taken: run the same command again and it compares the next session"
+            )
         logger.info("probe complete", extra={"records": len(self._out.records)})
 
     def _done(self, key: str) -> bool:
@@ -171,20 +187,20 @@ class VolumeProbeRunner:
         if self._plan.sample is None:
             return None
         now = self._clock.now()
-        rounds = self._out.rounds()
+        rounds = self._out.rounds(self._plan)
         if self._open + FIRST_ROUND_AFTER_OPEN <= now <= self._close - LAST_ROUND_BEFORE_CLOSE and (
             not rounds or now - datetime.fromisoformat(rounds[-1].at) >= ROUND_EVERY
         ):
-            return _quotes(f"round/{len(rounds) + 1:02d}/quote", self._plan.compared)
+            return _quotes(self._plan.key(f"round/{len(rounds) + 1:02d}/quote"), self._plan.compared)
         close_due = self._close + CLOSE_QUOTE_AFTER
-        if close_due <= now <= close_due + CLOSE_QUOTE_WITHIN and not self._done("close/quote"):
-            return _quotes("close/quote", self._plan.compared)
+        if close_due <= now <= close_due + CLOSE_QUOTE_WITHIN and not self._done(self._plan.key("close/quote")):
+            return _quotes(self._plan.key("close/quote"), self._plan.compared)
         day = self._plan.session_day
         for number, quote in enumerate(rounds, start=1):
             if not quote.ok or now - datetime.fromisoformat(quote.at) < BARS_AFTER_QUOTE:
                 continue
             for symbol in self._plan.compared:
-                key = f"round/{number:02d}/bars/{slug(symbol)}"
+                key = self._plan.key(f"round/{number:02d}/bars/{slug(symbol)}")
                 if not self._done(key):
                     return _five_minute(key, symbol, eastern_day_start(day), _end_of(day))
         return None
@@ -246,20 +262,21 @@ class VolumeProbeRunner:
         self._out.save_plan(self._plan)
         logger.info("sample drawn", extra={group: len(symbols) for group, symbols in sample.items()})
 
-    # ---- evening
+    # ---- after the session
 
-    def _evening_step(self) -> Step | None:
+    def _after_step(self) -> Step | None:
         now = self._clock.now()
-        if now < self._close + EVENING_AFTER_CLOSE:
-            return None
         day = self._plan.session_day
         # Another day's quote says nothing about this session.
-        if eastern_day(now) == day and not self._done("evening/quote"):
-            return _quotes("evening/quote", self._plan.compared)
+        key = self._plan.key("evening/quote")
+        if now >= self._evening_quote_at and eastern_day(now) == day and not self._done(key):
+            return _quotes(key, self._plan.compared)
+        if now < self._after_bars_at:
+            return None
         for symbol in self._plan.compared:
-            if not self._done(key := f"evening/bars/{slug(symbol)}"):
+            if not self._done(key := self._plan.key(f"after/bars/{slug(symbol)}")):
                 return _five_minute(key, symbol, eastern_day_start(day), _end_of(day))
-            key = f"evening/daily/{slug(symbol)}"
+            key = self._plan.key(f"after/daily/{slug(symbol)}")
             retry = self._daily_retry_at(key)
             if not self._done(key) or (retry is not None and now >= retry):
                 return _daily(key, symbol, eastern_day_start(day - timedelta(days=7)), _end_of(day), session=day)
@@ -270,13 +287,13 @@ class VolumeProbeRunner:
         if record is None or record.detail != NO_SESSION_BAR:
             return None
         retry = datetime.fromisoformat(record.at) + DAILY_RETRY
-        return retry if retry <= self._close + DAILY_GIVE_UP else None
+        return retry if retry <= self._daily_give_up_at else None
 
     def _next_due(self) -> datetime | None:
         """When there will next be something to do; None when the run is complete."""
         now = self._clock.now()
-        due = [self._close + CLOSE_QUOTE_AFTER, self._close + EVENING_AFTER_CLOSE]
-        rounds = self._out.rounds()
+        due = [self._close + CLOSE_QUOTE_AFTER, self._evening_quote_at, self._after_bars_at]
+        rounds = self._out.rounds(self._plan)
         last = datetime.fromisoformat(rounds[-1].at) if rounds else None
         following = max(self._open + FIRST_ROUND_AFTER_OPEN, last + ROUND_EVERY if last else self._open)
         if following <= self._close - LAST_ROUND_BEFORE_CLOSE:
@@ -286,7 +303,7 @@ class VolumeProbeRunner:
         due += [
             retry
             for symbol in self._plan.compared
-            if (retry := self._daily_retry_at(f"evening/daily/{slug(symbol)}")) is not None
+            if (retry := self._daily_retry_at(self._plan.key(f"after/daily/{slug(symbol)}"))) is not None
         ]
         return min((moment for moment in due if moment > now), default=None)
 

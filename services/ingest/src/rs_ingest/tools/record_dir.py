@@ -110,7 +110,7 @@ class RecordDir[R: Record, P: Plan]:
     def write_raw(self, key: str, content: bytes) -> str:
         """Store a response body gzipped; returns its path relative to the directory."""
         relative = f"{RAW_DIR}/{key}.gz"
-        self.atomic_write(self.root / relative, gzip.compress(content, compresslevel=6))
+        self.atomic_write(self.root / relative, gzip.compress(content))
         return relative
 
     def read_raw(self, relative: str) -> bytes:
