@@ -33,6 +33,7 @@ from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.settings import BotSettings
 from rs_bot.sweep import SweepWorker
 from rs_bot.token_notices import TokenAgeNotifier
+from rs_bot.trade import TradeCommand
 from rs_domain import SystemClock
 from rs_observability import (
     DictCounterCollector,
@@ -91,12 +92,13 @@ async def run_bot(settings: BotSettings) -> int:
             flow=SchwabAuthFlow(session_factory),
             pings=PingRoles(session_factory),
             reports=ReportCommand(session_factory, SystemClock(), counters),
+            trades=TradeCommand(session_factory, SystemClock()),
             admin_user_id=settings.admin_user_id,
         )
         try:
             await tree.sync()
         except Exception:  # alerts do not need the commands, so a failed sync must not stop the bot
-            logger.exception("could not sync slash commands - /report, /setup and /pings may be missing")
+            logger.exception("could not sync slash commands - /report, /trade, /setup and /pings may be missing")
         gateway_task = asyncio.create_task(client.connect(), name="gateway")
         try:
             channel = await client.fetch_channel(settings.alert_channel_id)

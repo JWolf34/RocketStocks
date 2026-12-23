@@ -29,6 +29,7 @@ from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportComman
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FixedClock
+from rs_bot.trade import TradeCommand
 from rs_domain import (
     POPULARITY_SURGE,
     Alert,
@@ -457,6 +458,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         flow=SchwabAuthFlow(universe),
         pings=PingRoles(universe),
         reports=ReportCommand(universe, FixedClock(NOW), new_counters()),
+        trades=TradeCommand(universe, FixedClock(NOW)),
         admin_user_id=None,
     )
     command = tree.get_command("report")

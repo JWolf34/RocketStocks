@@ -92,6 +92,10 @@ class UniverseRepository:
         )
         return list(symbols)
 
+    async def lists(self, symbol: str, day: date) -> bool:
+        """Whether the snapshot of `day` lists `symbol`."""
+        return await self._session.get(UniverseListingRow, (day, symbol)) is not None
+
     async def optionable_symbols(self, day: date) -> set[str]:
         """The symbols flagged optionable in the snapshot of `day`."""
         symbols = await self._session.scalars(

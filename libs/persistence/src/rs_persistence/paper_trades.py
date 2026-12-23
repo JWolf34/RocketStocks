@@ -1,0 +1,161 @@
+"""paper_trade_request and paper_fill: the bot's requests to trade and what ingest made of them.
+
+A request is settled once: every transition is guarded by its still being requested, so a
+stale or repeated call is a no-op returning False. Ingest and the bot can both move a request,
+and the row's lock decides which of them settles it.
+"""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from rs_domain import (
+    PaperFill,
+    PaperTradeRequest,
+    RefusalFacts,
+    TradeRefusal,
+    TradeSide,
+    TradeState,
+)
+from rs_persistence.models import PaperFillRow, PaperTradeRequestRow
+
+# Wakes ingest when a trade is asked for; the payload is the request id, and ingest also polls,
+# so a lost NOTIFY only delays it.
+TRADE_NOTIFY_CHANNEL = "paper_trade"
+# A request not settled this long after it was made is cancelled and never fills.
+TRADE_REQUEST_WINDOW = timedelta(seconds=60)
+# Names the lock that lets one trade at a time change an account.
+_SETTLE_LOCK = "paper_trade_settle"
+
+
+def _utc(moment: datetime | None) -> datetime | None:
+    return None if moment is None else moment.astimezone(UTC)
+
+
+def _to_request(row: PaperTradeRequestRow) -> PaperTradeRequest:
+    return PaperTradeRequest(
+        id=row.id,
+        player_id=row.player_id,
+        requested_at=row.requested_at.astimezone(UTC),
+        symbol=row.symbol,
+        side=TradeSide(row.side),
+        shares=row.shares,
+        state=TradeState(row.state),
+        refusal=None if row.refusal is None else TradeRefusal(row.refusal),
+        facts=RefusalFacts.model_validate(row.facts or {}),
+        settled_at=_utc(row.settled_at),
+    )
+
+
+def _to_fill(row: PaperFillRow) -> PaperFill:
+    return PaperFill(
+        request_id=row.request_id,
+        player_id=row.player_id,
+        symbol=row.symbol,
+        side=TradeSide(row.side),
+        shares=row.shares,
+        price=row.price,
+        traded_at=row.traded_at.astimezone(UTC),
+        filled_at=row.filled_at.astimezone(UTC),
+        spy_price=row.spy_price,
+    )
+
+
+class PaperTradeRepository:
+    """Caller owns the commit."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def request(
+        self, player_id: int, symbol: str, side: TradeSide, shares: int | None, requested_at: datetime
+    ) -> int:
+        """Ask for a trade and wake ingest; `shares` None sells everything held."""
+        row = PaperTradeRequestRow(
+            player_id=player_id,
+            symbol=symbol,
+            side=side.value,
+            shares=shares,
+            requested_at=requested_at,
+        )
+        self._session.add(row)
+        await self._session.flush()
+        await self._session.execute(select(func.pg_notify(TRADE_NOTIFY_CHANNEL, str(row.id))))
+        return row.id
+
+    async def get(self, request_id: int) -> PaperTradeRequest | None:
+        row = await self._session.get(PaperTradeRequestRow, request_id)
+        return None if row is None else _to_request(row)
+
+    async def open_requests(self) -> list[PaperTradeRequest]:
+        """The requests not yet settled, oldest first."""
+        rows = await self._session.scalars(
+            select(PaperTradeRequestRow)
+            .where(PaperTradeRequestRow.state == TradeState.REQUESTED.value)
+            .order_by(PaperTradeRequestRow.id)
+        )
+        return [_to_request(row) for row in rows]
+
+    async def lock_open(self, request_id: int) -> bool:
+        """Take the one-trade-at-a-time lock, then the request's row, both until the transaction
+        ends; False when the request is no longer open. Read the account after this."""
+        await self._session.execute(select(func.pg_advisory_xact_lock(func.hashtext(_SETTLE_LOCK))))
+        found = await self._session.scalar(
+            select(PaperTradeRequestRow.id)
+            .where(
+                PaperTradeRequestRow.id == request_id,
+                PaperTradeRequestRow.state == TradeState.REQUESTED.value,
+            )
+            .with_for_update()
+        )
+        return found is not None
+
+    async def fill(self, fill: PaperFill) -> bool:
+        """Store the fill and mark its request filled; False, storing nothing, when the
+        request is no longer open."""
+        if not await self._settle(fill.request_id, TradeState.FILLED, fill.filled_at):
+            return False
+        self._session.add(PaperFillRow(**fill.model_dump()))
+        await self._session.flush()
+        return True
+
+    async def refuse(
+        self, request_id: int, refusal: TradeRefusal, facts: RefusalFacts, settled_at: datetime
+    ) -> bool:
+        return await self._settle(
+            request_id,
+            TradeState.REFUSED,
+            settled_at,
+            refusal=refusal.value,
+            facts=facts.model_dump(mode="json", exclude_none=True),
+        )
+
+    async def cancel(self, request_id: int, settled_at: datetime) -> bool:
+        return await self._settle(request_id, TradeState.CANCELLED, settled_at)
+
+    async def fills(self, player_id: int) -> list[PaperFill]:
+        """A player's fills in the order they were made."""
+        rows = await self._session.scalars(
+            select(PaperFillRow).where(PaperFillRow.player_id == player_id).order_by(PaperFillRow.id)
+        )
+        return [_to_fill(row) for row in rows]
+
+    async def fill_of(self, request_id: int) -> PaperFill | None:
+        row = await self._session.scalar(select(PaperFillRow).where(PaperFillRow.request_id == request_id))
+        return None if row is None else _to_fill(row)
+
+    async def _settle(
+        self, request_id: int, state: TradeState, settled_at: datetime, **values: Any
+    ) -> bool:
+        settled = await self._session.scalar(
+            update(PaperTradeRequestRow)
+            .where(
+                PaperTradeRequestRow.id == request_id,
+                PaperTradeRequestRow.state == TradeState.REQUESTED.value,
+            )
+            .values(state=state.value, settled_at=settled_at, **values)
+            .returning(PaperTradeRequestRow.id)
+        )
+        return settled is not None

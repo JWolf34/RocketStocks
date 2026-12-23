@@ -1,0 +1,275 @@
+"""`/trade`, from the interaction to the message sent.
+
+The database is real and the clock fixed. Ingest is a stand-in that settles the shared
+request rows each time the command sleeps between looks.
+"""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+
+import discord
+import pytest
+from discord import app_commands
+from sqlalchemy import select
+
+from rs_bot.commands import register_commands
+from rs_bot.counters import new_counters
+from rs_bot.pings import PingRoles
+from rs_bot.report_command import ReportCommand
+from rs_bot.schwab_auth import SchwabAuthFlow
+from rs_bot.testing import FixedClock
+from rs_bot.tickers import NOT_TRACKED
+from rs_bot.trade import (
+    BAD_SELL_SHARES,
+    BAD_SHARES,
+    CANCELLED,
+    FAILED,
+    UNKNOWN_OUTCOME,
+    TradeCommand,
+    parse_shares,
+)
+from rs_domain import (
+    PaperFill,
+    RefusalFacts,
+    TradeRefusal,
+    TradeSide,
+    TradeState,
+    UniverseCounts,
+    UniverseListing,
+    UniverseSnapshot,
+)
+from rs_persistence import (
+    PaperTradeRepository,
+    PaperTradeRequestRow,
+    UniverseRepository,
+)
+
+NOW = datetime(2026, 7, 6, 14, 42, tzinfo=UTC)  # Monday, 10:42 Eastern
+PLAYER = 7
+
+
+class FakeIngest:
+    """Settles every open request with `outcome` on the `after`-th sleep: None fills it at
+    `price`, a refusal refuses it with `facts`; "silent" never answers."""
+
+    def __init__(self, session_factory, outcome=None, *, after: int = 1, **facts) -> None:
+        self._session_factory = session_factory
+        self.outcome = outcome
+        self.after = after
+        self.facts = RefusalFacts(**facts)
+        self.price = Decimal("182.4")
+        self.sleeps = 0
+
+    async def __call__(self, _seconds: float) -> None:
+        self.sleeps += 1
+        if self.outcome == "silent" or self.sleeps < self.after:
+            return
+        async with self._session_factory() as session:
+            repo = PaperTradeRepository(session)
+            for request in await repo.open_requests():
+                if self.outcome is None:
+                    await repo.fill(
+                        PaperFill(
+                            request_id=request.id,
+                            player_id=request.player_id,
+                            symbol=request.symbol,
+                            side=request.side,
+                            shares=request.shares or 12,
+                            price=self.price,
+                            traded_at=NOW - timedelta(seconds=3),
+                            filled_at=NOW,
+                        )
+                    )
+                else:
+                    await repo.refuse(request.id, self.outcome, self.facts, NOW)
+            await session.commit()
+
+
+class Interaction:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.user = SimpleNamespace(id=PLAYER)
+        self.response = SimpleNamespace(defer=self._defer)
+        self.followup = SimpleNamespace(send=self._send)
+
+    async def _defer(self, **kwargs) -> None:
+        self.calls.append(("defer", kwargs))
+
+    async def _send(self, content: str, **kwargs) -> None:
+        self.calls.append(("send", {"content": content, **kwargs}))
+
+
+def command(session_factory, ingest: FakeIngest) -> TradeCommand:
+    return TradeCommand(session_factory, FixedClock(NOW), sleep=ingest)
+
+
+async def trade(
+    session_factory,
+    ingest: FakeIngest,
+    side: TradeSide = TradeSide.BUY,
+    ticker: str = "NVDA",
+    shares: str = "10",
+) -> str:
+    """What the member was told, having checked that only they see it."""
+    interaction = Interaction()
+    await command(session_factory, ingest).run(interaction, side, ticker, shares)
+    (first, deferred), (second, sent) = interaction.calls
+    assert (first, deferred) == ("defer", {"ephemeral": True, "thinking": True})
+    assert second == "send" and sent["ephemeral"] is True
+    return sent["content"]
+
+
+async def requests(session_factory) -> list[tuple]:
+    async with session_factory() as session:
+        rows = await session.scalars(select(PaperTradeRequestRow).order_by(PaperTradeRequestRow.id))
+        return [(r.player_id, r.symbol, r.side, r.shares, r.state, r.requested_at) for r in rows]
+
+
+async def test_a_filled_buy_answers_with_shares_price_total_and_time(session_factory):
+    text = await trade(session_factory, FakeIngest(session_factory), ticker=" $nvda ")
+
+    assert text == "Bought 10 NVDA at $182.40, $1,824.00 total (last trade 10:41 AM ET)."
+    assert await requests(session_factory) == [(PLAYER, "NVDA", "buy", 10, TradeState.FILLED, NOW)]
+
+
+@pytest.mark.parametrize(("typed", "stored", "sold"), [("3", 3, "3"), (" All ", None, "12")])
+async def test_a_filled_sell(session_factory, typed, stored, sold):
+    text = await trade(session_factory, FakeIngest(session_factory), TradeSide.SELL, "brk/b", typed)
+
+    assert text.startswith(f"Sold {sold} BRK.B at $182.40, ")
+    assert (await requests(session_factory))[0][1:4] == ("BRK.B", "sell", stored)
+
+
+@pytest.mark.parametrize(
+    ("refusal", "facts", "text"),
+    [
+        (
+            TradeRefusal.MARKET_CLOSED,
+            {"opens_at": NOW},
+            f"The market is closed, so nothing was traded. It opens <t:{int(NOW.timestamp())}:f>",
+        ),
+        (TradeRefusal.UNKNOWN_STOCK, {}, NOT_TRACKED),
+        (
+            TradeRefusal.NOT_ENOUGH_CASH,
+            {"cost": Decimal("11000"), "cash": Decimal("9795.5")},
+            "Not enough cash: that costs $11,000.00 and you have $9,795.50.",
+        ),
+        (TradeRefusal.NOT_ENOUGH_SHARES, {"shares_held": 1}, "Not enough shares: you have 1 share of NVDA."),
+        (TradeRefusal.NOT_ENOUGH_SHARES, {"shares_held": 0}, "You hold no NVDA."),
+        (TradeRefusal.NO_QUOTE, {}, "Schwab has no quote for NVDA"),
+        (TradeRefusal.STALE_PRICE, {"traded_at": NOW}, "NVDA has not traded in the last 15 minutes"),
+        (TradeRefusal.STALE_PRICE, {}, "NVDA has not traded in the last 15 minutes"),
+        (TradeRefusal.NOT_TRADED_TODAY, {}, "NVDA has not traded since the market opened"),
+        (TradeRefusal.SCHWAB_FAILING, {}, "Schwab did not give a usable quote"),
+        (TradeRefusal.SCHWAB_SIGNED_OUT, {}, "Schwab is signed out"),
+    ],
+)
+async def test_a_refusal_says_why(session_factory, refusal, facts, text):
+    answer = await trade(session_factory, FakeIngest(session_factory, refusal, **facts))
+
+    assert answer.startswith(text)
+
+
+@pytest.mark.parametrize("typed", ["0", "-1", "1.5", "ten", "1,000", "", "9" * 13, "all"])
+async def test_a_buy_of_no_whole_number_of_shares_is_refused_and_not_stored(session_factory, typed):
+    ingest = FakeIngest(session_factory)
+
+    assert await trade(session_factory, ingest, shares=typed) == BAD_SHARES
+    assert await requests(session_factory) == [] and ingest.sleeps == 0
+
+
+async def test_a_bad_sell_count_says_all_is_allowed(session_factory):
+    answer = await trade(session_factory, FakeIngest(session_factory), TradeSide.SELL, shares="half")
+
+    assert answer == BAD_SELL_SHARES
+
+
+def test_a_share_count_is_read_as_typed():
+    assert (parse_shares(" 007 "), parse_shares("000"), parse_shares("١٢")) == (7, None, None)
+
+
+async def test_a_request_not_settled_within_a_minute_is_cancelled(session_factory):
+    ingest = FakeIngest(session_factory, "silent")
+
+    assert await trade(session_factory, ingest) == CANCELLED
+    assert ingest.sleeps == 60
+    assert [row[4] for row in await requests(session_factory)] == [TradeState.CANCELLED]
+    async with session_factory() as session:
+        assert await PaperTradeRepository(session).open_requests() == []  # nothing left to fill
+
+
+async def test_a_fill_at_the_last_moment_is_reported_as_a_fill(session_factory):
+    ingest = FakeIngest(session_factory, after=60)
+
+    assert (await trade(session_factory, ingest)).startswith("Bought 10 NVDA")
+
+
+async def test_a_database_that_cannot_store_the_request_says_so(session_factory):
+    def broken():
+        raise ConnectionError("database down")
+
+    assert await trade(broken, FakeIngest(session_factory)) == FAILED
+
+
+async def test_a_lost_database_after_the_request_does_not_claim_an_outcome(session_factory):
+    async def lose(_seconds: float) -> None:
+        raise ConnectionError("database down")
+
+    interaction = Interaction()
+    await TradeCommand(session_factory, FixedClock(NOW), sleep=lose).run(
+        interaction, TradeSide.BUY, "NVDA", "1"
+    )
+
+    assert interaction.calls[-1][1]["content"] == UNKNOWN_OUTCOME
+
+
+async def test_trade_is_a_server_command_with_the_ticker_search_of_report(session_factory):
+    async with session_factory() as session:
+        await UniverseRepository(session).save(
+            UniverseSnapshot(
+                snapshot_date=NOW.date(),
+                as_of=NOW,
+                counts=UniverseCounts(nasdaq_listed=1, other_listed=0, options_symbols=0, cboe_symbols=0),
+                optionable_carried=False,
+                listings=(
+                    UniverseListing(
+                        symbol="NVDA",
+                        security_name="NVIDIA Corporation",
+                        exchange="Q",
+                        etf=False,
+                        financial_status="N",
+                        cqs_symbol=None,
+                        nasdaq_symbol=None,
+                        optionable=True,
+                    ),
+                ),
+            )
+        )
+        await session.commit()
+    tree = app_commands.CommandTree(discord.Client(intents=discord.Intents.default()))
+    reports = ReportCommand(session_factory, FixedClock(NOW), new_counters())
+    register_commands(
+        tree,
+        flow=SchwabAuthFlow(session_factory),
+        pings=PingRoles(session_factory),
+        reports=reports,
+        trades=command(session_factory, FakeIngest(session_factory)),
+        admin_user_id=None,
+    )
+
+    group = tree.get_command("trade")
+    assert group.guild_only and group.default_permissions is None  # every member
+    assert sorted(c.name for c in group.commands) == ["buy", "sell"]
+    for name in ("buy", "sell"):
+        sub = group.get_command(name)
+        assert [p.name for p in sub.parameters] == ["ticker", "shares"]
+        assert sub.get_parameter("ticker").autocomplete
+
+    interaction = Interaction()
+    await group.get_command("buy").callback(interaction, "nvda", "2")
+    assert interaction.calls[-1][1]["content"].startswith("Bought 2 NVDA")
+    trades = command(session_factory, FakeIngest(session_factory))
+    suggested = await trades.suggest("nvi")
+    assert [c.value for c in suggested] == ["NVDA"]
+    assert suggested == await reports.suggest("nvi")

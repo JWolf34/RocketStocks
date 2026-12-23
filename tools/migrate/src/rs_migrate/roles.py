@@ -157,6 +157,16 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     "unpriced_symbol": {
         "ingest": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     },
+    # A trade the bot asks for and ingest settles; the bot can only cancel one.
+    "paper_trade_request": {
+        "ingest": ("SELECT", "UPDATE"),
+        "bot": ("SELECT", "INSERT", "UPDATE (state, settled_at)"),
+    },
+    # The record accounts are worked out from: only ingest writes it.
+    "paper_fill": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+    },
 }
 
 # view -> service -> privileges. schwab_token_issue exposes only when the token was

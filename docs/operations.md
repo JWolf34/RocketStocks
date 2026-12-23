@@ -1024,7 +1024,8 @@ These kinds of data cannot be fetched again:
 
 - Popularity snapshots (`popularity_snapshot`): ApeWisdom serves only the current reading, so a missed poll is gone for good.
 - The `/report` usage record (`report_use`): who used it and when.
-- User state such as paper trades, settings and roles.
+- Paper trading (`paper_fill` and `paper_trade_request`): the fills are the only record of every account, so losing them loses what each player holds.
+- User state such as settings and roles.
   These are written by the bot and live in the same database.
 - Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 207 days, and not the record of a poll, so older readings are gone for good.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.

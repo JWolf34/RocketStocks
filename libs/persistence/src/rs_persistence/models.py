@@ -13,6 +13,7 @@ computed by the database so it can never disagree with `triggered_at` / `hit_at`
 """
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -26,8 +27,10 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    Numeric,
     SmallInteger,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import ENUM, JSONB, TIMESTAMP
@@ -43,6 +46,8 @@ from rs_domain import (
     FetchStatus,
     PopularityOrigin,
     ReadingOrigin,
+    TradeSide,
+    TradeState,
     Verdict,
 )
 
@@ -471,6 +476,55 @@ class ReportUseRow(Base):
     discord_user_id: Mapped[int] = mapped_column(BigInteger)
     used_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     shared: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
+class PaperTradeRequestRow(Base):
+    """paper_trade_request: a trade the bot asked ingest for. `shares` is null for a sell of
+    everything held; `refusal` and `facts` say why a refused one was refused."""
+
+    __tablename__ = "paper_trade_request"
+    __table_args__ = (
+        Index("ix_paper_trade_request_open", "id", postgresql_where=text("state = 'requested'")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    player_id: Mapped[int] = mapped_column(BigInteger)
+    requested_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    symbol: Mapped[str] = mapped_column(Text)
+    side: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in TradeSide), name="paper_trade_side", create_type=False)
+    )
+    shares: Mapped[int | None] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in TradeState), name="paper_trade_state", create_type=False),
+        server_default=text("'requested'"),
+    )
+    refusal: Mapped[str | None] = mapped_column(Text)
+    facts: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    settled_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class PaperFillRow(Base):
+    """paper_fill: one filled paper trade, the record an account is worked out from."""
+
+    __tablename__ = "paper_fill"
+    __table_args__ = (
+        UniqueConstraint("request_id", name="uq_paper_fill_request_id"),
+        Index("ix_paper_fill_player_id", "player_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    request_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("paper_trade_request.id"))
+    player_id: Mapped[int] = mapped_column(BigInteger)
+    symbol: Mapped[str] = mapped_column(Text)
+    side: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in TradeSide), name="paper_trade_side", create_type=False)
+    )
+    shares: Mapped[int] = mapped_column(BigInteger)
+    price: Mapped[Decimal] = mapped_column(Numeric)
+    traded_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    filled_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    spy_price: Mapped[Decimal | None] = mapped_column(Numeric)
 
 
 class SchwabTokenRow(Base):

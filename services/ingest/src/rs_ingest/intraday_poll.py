@@ -8,10 +8,8 @@ finds the mark recorded does nothing.
 """
 
 import logging
-from collections.abc import Sequence
 from datetime import datetime, timedelta
 from itertools import batched
-from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -26,14 +24,13 @@ from rs_domain import (
     eastern_day,
     session_marks,
 )
-from rs_ingest.monitored import finish_sweep
+from rs_ingest.monitored import BatchQuoteSource, finish_sweep
 from rs_ingest.rate_limit import RateLimiter
 from rs_observability import HealthTracker, Source, SweepTally
 from rs_persistence import IntradayRepository, UniverseRepository
 from rs_sources.schwab import (
     TOKEN_ERRORS,
     BatchQuote,
-    QuoteBatch,
     SchwabFailure,
     schwab_failure,
 )
@@ -45,10 +42,6 @@ QUOTE_BATCH_SIZE = 200
 # A run starting later than this after its mark (a sign-in that reopened the token gate)
 # would store later prices under the mark, so the poll is left missed.
 MAX_LATE = timedelta(minutes=5)
-
-
-class BatchQuoteSource(Protocol):
-    async def quotes(self, symbols: Sequence[str]) -> QuoteBatch: ...
 
 
 def due_mark(calendar: TradingCalendar, now: datetime) -> datetime | None:
