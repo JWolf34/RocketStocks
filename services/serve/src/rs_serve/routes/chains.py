@@ -40,7 +40,8 @@ async def get_chain(
     An omitted `session_date` is the latest one with a fetch recorded for the underlying.
     `data.fetch.status` says how the fetch ended: `ok` has contracts, `empty` means there
     are none, and `rejected` or `failed` is a Tombstone, which means "no observation",
-    never zero. `iv` is in percent.
+    never zero. `iv` is in percent. Contracts carry no open interest: read
+    `/v1/open-interest/{underlying}`.
     """
     read = await chain(session, underlying, session_date)
     if read is None:

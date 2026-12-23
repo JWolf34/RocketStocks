@@ -19,13 +19,13 @@ started, so every pass first Tombstones what earlier sessions of it left unrecor
 429 or a failure stopped, the sessions the daemon was down for), looking back a month: a fetch
 record explains every optionable underlying of every session.
 
-The evening pass stores each whole contract for the session. It starts when the session's evening
-does (18:05 ET) and is owed until 19:00 ET, before Schwab resets the session's volume to zero
-(between 19:00 and 21:00 ET). The morning pass runs the same
+The evening pass stores each contract for the session, without its open interest. It starts when
+the session's evening does (18:05 ET) and is owed until 19:00 ET, before Schwab resets the
+session's volume to zero (between 19:00 and 21:00 ET). The morning pass runs the same
 ladder from 07:00 ET, once Schwab's open interest has settled, on each trading day's morning,
 and stores only each contract's open interest, named by the session it settled for (the last
-session before the morning) in its own table; its deadline is that morning's open. A failed
-morning loses nothing, because the evening pass carries the same open interest a session later.
+session before the morning) in its own table; its deadline is that morning's open. It is the
+only source of open interest, so a missed morning is a gap that cannot be refilled.
 
 Several underlyings are in flight at once, each worker fetching one underlying through the ladder
 and storing it before taking the next, so the pass runs at the shared budget and not at the pace of
@@ -54,7 +54,7 @@ from rs_domain import (
     Clock,
     FetchStatus,
     OpenInterest,
-    OptionContract,
+    QuotedContract,
     TradingCalendar,
     UniverseHeader,
 )
@@ -132,7 +132,7 @@ class _PastDeadline(Exception):
 @dataclass
 class _Fetched:
     status: FetchStatus
-    contracts: tuple[OptionContract, ...] = ()
+    contracts: tuple[QuotedContract, ...] = ()
     attempts: int = 0
     past_deadline: bool = False
 
@@ -395,7 +395,7 @@ class _Ladder:
         return None
 
 
-def _fetched(contracts: Sequence[OptionContract], attempts: int) -> _Fetched:
+def _fetched(contracts: Sequence[QuotedContract], attempts: int) -> _Fetched:
     status = FetchStatus.OK if contracts else FetchStatus.EMPTY
     return _Fetched(status, tuple(contracts), attempts)
 

@@ -622,15 +622,15 @@ def _seed_compressed_bars(conn, *, adjusted: bool) -> set[str]:
             " FROM show_chunks('daily_bar', older_than => DATE '2024-01-01') c"
         )
     )
-    return _compressed_bar_chunks(conn)
+    return _compressed_chunks(conn, "daily_bar")
 
 
-def _compressed_bar_chunks(conn) -> set[str]:
+def _compressed_chunks(conn, table: str) -> set[str]:
     return set(
         conn.execute(
             text(
                 "SELECT chunk_name FROM timescaledb_information.chunks"
-                " WHERE hypertable_name = 'daily_bar' AND is_compressed"
+                f" WHERE hypertable_name = '{table}' AND is_compressed"
             )
         ).scalars()
     )
@@ -670,7 +670,7 @@ def test_0020_flags_more_compressed_bars_than_one_transaction_may_decompress(
                 text("SELECT count(*) FROM daily_bar WHERE adjusted = :a"), {"a": adjusted}
             ).scalar_one()
             assert flagged == total
-            assert _compressed_bar_chunks(conn) == compressed
+            assert _compressed_chunks(conn, "daily_bar") == compressed
             assert _partially_compressed_bar_chunks(conn) == 0
     finally:
         engine.dispose()
@@ -1010,6 +1010,58 @@ def test_0031_adds_the_backfill_tables_and_the_split_label_and_downgrade_drops_t
 
         command.downgrade(config, "0030")
         assert shape() == (set(), False)
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0032_drops_open_interest_from_compressed_chains_and_downgrade_brings_it_back_empty(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+
+    def open_interest_column():
+        columns = {column["name"]: column for column in inspect(engine).get_columns("option_contract")}
+        return columns.get("open_interest")
+
+    def rows(*columns):
+        with engine.connect() as conn:
+            return conn.execute(text(f"SELECT {', '.join(columns)} FROM option_contract")).all()
+
+    def compressed_chunks():
+        with engine.connect() as conn:
+            return len(_compressed_chunks(conn, "option_contract"))
+
+    try:
+        command.upgrade(config, "0031")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call,"
+                    " bid, ask, last, mark, bid_size, ask_size, last_size, volume, open_interest)"
+                    " VALUES ('2026-10-19', 'AAA', 'A1', '2026-11-20', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 3, 4)"
+                )
+            )
+            conn.execute(text("SELECT compress_chunk(c) FROM show_chunks('option_contract') c"))
+        assert compressed_chunks() == 1
+
+        command.upgrade(config, "0032")
+        assert open_interest_column() is None
+        assert rows("option_symbol", "volume") == [("A1", 3)]
+        assert compressed_chunks() == 1
+        # The evening pass still writes, to the compressed chunk too.
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call,"
+                    " bid, ask, last, mark, bid_size, ask_size, last_size, volume)"
+                    " VALUES ('2026-10-19', 'BBB', 'B1', '2026-11-20', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 5)"
+                )
+            )
+
+        command.downgrade(config, "0031")
+        assert open_interest_column()["nullable"]
+        assert sorted(rows("option_symbol", "open_interest")) == [("A1", None), ("B1", None)]
 
         command.upgrade(config, "head")
     finally:
