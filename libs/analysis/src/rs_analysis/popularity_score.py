@@ -56,7 +56,8 @@ class Baseline:
         return math.exp(self.rank_median)
 
 
-def _centre_and_spread(values: list[float]) -> tuple[float, float]:
+def centre_and_spread(values: list[float]) -> tuple[float, float]:
+    """The median of `values` and their robust spread, never under MIN_SPREAD."""
     centre = median(values)
     spread = MAD_TO_SIGMA * median(abs(v - centre) for v in values)
     return centre, max(spread, MIN_SPREAD)
@@ -82,8 +83,8 @@ def baseline(readings: Sequence[tuple[int, int]]) -> Baseline | None:
     `readings_over`), or None when there are too few boundaries to say what is normal."""
     if len(readings) < MIN_BASELINE_READINGS:
         return None
-    mentions_median, mentions_spread = _centre_and_spread([math.log1p(m) for _, m in readings])
-    rank_median, rank_spread = _centre_and_spread([math.log(r) for r, _ in readings])
+    mentions_median, mentions_spread = centre_and_spread([math.log1p(m) for _, m in readings])
+    rank_median, rank_spread = centre_and_spread([math.log(r) for r, _ in readings])
     return Baseline(len(readings), mentions_median, mentions_spread, rank_median, rank_spread)
 
 

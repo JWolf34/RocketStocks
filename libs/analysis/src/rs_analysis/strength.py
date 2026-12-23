@@ -23,6 +23,9 @@ MIN_REFERENCE_DAYS = 7
 class ReferenceUnavailable(RuntimeError):
     """The Trigger's stored history covers too few days, or holds no hit, to rank a candidate."""
 
+    # The raw scores of the hits left unranked, when their scorer keeps them.
+    raw_scores: Sequence[float | None] | None = None
+
 
 @dataclass(frozen=True)
 class ScoredHit:
