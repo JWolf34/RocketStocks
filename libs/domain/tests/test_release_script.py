@@ -89,6 +89,10 @@ def test_the_release_before_is_full_for_a_full_release_and_any_for_a_pre_release
     assert plan("v2.0.0-rc.2", released=released).previous == "v2.0.0-rc.1"
 
 
+def test_the_first_full_release_follows_its_last_pre_release():
+    assert plan("v2.0.0", released=["v2.0.0-rc.2", "v2.0.0-rc.1"]).previous == "v2.0.0-rc.2"
+
+
 def test_the_registry_answers_yes_or_no_and_anything_else_raises():
     def opener(status):
         def open_url(request, timeout):

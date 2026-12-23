@@ -90,12 +90,11 @@ def plan(tag: str, *, on_main: bool, released: Iterable[str], image_exists: bool
             "never replaced; release the next version instead"
         )
     full = [parsed for parsed in others.values() if parsed.rc is None]
-    # A full release follows the full release before it; a pre-release, any release before it.
-    earlier = [
-        name
-        for name, parsed in others.items()
-        if parsed.order < version.order and (prerelease or parsed.rc is None)
-    ]
+    # A full release follows the full release before it (the first one, its pre-releases); a
+    # pre-release, any release before it.
+    earlier = [name for name, parsed in others.items() if parsed.order < version.order]
+    if not prerelease:
+        earlier = [name for name in earlier if others[name].rc is None] or earlier
     return Plan(
         version=tag[1:],
         prerelease=prerelease,

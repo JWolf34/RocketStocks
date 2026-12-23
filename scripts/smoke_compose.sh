@@ -7,7 +7,9 @@
 #
 # The arguments go to `docker compose`. The credentials are throwaway ones, the project
 # is rs-smoke (never a deployment's) and its containers and volume are removed at the end.
-# Whatever the files say to build is built first; a release's file says nothing.
+# Whatever the files say to build is built first; a release's file says nothing. Building
+# the repo's file retags the local rocketstocks-v2 image, whatever the project, so do not
+# run that on a host whose stack runs that image.
 set -euo pipefail
 
 env_file=$(mktemp)
