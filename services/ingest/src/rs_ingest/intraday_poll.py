@@ -9,7 +9,7 @@ finds the mark recorded does nothing.
 
 import logging
 from collections.abc import Sequence
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from itertools import batched
 from typing import Protocol
 
@@ -17,12 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_domain import (
     BENCHMARK,
+    INTRADAY_POLL_MINUTES,
     Clock,
     IntradayPoll,
     IntradayReading,
     ReadingOrigin,
     TradingCalendar,
     eastern_day,
+    session_marks,
 )
 from rs_ingest.monitored import finish_sweep
 from rs_ingest.rate_limit import RateLimiter
@@ -38,7 +40,6 @@ from rs_sources.schwab import (
 
 logger = logging.getLogger(__name__)
 
-INTRADAY_POLL_MINUTES = 15
 # Symbols per quote call. 13,000 stocks are about 65 calls, half a minute of the shared budget.
 QUOTE_BATCH_SIZE = 200
 # A run starting later than this after its mark (a sign-in that reopened the token gate)
@@ -50,25 +51,12 @@ class BatchQuoteSource(Protocol):
     async def quotes(self, symbols: Sequence[str]) -> QuoteBatch: ...
 
 
-def session_marks(calendar: TradingCalendar, day: date) -> list[datetime]:
-    """Every mark of the session `day`: 15 minutes after the open to the close."""
-    step = timedelta(minutes=INTRADAY_POLL_MINUTES)
-    mark = calendar.session_open(day) + step
-    close = calendar.session_close(day)
-    marks = []
-    while mark <= close:
-        marks.append(mark)
-        mark += step
-    return marks
-
-
 def due_mark(calendar: TradingCalendar, now: datetime) -> datetime | None:
     """The mark to poll at `now`, or None when none is due."""
     mark = now.replace(minute=now.minute - now.minute % INTRADAY_POLL_MINUTES, second=0, microsecond=0)
-    day = eastern_day(mark)
-    if now - mark > MAX_LATE or not calendar.is_session(day):
+    if now - mark > MAX_LATE:
         return None
-    return mark if mark in session_marks(calendar, day) else None
+    return mark if mark in session_marks(calendar, eastern_day(mark)) else None
 
 
 async def poll_intraday(

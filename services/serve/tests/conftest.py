@@ -3,6 +3,8 @@
 # ruff: noqa: F811 - fixture params named after the imported migrated_db_url
 # fixture are how pytest injects it, not redefinitions.
 
+from datetime import UTC, datetime
+
 import httpx
 import pytest
 
@@ -18,9 +20,25 @@ def auth_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {API_KEY}"}
 
 
+class FixedClock:
+    """A clock a test sets; it reads the same until then."""
+
+    def __init__(self) -> None:
+        self.instant = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def now(self) -> datetime:
+        return self.instant
+
+
 @pytest.fixture
-async def app(migrated_db_url, session_factory):
-    app = create_app(ServeSettings(_env_file=None, rs_db_url=migrated_db_url, RS_SERVE_API_KEY=API_KEY))
+def clock() -> FixedClock:
+    return FixedClock()
+
+
+@pytest.fixture
+async def app(migrated_db_url, session_factory, clock):
+    settings = ServeSettings(_env_file=None, rs_db_url=migrated_db_url, RS_SERVE_API_KEY=API_KEY)
+    app = create_app(settings, clock)
     yield app
     await app.state.engine.dispose()
 

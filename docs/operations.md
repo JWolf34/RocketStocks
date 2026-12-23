@@ -245,6 +245,10 @@ It has no TLS and no rate limits, so it must never be reachable from the interne
 Every route needs the key, the OpenAPI schema (`/openapi.json`) and the docs page (`/docs`) included; only `/health` is open.
 A browser opening `/docs` sends no key and gets a 401, so fetch the schema with `curl` as above.
 
+`/v1/intraday-readings/{symbol}?start=2026-07-06&end=2026-07-10` serves a stock's 15-minute readings for those sessions (see "Intraday readings"): price, volume so far, quote time and origin.
+Without the dates it serves the session of the stock's latest reading.
+A mark without a reading is listed under `data.gaps` as `not_read` (polled, but the stock was not read) or `no_poll` (no poll recorded), never as zero.
+
 `/v1/earnings/{ticker}` serves only stored calendar snapshots and computes no EDGAR estimate.
 Earnings is paused (see "Earnings calendar"), so nothing stores new snapshots.
 Without a `snapshot_date` it reads the latest `nightly` snapshot stored before the pause, with its As-of in `meta.as_of`, and returns 404 "no earnings snapshot" if there is none or it does not list the ticker.
