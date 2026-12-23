@@ -111,17 +111,19 @@ class ReferenceScorer[H: Hit]:
             days = [eastern_day(event.polled_at) for event in events]
             raw_scores = await self._history.raw_scores(events)
             scored = []
-            for day, score in zip(days, raw_scores, strict=True):
-                try:
+            try:
+                for day, score in zip(days, raw_scores, strict=True):
                     reference = await self._reference(day)
-                except ReferenceUnavailable as exc:
-                    if self._keep_raw_scores:
-                        exc.raw_scores = raw_scores
-                    raise
-                strength = None if score is None else reference.strength(score)
-                scored.append(Scored(raw_score=score, strength=strength, bar=reference.bar))
-            if days:
-                self._prune(max(days))
+                    strength = None if score is None else reference.strength(score)
+                    scored.append(Scored(raw_score=score, strength=strength, bar=reference.bar))
+            except ReferenceUnavailable as exc:
+                if self._keep_raw_scores:
+                    exc.raw_scores = raw_scores
+                raise
+            finally:
+                # With nothing to rank against too: a Trigger can stay that way for days.
+                if days:
+                    self._prune(max(days))
             return scored
 
     async def _reference(self, day: date) -> Reference:

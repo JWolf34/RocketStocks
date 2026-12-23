@@ -33,7 +33,7 @@ from rs_analysis.outcomes import (
     unadjusted_split,
 )
 from rs_analysis.popularity_score import centre_and_spread
-from rs_analysis.price import Gap, volumes_before
+from rs_analysis.price import Gap, Missing, volumes_before
 from rs_domain import IntradayReading, StoredDailyBar, UtcDatetime
 
 RULE_VERSION = "1"
@@ -45,6 +45,16 @@ MOVE_MULTIPLE = 2.0
 class SubRule(StrEnum):
     UNUSUAL_VOLUME = "unusual_volume"
     PRICE_MOVE = "price_move"
+
+
+class PriceMissing(StrEnum):
+    """Why a hit's price was not compared with the benchmark's."""
+
+    NO_PREVIOUS_CLOSE = "no_previous_close"
+    SUSPECTED_SPLIT = "suspected_split"
+    NO_BENCHMARK_READING = "no_benchmark_reading"
+    NO_BENCHMARK_PREVIOUS_CLOSE = "no_benchmark_previous_close"
+    NO_TYPICAL_MOVE = "no_typical_move"
 
 
 @dataclass(frozen=True)
@@ -96,7 +106,7 @@ class VolumeInputs(BaseModel):
     benchmark_change: float | None = None
     typical_move: float | None = None
     move_multiple: float | None = None
-    price_missing: str | None = None
+    price_missing: PriceMissing | None = None
 
 
 class VolumeHit(BaseModel):
@@ -201,17 +211,22 @@ def with_price_move(
     values: dict[str, object] = {"typical_move": typical}
     fired = hit.fired
     if isinstance(change, Gap):
-        values["price_missing"] = change.why.value
+        values["price_missing"] = PriceMissing(change.why.value)
     else:
         values["change"] = change
         # The benchmark's own change is None only for the benchmark, which is never a hit.
         assert against is not None
         if isinstance(against, Gap):
-            values["price_missing"] = against.why.value
+            # Said as the benchmark's, so it does not read as the stock lacking its own.
+            values["price_missing"] = (
+                PriceMissing.NO_BENCHMARK_PREVIOUS_CLOSE
+                if against.why is Missing.NO_PREVIOUS_CLOSE
+                else PriceMissing(against.why.value)
+            )
         else:
             values["benchmark_change"] = against
             if typical is None:
-                values["price_missing"] = "no_typical_move"
+                values["price_missing"] = PriceMissing.NO_TYPICAL_MOVE
             else:
                 multiple = move_multiple(change - against, typical)
                 values["move_multiple"] = multiple

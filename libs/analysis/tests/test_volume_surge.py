@@ -145,6 +145,15 @@ def test_without_a_previous_close_the_price_is_not_compared():
     assert with_price_move(hit, found, None, 0.02).inputs.price_missing == "no_previous_close"
 
 
+def test_a_benchmark_without_a_previous_close_is_said_as_the_benchmarks():
+    found = reading()
+    hit = judge(found)
+    assert hit is not None
+    spy = reading(symbol="SPY", previous_close=None)
+
+    assert with_price_move(hit, found, spy, 0.02).inputs.price_missing == "no_benchmark_previous_close"
+
+
 def test_a_sessions_normal_is_the_reports_over_the_sessions_before_it():
     stock = bars([20.0] * 70, volumes=list(range(1_000, 71_000, 1_000)))
     days = {DAY: FRIDAY, FRIDAY: date(2026, 12, 17)}

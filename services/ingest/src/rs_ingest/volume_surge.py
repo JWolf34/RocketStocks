@@ -250,13 +250,13 @@ class VolumeHistory:
         marks = session_marks(self._calendar, day)
         if not marks:
             return False, []
+        start, end = eastern_day_start(day), eastern_day_start(day + timedelta(days=1))
         async with self._session_factory() as session:
-            # SPY is read at every mark that was polled or filled.
-            read = await IntradayRepository(session).readings_of(
-                BENCHMARK, eastern_day_start(day), eastern_day_start(day + timedelta(days=1))
-            )
-        if not read:
-            return False, []
+            repository = IntradayRepository(session)
+            if not await repository.has_readings(start, end):
+                return False, []
+            # SPY is read at every mark that was polled or filled, so it says how whole the day is.
+            read = await repository.readings_of(BENCHMARK, start, end)
         # The days of a reference are asked oldest first: build them all from one read of the bars.
         last = min(day + timedelta(days=REFERENCE_DAYS), eastern_day(self._clock.now()))
         await self._detector.build_normals(self._calendar.sessions_in_range(day, last))
