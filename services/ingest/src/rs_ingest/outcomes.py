@@ -1,20 +1,21 @@
-"""The nightly Outcomes job: find every case, measure it against the stored daily
-bars and rewrite the Trigger version's Outcomes and Track record.
+"""The nightly Outcomes job: for each Trigger in `MEASURED_TRIGGERS`, find every case,
+measure it against the stored daily bars and rewrite the Trigger version's Outcomes
+and Track record.
 
 A case is the first candidate of the Trigger version on a stock on an Eastern day,
 timed at its post (the Alert's `posted_at`) when it was posted and at its hit
 otherwise, so an Alert that never posts (stale, or abandoned after its sends failed)
-still counts, timed at its hit. Cases come from a replay of the rule over every stored Popularity
-snapshot, both origins, merged with the candidates the live poll stored: one case
-per stock and day however many of those saw it. A case is live when the live poll
-stored a candidate for it; the rest are replayed history, which the Track record
-discloses because the rule was written having seen it. The benchmark itself is no case:
+still counts, timed at its hit. Cases come from a replay of the rule over the Trigger's
+whole stored history (for Popularity, snapshots of both origins), merged with the candidates
+the live poll stored: one case per stock and day however many of those saw it. A case is
+live when the live poll stored a candidate for it; the rest are replayed history, which the
+Track record discloses because the rule was written having seen it. The benchmark itself is no case:
 its excess over itself is always zero. A stock whose Alert is still pending or sending and
 whose hit is younger than the stale limit is held back, since its post time is not known
 yet; past the limit the row can never post, so its case is timed at its hit.
 
 The measure itself is `rs_analysis.outcomes`. Everything is recomputed from the
-stored Popularity, candidates, Alerts and bars, then written in one transaction,
+stored history, candidates, Alerts and bars, then written in one transaction,
 so a rerun, a restart or a crash mid-run leaves either the last Track record or the
 new one, and a late bar, a late import or a corrected bar flows into the next run.
 
@@ -41,10 +42,8 @@ from rs_analysis.outcomes import (
     measure_case,
     summarize,
 )
-from rs_analysis.popularity_surge import RULE_VERSION
 from rs_domain import (
     ALERT_STALE_AFTER,
-    POPULARITY_SURGE,
     Clock,
     Delivery,
     Outcome,
@@ -54,7 +53,7 @@ from rs_domain import (
     eastern_day,
 )
 from rs_ingest.daily_bars import BENCHMARK
-from rs_ingest.replay import replayed_hits
+from rs_ingest.measured_triggers import MEASURED_TRIGGERS, MeasuredTrigger
 from rs_ingest.sessions import last_settled_session
 from rs_observability import configure_logging
 from rs_persistence import (
@@ -92,16 +91,18 @@ class Case:
 
 
 async def discover_cases(
-    session_factory: async_sessionmaker[AsyncSession], now: datetime
+    session_factory: async_sessionmaker[AsyncSession], now: datetime, measured_trigger: MeasuredTrigger
 ) -> tuple[list[Case], int]:
     """Every case of the current rule version, oldest day first, and how many were held back."""
     replayed: dict[tuple[str, date], datetime] = {}
-    async for event in replayed_hits(session_factory, now):
+    async for event in measured_trigger.history(session_factory, now):
         key = (event.ticker, eastern_day(event.polled_at))
         replayed[key] = min(event.polled_at, replayed.get(key, event.polled_at))
     async with session_factory() as session:
-        stored = await CandidateRepository(session).first_hits_by_day(POPULARITY_SURGE, RULE_VERSION)
-        posts = await AlertRepository(session).posts_by_day(POPULARITY_SURGE, RULE_VERSION)
+        stored = await CandidateRepository(session).first_hits_by_day(
+            measured_trigger.trigger, measured_trigger.rule_version
+        )
+        posts = await AlertRepository(session).posts_by_day(measured_trigger.trigger, measured_trigger.rule_version)
 
     cases: list[Case] = []
     held_back = 0
@@ -127,6 +128,7 @@ async def measure_cases(
     calendar: TradingCalendar,
     now: datetime,
     cases: list[Case],
+    measured_trigger: MeasuredTrigger,
 ) -> tuple[dict[int, list[HorizonResult]], list[Outcome]]:
     """Each horizon's result for every case, and the Outcomes among them."""
     results: dict[int, list[HorizonResult]] = {horizon: [] for horizon in HORIZONS}
@@ -163,8 +165,8 @@ async def measure_cases(
                     if result.measure is not None:
                         outcomes.append(
                             Outcome(
-                                trigger=POPULARITY_SURGE,
-                                rule_version=RULE_VERSION,
+                                trigger=measured_trigger.trigger,
+                                rule_version=measured_trigger.rule_version,
                                 symbol=case.symbol,
                                 day=case.day,
                                 horizon=result.horizon,
@@ -178,7 +180,10 @@ async def measure_cases(
 
 
 def track_records(
-    cases: list[Case], results: dict[int, list[HorizonResult]], computed_at: datetime
+    cases: list[Case],
+    results: dict[int, list[HorizonResult]],
+    computed_at: datetime,
+    measured_trigger: MeasuredTrigger,
 ) -> list[TrackRecord]:
     live = sum(case.live for case in cases)
     records = []
@@ -186,8 +191,8 @@ def track_records(
         summary = summarize(results[horizon])
         records.append(
             TrackRecord(
-                trigger=POPULARITY_SURGE,
-                rule_version=RULE_VERSION,
+                trigger=measured_trigger.trigger,
+                rule_version=measured_trigger.rule_version,
                 horizon=horizon,
                 computed_at=computed_at,
                 cases=len(cases),
@@ -199,22 +204,25 @@ def track_records(
 
 
 async def refresh_outcomes(
-    session_factory: async_sessionmaker[AsyncSession], calendar: TradingCalendar, clock: Clock
+    session_factory: async_sessionmaker[AsyncSession],
+    calendar: TradingCalendar,
+    clock: Clock,
+    measured_trigger: MeasuredTrigger,
 ) -> list[TrackRecord]:
-    """Measure the current rule version and replace its stored Outcomes and Track record."""
+    """Measure the Trigger's current rule version and replace its stored Outcomes and Track record."""
     now = clock.now()
-    cases, held_back = await discover_cases(session_factory, now)
-    results, outcomes = await measure_cases(session_factory, calendar, now, cases)
-    records = track_records(cases, results, now)
+    cases, held_back = await discover_cases(session_factory, now, measured_trigger)
+    results, outcomes = await measure_cases(session_factory, calendar, now, cases, measured_trigger)
+    records = track_records(cases, results, now, measured_trigger)
     async with session_factory() as session:
         repo = TrackRecordRepository(session)
-        await repo.replace_outcomes(POPULARITY_SURGE, RULE_VERSION, outcomes)
+        await repo.replace_outcomes(measured_trigger.trigger, measured_trigger.rule_version, outcomes)
         await repo.upsert(records)
         await session.commit()
     logger.info(
         "outcomes for %s v%s: %d cases (%d live, %d held back for an Alert that may still post); Outcomes %s",
-        POPULARITY_SURGE,
-        RULE_VERSION,
+        measured_trigger.trigger,
+        measured_trigger.rule_version,
         len(cases),
         sum(case.live for case in cases),
         held_back,
@@ -234,7 +242,9 @@ async def refresh_outcomes(
 async def _run(dsn: str) -> None:
     engine = build_engine(dsn)
     try:
-        await refresh_outcomes(build_session_factory(engine), ExchangeCalendar(), SystemClock())
+        session_factory, calendar = build_session_factory(engine), ExchangeCalendar()
+        for measured_trigger in MEASURED_TRIGGERS:
+            await refresh_outcomes(session_factory, calendar, SystemClock(), measured_trigger)
     finally:
         await engine.dispose()
 
