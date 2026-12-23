@@ -36,13 +36,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_domain import (
     EASTERN,
+    SESSION_SEARCH,
     Clock,
     TradingCalendar,
     UniverseCounts,
     UniverseListing,
     UniverseSnapshot,
 )
-from rs_ingest.sessions import EVENING_STARTS_AT, SESSION_SEARCH, last_evening_session
+from rs_ingest.sessions import EVENING_STARTS_AT, last_evening_session
 from rs_observability import HealthTracker, Source
 from rs_persistence import UniverseRepository
 from rs_sources.errors import SourceError

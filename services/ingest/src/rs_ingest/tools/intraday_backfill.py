@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from rs_analysis.outcomes import split_factor
 from rs_domain import (
     BENCHMARK,
+    SESSION_SEARCH,
     BackfillStatus,
     Clock,
     IntradayBackfill,
@@ -51,11 +52,12 @@ from rs_domain import (
     SystemClock,
     TradingCalendar,
     eastern_day,
+    previous_session,
 )
 from rs_ingest.chains import ATTEMPTS
 from rs_ingest.intraday_poll import session_marks
 from rs_ingest.rate_limit import BackgroundLimiter
-from rs_ingest.sessions import SESSION_SEARCH, last_settled_session, previous_session
+from rs_ingest.sessions import last_settled_session
 from rs_ingest.settings import LOGIN_HINT, IngestSettings
 from rs_ingest.tools.sweep_probe.tokens import ReadOnlyTokenStore
 from rs_observability import configure_logging
