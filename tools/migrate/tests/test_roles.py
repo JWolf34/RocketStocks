@@ -14,6 +14,8 @@ from sqlalchemy.engine import make_url
 from rs_domain import (
     Alert,
     AuthRequestState,
+    BackfillStatus,
+    IntradayBackfill,
     IntradayPoll,
     IntradayReading,
     PopularityOrigin,
@@ -44,6 +46,7 @@ from rs_persistence import (
     PopularityRepository,
     ReportDeliveryRepository,
     ReportUseRepository,
+    SchwabBudget,
     SchwabTokenStore,
     TokenNoticeRepository,
     TrackRecordRepository,
@@ -111,7 +114,7 @@ def _clear_data(r: Roles) -> None:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
             " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
-            " intraday_reading, intraday_poll RESTART IDENTITY"
+            " intraday_reading, intraday_poll, intraday_backfill, schwab_budget RESTART IDENTITY"
         )
 
 
@@ -518,7 +521,17 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         assert await intraday.insert_readings([reading]) == 0
         await intraday.record_poll(IntradayPoll(polled_at=NOW, asked=1, read=1, failed=0, completed_at=NOW))
         assert await intraday.has_poll(NOW)
+        record = IntradayBackfill(
+            symbol="AAA", status=BackfillStatus.FILLED, through=NOW.date(), requested_as="AAA", attempted_at=NOW
+        )
+        await intraday.record_backfill(record)
+        await intraday.record_backfill(record.model_copy(update={"status": BackfillStatus.EMPTY}))
+        assert (await intraday.backfills())["AAA"].status is BackfillStatus.EMPTY
         await s.commit()
+
+    # ingest: the daemon's and the backfill's shares of the Schwab budget.
+    await SchwabBudget(ingest).reserve(0.01)
+    assert await SchwabBudget(ingest).try_take(0.01, 60.0) > 0
 
     # bot: the role mapping /setup roles writes.
     async with bot() as s:

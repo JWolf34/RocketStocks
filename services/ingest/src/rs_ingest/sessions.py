@@ -33,6 +33,11 @@ BARS_STOP_AT = time(3, 0)
 SETTLE = timedelta(hours=1)
 
 
+def previous_session(calendar: TradingCalendar, day: date) -> date:
+    """The last session before `day`."""
+    return calendar.sessions_in_range(day - SESSION_SEARCH, day - timedelta(days=1))[-1]
+
+
 def evening_start(session: date, at: time = EVENING_STARTS_AT) -> datetime:
     """The moment `session`'s evening reaches `at` (Eastern): its start unless a later time is asked."""
     return datetime.combine(session, at, tzinfo=EASTERN)

@@ -30,6 +30,7 @@ from rs_persistence.models import (
     ChainFetchRow,
     DailyBarRow,
     EarningsSnapshotRow,
+    IntradayBackfillRow,
     IntradayPollRow,
     IntradayReadingRow,
     OptionContractRow,
@@ -39,6 +40,7 @@ from rs_persistence.models import (
     ReportDeliveryRow,
     ReportUseRow,
     SchwabAuthRequestRow,
+    SchwabBudgetRow,
     SchwabTokenNoticeRow,
     SchwabTokenRow,
     TrackRecordRow,
@@ -50,6 +52,7 @@ from rs_persistence.models import (
 from rs_persistence.popularity import PopularityRepository
 from rs_persistence.report_delivery import PendingReport, ReportDeliveryRepository
 from rs_persistence.report_uses import ReportUseRepository
+from rs_persistence.schwab_budget import SchwabBudget
 from rs_persistence.token_notices import TokenNoticeRepository
 from rs_persistence.token_store import SchwabTokenStore
 from rs_persistence.track_records import TrackRecordRepository
@@ -91,6 +94,7 @@ __all__ = [
     "DailyBarRow",
     "EarningsSnapshotRepository",
     "EarningsSnapshotRow",
+    "IntradayBackfillRow",
     "IntradayPollRow",
     "IntradayReadingRow",
     "IntradayRepository",
@@ -106,6 +110,8 @@ __all__ = [
     "ReportUseRepository",
     "ReportUseRow",
     "SchwabAuthRequestRow",
+    "SchwabBudget",
+    "SchwabBudgetRow",
     "SchwabTokenNoticeRow",
     "SchwabTokenRow",
     "SchwabTokenStore",

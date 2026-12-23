@@ -1,6 +1,6 @@
-"""Schwab market-data calls: a quote, a batch of quotes and daily price history.
+"""Schwab market-data calls: a quote, a batch of quotes, and daily and five-minute price history.
 
-Both are validated at the edge, and neither reads the clock (the caller stamps
+All are validated at the edge, and neither reads the clock (the caller stamps
 fetched_at). Schwab floors history bounds to Eastern days and reads naive
 datetimes in the process's local zone, so callers pass ET session dates and
 the adapter sends tz-aware ET bounds.
@@ -11,12 +11,12 @@ import math
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError
 
-from rs_domain import TradingCalendar, UtcDatetime
+from rs_domain import TradingCalendar, UtcDatetime, eastern_day
 from rs_sources.errors import SourceError
 from rs_sources.schwab.client import translate_auth_errors
 from rs_sources.schwab.symbols import schwab_symbol
@@ -140,8 +140,38 @@ def _quote_fields(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class FiveMinuteBar(NamedTuple):
+    """One five-minute candle; `start` is the bucket's start in UTC. A tuple, not a model:
+    one stock's history is tens of thousands of them."""
+
+    start: datetime
+    close: float
+    volume: int
+
+
+class FiveMinuteHistory(BaseModel):
+    """The accepted candles in time order, extended hours included. An Eastern day in
+    `broken_days` had a candle that failed edge validation, so its volume cannot be summed."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bars: tuple[FiveMinuteBar, ...] = ()
+    broken_days: frozenset[date] = frozenset()
+
+
+def _eastern_window(start: date, end: date) -> tuple[datetime, datetime]:
+    """The first and last second of the Eastern days `start` to `end`. A full-day window also
+    keeps start == end off Schwab's zero-width 400."""
+    if start > end:
+        raise ValueError(f"start {start} is after end {end}")
+    return (
+        datetime.combine(start, time.min, tzinfo=_EASTERN),
+        datetime.combine(end, time(23, 59, 59), tzinfo=_EASTERN),
+    )
+
+
 class SchwabMarketData:
-    """Quote and daily history over the daemon's ONE schwab-py async client."""
+    """Quote and price history over the daemon's ONE schwab-py async client."""
 
     def __init__(self, client: Any, calendar: TradingCalendar) -> None:
         self._client = client
@@ -194,13 +224,9 @@ class SchwabMarketData:
 
         The request is spelled the way Schwab knows the symbol; the bars carry `symbol` itself.
         """
-        if start > end:
-            raise ValueError(f"start {start} is after end {end}")
+        window_start, window_end = _eastern_window(start, end)
         symbol = symbol.strip().upper()
         spelled = schwab_symbol(symbol)
-        # A full-day window also keeps start == end off Schwab's zero-width 400.
-        window_start = datetime.combine(start, time.min, tzinfo=_EASTERN)
-        window_end = datetime.combine(end, time(23, 59, 59), tzinfo=_EASTERN)
         with translate_auth_errors():
             response = await self._client.get_price_history_every_day(
                 spelled,
@@ -225,6 +251,46 @@ class SchwabMarketData:
             )
         bars.sort(key=lambda bar: bar.session_date)
         return DailyHistory(bars=tuple(bars), rejects=tuple(rejects))
+
+    async def five_minute_history(self, symbol: str, start: date, end: date) -> FiveMinuteHistory:
+        """Five-minute candles of Universe symbol `symbol` for the Eastern days `start` to `end`,
+        extended hours included. Schwab holds only its latest months, whatever `start` asks."""
+        window_start, window_end = _eastern_window(start, end)
+        spelled = schwab_symbol(symbol)
+        with translate_auth_errors():
+            response = await self._client.get_price_history_every_five_minutes(
+                spelled,
+                start_datetime=window_start,
+                end_datetime=window_end,
+                need_extended_hours_data=True,
+            )
+        payload = response_payload(response, spelled)
+        bars: dict[datetime, FiveMinuteBar] = {}
+        broken: set[date] = set()
+        rejected = 0
+        for candle in payload.get("candles") or []:
+            try:
+                millis = candle["datetime"]
+                if millis <= 0:
+                    raise ValueError("datetime is not a positive epoch")
+                begins = _utc_from_millis(millis)
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                rejected += 1
+                continue
+            if not window_start <= begins <= window_end:
+                continue
+            try:
+                close, volume = float(candle["close"]), int(candle["volume"])
+                if not (math.isfinite(close) and close > 0 and volume >= 0):
+                    raise ValueError("unusable close or volume")
+            except (KeyError, TypeError, ValueError, OverflowError):
+                rejected += 1
+                broken.add(eastern_day(begins))
+                continue
+            bars[begins] = FiveMinuteBar(begins, close, volume)
+        if rejected:
+            logger.warning("%s: rejected %d five-minute candle(s)", spelled, rejected)
+        return FiveMinuteHistory(bars=tuple(bars[begins] for begins in sorted(bars)), broken_days=frozenset(broken))
 
     def _validate_candle(
         self, symbol: str, candle: Any, start: date, end: date, seen: set[date]

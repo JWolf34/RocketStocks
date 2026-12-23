@@ -35,6 +35,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from rs_domain import (
     AuthRequestState,
+    BackfillStatus,
     ChainPass,
     Delivery,
     EarningsOrigin,
@@ -189,6 +190,31 @@ class IntradayReadingRow(Base):
     origin: Mapped[str] = mapped_column(
         ENUM(*(m.value for m in ReadingOrigin), name="reading_origin", create_type=False)
     )
+    suspected_split: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
+class IntradayBackfillRow(Base):
+    """intraday_backfill: what the backfill last made of each stock."""
+
+    __tablename__ = "intraday_backfill"
+
+    symbol: Mapped[str] = mapped_column(Text, primary_key=True)
+    status: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in BackfillStatus), name="backfill_status", create_type=False)
+    )
+    through: Mapped[date] = mapped_column(Date)
+    requested_as: Mapped[str] = mapped_column(Text)
+    attempted_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class SchwabBudgetRow(Base):
+    """schwab_budget: the one row through which processes space their Schwab calls."""
+
+    __tablename__ = "schwab_budget"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    next_free_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    priority_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
 
 
 class IntradayPollRow(Base):
