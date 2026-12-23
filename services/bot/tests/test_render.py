@@ -600,10 +600,13 @@ def test_an_alert_with_a_price_move_says_how_far_and_against_spy():
 @pytest.mark.parametrize(
     ("overrides", "said"),
     [
-        # More than a usual day but short of a price move: never called little.
-        ({"change": -0.052, "move_multiple": 1.8}, "is down 5.2%, less than twice its typical daily move"),
-        ({"move_multiple": None, "price_missing": "no_typical_move"}, "is up 0.4%"),
-        ({"move_multiple": None, "change": 0.0, "price_missing": "no_typical_move"}, "is unchanged"),
+        # Moved with the market: little against SPY, but the price itself is not.
+        ({"change": -0.052, "benchmark_change": -0.05, "move_multiple": 0.1}, "is down 5.2%"),
+        ({"move_multiple": None, "typical_move": None, "price_missing": "no_typical_move"}, "is up 0.4%"),
+        (
+            {"move_multiple": None, "typical_move": None, "change": 0.0, "price_missing": "no_typical_move"},
+            "is unchanged",
+        ),
         ({"move_multiple": None, "change": None, "price_missing": "no_previous_close"}, "change is unknown"),
     ],
 )

@@ -516,11 +516,11 @@ The verdicts, in the order they are decided:
 - `stale`: the hit is more than an hour old when decided (a catch-up after an outage).
   Recorded, never posted.
 - `reply`: the stock already has its Alert today and this hit escalates, and the stock has had fewer than 3 replies today.
-  Escalation is a sub-rule neither the Alert nor an earlier reply carried, or strength at least `REPLY_STRENGTH_MARGIN` above the highest strength announced so far that day.
+  Escalation is judged against what the hit's own Trigger has said on the stock that day: a sub-rule none of its Alert or replies carried, or strength at least `REPLY_STRENGTH_MARGIN` above the highest it announced.
+  The first hit of a Trigger that has said nothing on the stock escalates when it clears that Trigger's bar.
   A reply is a row in `alerts` with `reply_to` set, posts in the Alert's thread, never pings and never uses the budget.
 - `repeat`: the stock already has its Alert today and this hit does not escalate (or the replies are used up).
-- `below_bar`: no Alert yet, and the strength is under the bar.
-  The stock can still get its first Alert later in the day.
+- `below_bar`: the strength is under the bar, and either the stock has no Alert yet (it can still get its first later in the day) or this is a Trigger's first hit on a stock the other Trigger alerted.
 - `over_budget`: no Alert yet, the strength clears the bar, and the day already has 5 Alerts (`DAILY_BUDGET`).
   The budget never frees within a day, so this is final for the stock until the next Eastern day.
   While Volume surge posts, the two Triggers share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`); see "Volume surge".
@@ -633,7 +633,8 @@ To turn posting off, without a release:
 1. Set `RS_INGEST_VOLUME_SURGE_POSTING=false` in `.env`.
 2. `$COMPOSE up -d ingest`, which recreates the container with the new value (`restart` keeps the old one).
 
-Alerts already posted stay, later hits are stored `withheld`, and Popularity is back to 5 a day and its own bar.
+Alerts already posted stay, later hits are stored `withheld`, and Popularity is back to its own bar and a budget of 5.
+On the day itself, Alerts that Volume surge posted earlier still count against those 5.
 An Alert stored but not yet sent by the bot still posts, within an hour of its hit.
 
 It judges nothing until the measured volume curve is in the code (`VOLUME_CURVE`, see "The volume probe"), and the log says so once after each start.

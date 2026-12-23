@@ -300,6 +300,7 @@ class VolumeSurgeParts:
             volume_multiple=inputs.volume_multiple,
             change=inputs.change,
             benchmark_change=inputs.benchmark_change,
+            typical_move=inputs.typical_move,
             move_multiple=inputs.move_multiple,
             price_missing=None if inputs.price_missing is None else inputs.price_missing.value,
         )

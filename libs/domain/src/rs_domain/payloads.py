@@ -93,8 +93,9 @@ class PopularityFigures(BaseModel):
 class VolumeSurgeFigures(BaseModel):
     """The reading a Volume surge hit fired on and what it was judged against. `polled_at`
     is the reading's mark, the As-of time of both its price and its volume. `change` and
-    `benchmark_change` are fractions since the previous close; `price_missing` says why the
-    price was not compared, and is None when it was."""
+    `benchmark_change` are fractions since the previous close and `typical_move` is the size
+    of the stock's typical daily move; `price_missing` says why the price was not compared,
+    and is None when it was."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -107,6 +108,7 @@ class VolumeSurgeFigures(BaseModel):
     volume_multiple: float
     change: float | None = None
     benchmark_change: float | None = None
+    typical_move: float | None = None
     move_multiple: float | None = None
     price_missing: str | None = None
 
@@ -121,9 +123,10 @@ class VolumeSurgePayload(BaseModel):
 
 
 class EscalationPayload(BaseModel):
-    """What a reply in an Alert's thread says escalated, written by the selector.
-    `new_rules` are the sub-rules neither the Alert nor an earlier reply carried;
-    `strength_before` is the highest strength announced for the stock that day and
+    """What a reply in an Alert's thread says escalated, written by the selector. What was
+    said before is that of the reply's own Trigger: `new_rules` are the sub-rules none of
+    its Alert or replies on the stock carried; `strength_before` is the highest strength it
+    announced for the stock that day and
     `strength_after` the reply's, both percentiles (0 to 1) among the Trigger's hits
     of the 30 Eastern days before, set only when strength rose by the margin.
     `first_of_trigger` says the reply's Trigger had not announced the stock that day,

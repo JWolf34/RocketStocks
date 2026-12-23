@@ -282,6 +282,7 @@ def volume_figures(*, price_move: bool = False, **overrides: object) -> VolumeSu
         "volume_multiple": 6.18,
         "change": 0.071 if price_move else 0.004,
         "benchmark_change": 0.002,
+        "typical_move": 0.03,
         "move_multiple": 2.3 if price_move else 0.1,
     }
     return VolumeSurgeFigures(**(values | overrides))

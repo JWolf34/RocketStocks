@@ -243,12 +243,10 @@ def _moved(figures: VolumeSurgeFigures) -> str:
         return "change is unknown"
     percent = f"{abs(change) * 100:.1f}%"
     direction = "is unchanged" if percent == "0.0%" else f"is {'up' if change > 0 else 'down'} {percent}"
-    if "price_move" in figures.fired or figures.move_multiple is None:
-        return direction
-    if figures.move_multiple < 1:
-        return "is little changed"
-    # Short of a price move, but more than a usual day: the number, not "little".
-    return f"{direction}, less than twice its typical daily move"
+    # "Little" is said of the price itself, so it is the price's own change that is held against
+    # a usual day, not its move against the benchmark, which is what fires a price move.
+    usual = figures.typical_move is not None and abs(change) <= figures.typical_move
+    return "is little changed" if usual and "price_move" not in figures.fired else direction
 
 
 def _volume_rule_lines(figures: VolumeSurgeFigures) -> list[str]:
