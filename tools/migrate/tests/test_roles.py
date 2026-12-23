@@ -14,8 +14,11 @@ from sqlalchemy.engine import make_url
 from rs_domain import (
     Alert,
     AuthRequestState,
+    IntradayPoll,
+    IntradayReading,
     PopularityOrigin,
     PopularitySnapshot,
+    ReadingOrigin,
     StoredDailyBar,
     TrackRecord,
 )
@@ -37,6 +40,7 @@ from rs_persistence import (
     AuthRequestRepository,
     Base,
     DailyBarRepository,
+    IntradayRepository,
     PopularityRepository,
     ReportDeliveryRepository,
     ReportUseRepository,
@@ -103,7 +107,8 @@ def _clear_data(r: Roles) -> None:
     with r.admin() as conn:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
-            " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use RESTART IDENTITY"
+            " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
+            " intraday_reading, intraday_poll RESTART IDENTITY"
         )
 
 
@@ -278,6 +283,25 @@ def test_bot_reads_the_universe_but_writes_none_of_it(roles):
         _denied(conn, "SELECT * FROM schwab_tokens")
 
 
+def test_ingest_writes_the_intraday_readings_and_bot_and_serve_only_read_them(roles):
+    reading = (
+        "INSERT INTO intraday_reading (polled_at, symbol, price, volume, quote_time, origin)"
+        " VALUES (now(), 'A', 1, 1, now(), 'live')"
+    )
+    record = "INSERT INTO intraday_poll (polled_at, asked, read, failed, completed_at) VALUES (now(), 1, 1, 0, now())"
+    with roles.connect("ingest") as conn:
+        conn.execute(reading)
+        conn.execute(record)
+        _denied(conn, "UPDATE intraday_reading SET price = 2")
+        _denied(conn, "DELETE FROM intraday_reading")
+    for service in ("bot", "serve"):
+        with roles.connect(service) as conn:
+            for table, insert in (("intraday_reading", reading), ("intraday_poll", record)):
+                assert len(conn.execute(f"SELECT * FROM {table}").fetchall()) == 1
+                _denied(conn, insert)
+                _denied(conn, f"DELETE FROM {table}")
+
+
 def test_ingest_reads_and_writes_schwab_tokens(roles):
     with roles.connect("ingest") as conn:
         conn.execute("INSERT INTO schwab_tokens (id, token_data) VALUES (1, '{}')")
@@ -393,6 +417,8 @@ COLLECTED = (
     "option_contract",
     "option_open_interest",
     "earnings_snapshot",
+    "intraday_reading",
+    "intraday_poll",
 )
 
 
@@ -445,6 +471,18 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         await s.commit()
     async with bot() as s:
         assert await TokenNoticeRepository(s).sent_thresholds(NOW) == {24}
+
+    # ingest: a poll's readings and record, the readings into a fresh hypertable chunk.
+    reading = IntradayReading(
+        polled_at=NOW, symbol="AAA", price=1.0, volume=1, quote_time=NOW, origin=ReadingOrigin.LIVE
+    )
+    async with ingest() as s:
+        intraday = IntradayRepository(s)
+        assert await intraday.insert_readings([reading]) == 1
+        assert await intraday.insert_readings([reading]) == 0
+        await intraday.record_poll(IntradayPoll(polled_at=NOW, asked=1, read=1, failed=0, completed_at=NOW))
+        assert await intraday.has_poll(NOW)
+        await s.commit()
 
     # bot: the role mapping /setup roles writes.
     async with bot() as s:

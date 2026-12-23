@@ -934,3 +934,49 @@ def test_0029_adds_report_delivery_with_no_rows_for_posted_alerts_and_downgrade_
         command.upgrade(config, "head")
     finally:
         engine.dispose()
+
+
+def test_intraday_reading_layout_chunks_by_four_weeks_and_compresses_by_symbol(sync_engine):
+    with sync_engine.connect() as conn:
+        dimension = conn.execute(
+            text(
+                "SELECT column_name, time_interval FROM timescaledb_information.dimensions"
+                " WHERE hypertable_name = 'intraday_reading'"
+            )
+        ).one()
+        segmentby, orderby = conn.execute(
+            text(
+                "SELECT segmentby, orderby FROM timescaledb_information.hypertable_compression_settings"
+                " WHERE hypertable::text = 'intraday_reading'"
+            )
+        ).one()
+        policies = conn.execute(
+            text(
+                "SELECT proc_name, config->>'compress_after' FROM timescaledb_information.jobs"
+                " WHERE hypertable_name = 'intraday_reading'"
+            )
+        ).all()
+    assert dimension.column_name == "polled_at" and dimension.time_interval.days == 28
+    assert segmentby == "symbol"
+    assert orderby == "polled_at DESC"
+    assert policies == [("policy_compression", "3 days")]  # compressed, and never dropped
+
+
+def test_0030_adds_the_intraday_tables_and_downgrade_drops_them(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    try:
+        command.upgrade(config, "0029")
+        assert not {"intraday_reading", "intraday_poll"} & set(inspect(engine).get_table_names())
+
+        command.upgrade(config, "0030")
+        insp = inspect(engine)
+        assert insp.get_pk_constraint("intraday_reading")["constrained_columns"] == ["polled_at", "symbol"]
+        assert insp.get_pk_constraint("intraday_poll")["constrained_columns"] == ["polled_at"]
+
+        command.downgrade(config, "0029")
+        assert not {"intraday_reading", "intraday_poll"} & set(inspect(engine).get_table_names())
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
