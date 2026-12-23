@@ -129,6 +129,65 @@ class TestQuote:
             await data.quote("SPY")
 
 
+class TestQuoteBatch:
+    def entry(self, **overrides):
+        raw = {
+            "lastPrice": 10.5,
+            "closePrice": 10.0,
+            "quoteTime": int(datetime(2026, 7, 6, 15, 30, tzinfo=UTC).timestamp() * 1000),
+            "totalVolume": 500,
+        }
+        return {"quote": {**raw, **overrides}}
+
+    async def test_one_call_asks_schwabs_spelling_and_answers_under_the_symbol_given(self, calendar):
+        data, client = market(FakeResponse({"SPY": self.entry(), "BRK/B": self.entry()}), calendar)
+
+        batch = await data.quotes(["SPY", "BRK.B"])
+
+        assert client.quote_calls == [(["SPY", "BRK/B"], {})]
+        assert [quote.symbol for quote in batch.quotes] == ["SPY", "BRK.B"]
+        first = batch.quotes[0]
+        assert (first.last_price, first.previous_close, first.volume) == (10.5, 10.0, 500)
+        assert first.quote_time == datetime(2026, 7, 6, 15, 30, tzinfo=UTC)
+        assert batch.unusable == ()
+
+    async def test_unknown_symbols_are_left_out_and_bad_entries_named(self, calendar):
+        payload = {
+            "OK": self.entry(),
+            "NOQUOTE": {},
+            "NULLQUOTE": {"quote": None},
+            "TEXTQUOTE": {"quote": "n/a"},
+            "ZERO": self.entry(lastPrice=0),
+            "STAMPLESS": self.entry(quoteTime=0),
+            "errors": {"invalidSymbols": ["ZZZZ"]},
+        }
+        data, _ = market(FakeResponse(payload), calendar)
+
+        batch = await data.quotes(["OK", "NOQUOTE", "NULLQUOTE", "TEXTQUOTE", "ZERO", "STAMPLESS", "ZZZZ", "SILENT"])
+
+        assert [quote.symbol for quote in batch.quotes] == ["OK"]
+        assert batch.unusable == ("NOQUOTE", "NULLQUOTE", "TEXTQUOTE", "ZERO", "STAMPLESS", "SILENT")
+
+    @pytest.mark.parametrize("close", [0, None])
+    async def test_a_missing_previous_close_keeps_the_quote(self, calendar, close):
+        data, _ = market(FakeResponse({"SPY": self.entry(closePrice=close)}), calendar)
+
+        (quote,) = (await data.quotes(["SPY"])).quotes
+
+        assert quote.previous_close is None
+
+    async def test_non_ok_status_raises_with_status_code(self, calendar):
+        data, _ = market(FakeResponse({}, status_code=429), calendar)
+        with pytest.raises(SchwabResponseError) as info:
+            await data.quotes(["SPY"])
+        assert info.value.status_code == 429
+
+    async def test_dead_refresh_token_is_a_schwab_auth_error(self, calendar):
+        data, _ = market(OAuthError(error="invalid_grant"), calendar)
+        with pytest.raises(SchwabAuthError):
+            await data.quotes(["SPY"])
+
+
 class TestDailyHistoryRequest:
     async def test_bounds_are_aware_eastern_full_days_without_extended_hours(self, calendar):
         data, client = market(history_of([]), calendar)

@@ -126,6 +126,15 @@ async def test_the_poll_is_a_non_schwab_half_hourly_job_that_catches_up_at_start
     assert job.time_limit < timedelta(minutes=30)
 
 
+async def test_the_intraday_poll_is_a_quarter_hourly_schwab_job_that_never_catches_up(session_factory):
+    job = _job(session_factory, "intraday_poll")
+
+    assert job.schedule == Every(15)
+    assert job.needs_schwab is True
+    assert job.run_on_start is False
+    assert job.time_limit < timedelta(minutes=15)
+
+
 async def test_a_run_uses_the_client_current_at_run_time_not_registration_time(session_factory):
     old, rebuilt = RecordingClient(), RecordingClient()
     session = SwappableSession(old)
@@ -206,7 +215,13 @@ async def test_these_are_all_the_scheduled_jobs_and_none_snapshots_earnings(sess
 
     # The Universe snapshot is its own job, beside the evening sweep; the passes the sweep
     # sequences are no jobs of their own.
-    assert {job.name for job in cron} == {"evening_sweep", "morning_open_interest", "universe_snapshot", "popularity_poll"}
+    assert {job.name for job in cron} == {
+        "evening_sweep",
+        "morning_open_interest",
+        "universe_snapshot",
+        "popularity_poll",
+        "intraday_poll",
+    }
 
 
 async def test_the_morning_pass_runs_at_7am_eastern_every_day_and_once_at_startup(session_factory):

@@ -132,6 +132,42 @@ class StoredDailyBar(BaseModel):
     adjusted: bool
 
 
+class ReadingOrigin(StrEnum):
+    """Where an intraday reading came from. Values are the DB enum values."""
+
+    LIVE = "live"
+    BACKFILLED = "backfilled"
+
+
+class IntradayReading(BaseModel):
+    """One stock's price and volume so far at one 15-minute mark of a session.
+    `polled_at` is the mark, `quote_time` when the price was true. `previous_close`
+    is the prior session's close, None when the source gave none."""
+
+    model_config = ConfigDict(frozen=True)
+
+    polled_at: UtcDatetime
+    symbol: str
+    price: float
+    previous_close: float | None = None
+    volume: NonNegativeInt
+    quote_time: UtcDatetime
+    origin: ReadingOrigin
+
+
+class IntradayPoll(BaseModel):
+    """The record of one poll: how many stocks were asked, read and failed. A stock
+    asked and neither read nor failed is one the source does not know."""
+
+    model_config = ConfigDict(frozen=True)
+
+    polled_at: UtcDatetime
+    asked: NonNegativeInt
+    read: NonNegativeInt
+    failed: NonNegativeInt
+    completed_at: UtcDatetime
+
+
 class UnpricedSymbol(BaseModel):
     """A symbol the price vendor cannot price, kept so its cases are counted as
     unpriced and it is retried slowly instead of in a hot loop. `requested_as` is

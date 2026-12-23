@@ -2,7 +2,7 @@
 
 from datetime import UTC, date
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -81,6 +81,16 @@ class UniverseRepository:
         )
         listings = tuple(UniverseListing.model_validate(row, from_attributes=True) for row in rows)
         return UniverseSnapshot(**header.model_dump(), listings=listings)
+
+    async def latest_symbols(self) -> list[str]:
+        """The symbols of the newest snapshot in symbol order; empty before the first."""
+        newest = select(func.max(UniverseSnapshotRow.snapshot_date)).scalar_subquery()
+        symbols = await self._session.scalars(
+            select(UniverseListingRow.symbol)
+            .where(UniverseListingRow.snapshot_date == newest)
+            .order_by(UniverseListingRow.symbol)
+        )
+        return list(symbols)
 
     async def optionable_symbols(self, day: date) -> set[str]:
         """The symbols flagged optionable in the snapshot of `day`."""
