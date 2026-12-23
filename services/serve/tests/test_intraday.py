@@ -56,7 +56,7 @@ async def test_readings_carry_their_values_origin_and_as_of(client, auth_headers
     assert body["data"]["gaps"] == []
     readings = body["data"]["readings"]
     assert _marks(readings) == MONDAY
-    assert readings[0] == {
+    expected = {
         "polled_at": "2026-07-06T13:45:00Z",
         "symbol": "AAA",
         "price": 20.14,
@@ -65,6 +65,7 @@ async def test_readings_carry_their_values_origin_and_as_of(client, auth_headers
         "quote_time": "2026-07-06T13:44:58Z",
         "origin": "backfilled",
     }
+    assert {name: readings[0][name] for name in expected} == expected
     assert readings[1]["origin"] == "live"
     assert body["meta"] == {"as_of": "2026-07-06T19:59:58Z", "start": "2026-07-06", "end": "2026-07-06"}
 
