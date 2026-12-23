@@ -1,20 +1,22 @@
 """Scoring a hit: its raw score, its strength and the bar it is judged against.
 
 The reference a strength ranks against is the Trigger's own hits over the 30
-Eastern days before the hit's day, found by replaying the rule over the stored
-Popularity rather than read from the candidate table. That table holds only what
-the live poll saw (about a day at launch), has holes wherever ingest was down and
-mixes rule versions, so a reference built from it would change with the outages
-and releases of the past month; a replay of the current rule over every stored
-reading is the same on any day it is computed and covers imported history from
-the first day.
+Eastern days before the hit's day, found by replaying its rule over stored history
+rather than read from the candidate table. That table holds only what the live poll
+saw (about a day at launch), has holes wherever ingest was down and mixes rule
+versions, so a reference built from it would change with the outages and releases
+of the past month; a replay of the current rule over every stored reading is the
+same on any day it is computed and covers backfilled history from the first day.
 
-A stock absent from the listing at a polled boundary counts there as zero mentions at the
-bottom rank, so a newcomer has a Baseline (see rs_analysis.popularity_score).
-Every score is of a hit against its stock's Baseline as of the start of the hit's
-Eastern day, so a day's scores and a day's reference never change once the day is
-over, and each is computed once per process: a day's reference is the 30 cached
-days before it, and a new Eastern day costs one more day's replay.
+`ReferenceScorer` does this for any Trigger, from the history the Trigger supplies.
+A day's scores and a day's reference must never change once the day is over, so
+each is computed once per process: a day's reference is the 30 cached days before
+it, and a new Eastern day costs one more day's replay.
+
+Popularity's history (`PopularityHistory`): a stock absent from the listing at a
+polled boundary counts there as zero mentions at the bottom rank, so a newcomer has
+a Baseline (see rs_analysis.popularity_score), and every score is of a hit against
+its stock's Baseline as of the start of the hit's Eastern day.
 """
 
 import asyncio
@@ -37,6 +39,7 @@ from rs_analysis.popularity_score import (
 from rs_analysis.popularity_surge import MIN_MENTIONS, SurgeEvent, evaluate_latest
 from rs_analysis.strength import REFERENCE_DAYS, Reference, ScoredHit, build_reference
 from rs_domain import eastern_day, eastern_day_start
+from rs_ingest.selector import Hit
 from rs_persistence import PopularityRepository
 
 logger = logging.getLogger(__name__)
@@ -55,47 +58,103 @@ class Scored:
     bar: float | None
 
 
-class Scorer(Protocol):
-    async def score(self, events: Sequence[SurgeEvent]) -> list[Scored]: ...
+class Scorer[H: Hit](Protocol):
+    async def score(self, events: Sequence[H]) -> list[Scored]: ...
 
 
-class PopularityScorer:
-    """Scores hits against references replayed from the stored Popularity, caching
-    each Eastern day's replay and each stock's Baseline for the day."""
+class TriggerHistory[H: Hit](Protocol):
+    """A Trigger's own part of scoring: its stored history and how far from normal a hit is."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession], *, bar_target: int) -> None:
-        self._session_factory = session_factory
+    @property
+    def source(self) -> str:
+        """What the history is of, named when there is too little of it to rank against."""
+        ...
+
+    async def raw_scores(self, hits: Sequence[H]) -> list[float | None]:
+        """Each hit's distance from its stock's own normal, None for a stock with none."""
+        ...
+
+    async def replay(self, day: date) -> tuple[bool, list[ScoredHit]]:
+        """Whether the Eastern `day` was observed enough to count, and every hit the rule
+        makes over its stored history that has a raw score."""
+        ...
+
+    def prune(self, oldest: date) -> None:
+        """Forget what no hit or reference day from `oldest` on can use."""
+        ...
+
+
+class ReferenceScorer[H: Hit]:
+    """Scores one Trigger's hits against references replayed from its history, caching
+    each Eastern day's replay and reference."""
+
+    def __init__(self, history: TriggerHistory[H], *, bar_target: int) -> None:
+        self._history = history
         self._bar_target = bar_target
         self._lock = asyncio.Lock()
         self._replayed: dict[date, tuple[bool, list[ScoredHit]]] = {}
         self._references: dict[date, Reference] = {}
+
+    async def score(self, events: Sequence[H]) -> list[Scored]:
+        """One Scored per event, in order. Raises ReferenceUnavailable when the stored
+        history is too thin to rank against."""
+        async with self._lock:
+            days = [eastern_day(event.polled_at) for event in events]
+            raw_scores = await self._history.raw_scores(events)
+            scored = []
+            for day, score in zip(days, raw_scores, strict=True):
+                reference = await self._reference(day)
+                strength = None if score is None else reference.strength(score)
+                scored.append(Scored(raw_score=score, strength=strength, bar=reference.bar))
+            if days:
+                self._prune(max(days))
+            return scored
+
+    async def _reference(self, day: date) -> Reference:
+        """The reference for hits of `day`: the Trigger's hits of the 30 days before it."""
+        if day not in self._references:
+            window = [day - timedelta(days=back) for back in range(REFERENCE_DAYS, 0, -1)]
+            hits: list[ScoredHit] = []
+            observed: list[date] = []
+            for past in window:
+                if past not in self._replayed:
+                    self._replayed[past] = await self._history.replay(past)
+                was_observed, past_hits = self._replayed[past]
+                hits.extend(past_hits)
+                if was_observed:
+                    observed.append(past)
+            reference = build_reference(hits, observed, self._bar_target, source=self._history.source)
+            logger.info(
+                "%s reference for %s: %d hit(s) over %d polled day(s), bar %.3f (score %.2f)",
+                self._history.source, day, len(hits), len(observed), reference.bar, reference.bar_score,
+            )
+            self._references[day] = reference
+        return self._references[day]
+
+    def _prune(self, newest: date) -> None:
+        """Forget what no reference of `newest` or a later day can use."""
+        oldest = newest - timedelta(days=REFERENCE_DAYS + 1)
+        self._replayed = {day: value for day, value in self._replayed.items() if day >= oldest}
+        self._references = {day: value for day, value in self._references.items() if day >= oldest}
+        self._history.prune(oldest)
+
+
+class PopularityHistory:
+    """Popularity surge's history, caching each stock's Baseline and each day's bottom ranks."""
+
+    source = "Popularity"
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
         self._baselines: dict[tuple[date, str], Baseline | None] = {}
         self._bottoms: dict[date, dict[datetime, int]] = {}
 
-    async def score(self, events: Sequence[SurgeEvent]) -> list[Scored]:
-        """One Scored per event, in order. Raises ReferenceUnavailable when the stored
-        Popularity is too thin to rank against."""
-        async with self._lock:
-            by_day: dict[date, set[str]] = {}
-            for event in events:
-                by_day.setdefault(eastern_day(event.polled_at), set()).add(event.ticker)
-            baselines: dict[date, dict[str, Baseline | None]] = {
-                day: await self._baselines_for(day, tickers) for day, tickers in by_day.items()
-            }
-            references = {day: await self._reference(day) for day in by_day}
-            scored = []
-            for event in events:
-                day = eastern_day(event.polled_at)
-                reference = references[day]
-                event_baseline = baselines[day][event.ticker]
-                if event_baseline is None:
-                    scored.append(Scored(raw_score=None, strength=None, bar=reference.bar))
-                    continue
-                score = raw_score(event.inputs.rank, event.inputs.mentions, event_baseline)
-                scored.append(Scored(raw_score=score, strength=reference.strength(score), bar=reference.bar))
-            if by_day:
-                self._prune(max(by_day))
-            return scored
+    async def raw_scores(self, hits: Sequence[SurgeEvent]) -> list[float | None]:
+        by_day: dict[date, set[str]] = {}
+        for event in hits:
+            by_day.setdefault(eastern_day(event.polled_at), set()).add(event.ticker)
+        baselines = {day: await self._baselines_for(day, tickers) for day, tickers in by_day.items()}
+        return [_score(event, baselines[eastern_day(event.polled_at)][event.ticker]) for event in hits]
 
     async def _baselines_for(self, day: date, tickers: set[str]) -> dict[str, Baseline | None]:
         """The Baselines of `tickers` as of the start of `day`."""
@@ -121,49 +180,35 @@ class PopularityScorer:
                 window.update(self._bottoms[past])
         return window
 
-    async def _reference(self, day: date) -> Reference:
-        """The reference for hits of `day`: the Trigger's hits of the 30 days before it."""
-        if day not in self._references:
-            window = [day - timedelta(days=back) for back in range(REFERENCE_DAYS, 0, -1)]
-            hits: list[ScoredHit] = []
-            polled: list[date] = []
-            for past in window:
-                was_polled, past_hits = await self._replay(past)
-                hits.extend(past_hits)
-                if was_polled:
-                    polled.append(past)
-            reference = build_reference(hits, polled, self._bar_target)
-            logger.info(
-                "reference for %s: %d hit(s) over %d polled day(s), bar %.3f (score %.2f)",
-                day, len(hits), len(polled), reference.bar, reference.bar_score,
-            )
-            self._references[day] = reference
-        return self._references[day]
-
-    async def _replay(self, day: date) -> tuple[bool, list[ScoredHit]]:
+    async def replay(self, day: date) -> tuple[bool, list[ScoredHit]]:
         """Whether the daemon polled the Eastern `day`, and every hit the rule makes over
         its stored readings, scored."""
-        if day not in self._replayed:
-            start, end = eastern_day_start(day), eastern_day_start(day + timedelta(days=1))
-            async with self._session_factory() as session:
-                repo = PopularityRepository(session)
-                polls = await repo.count_polls(start, end)
-                # The rule ignores a reading under MIN_MENTIONS, so it is not loaded.
-                snapshots = await repo.list_between(start, end, min_mentions=MIN_MENTIONS)
-            events = [event for event in map(evaluate_latest, snapshots) if event is not None]
-            baselines = await self._baselines_for(day, {event.ticker for event in events})
-            hits = [
-                ScoredHit(day=day, symbol=event.ticker, score=raw_score(event.inputs.rank, event.inputs.mentions, event_baseline))
-                for event in events
-                if (event_baseline := baselines[event.ticker]) is not None
-            ]
-            self._replayed[day] = (polls >= MIN_POLLS_PER_DAY, hits)
-        return self._replayed[day]
+        start, end = eastern_day_start(day), eastern_day_start(day + timedelta(days=1))
+        async with self._session_factory() as session:
+            repo = PopularityRepository(session)
+            polls = await repo.count_polls(start, end)
+            # The rule ignores a reading under MIN_MENTIONS, so it is not loaded.
+            snapshots = await repo.list_between(start, end, min_mentions=MIN_MENTIONS)
+        events = [event for event in map(evaluate_latest, snapshots) if event is not None]
+        baselines = await self._baselines_for(day, {event.ticker for event in events})
+        hits = [
+            ScoredHit(day=day, symbol=event.ticker, score=score)
+            for event in events
+            if (score := _score(event, baselines[event.ticker])) is not None
+        ]
+        return polls >= MIN_POLLS_PER_DAY, hits
 
-    def _prune(self, newest: date) -> None:
-        """Forget what no reference of `newest` or a later day can use."""
-        oldest = newest - timedelta(days=REFERENCE_DAYS + 1)
-        self._replayed = {day: value for day, value in self._replayed.items() if day >= oldest}
-        self._references = {day: value for day, value in self._references.items() if day >= oldest}
+    def prune(self, oldest: date) -> None:
         self._baselines = {key: value for key, value in self._baselines.items() if key[0] >= oldest}
         self._bottoms = {day: value for day, value in self._bottoms.items() if day >= oldest - timedelta(days=BASELINE_DAYS)}
+
+
+def _score(event: SurgeEvent, stock: Baseline | None) -> float | None:
+    return None if stock is None else raw_score(event.inputs.rank, event.inputs.mentions, stock)
+
+
+class PopularityScorer(ReferenceScorer[SurgeEvent]):
+    """Scores Popularity surge's hits against the stored Popularity."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession], *, bar_target: int) -> None:
+        super().__init__(PopularityHistory(session_factory), bar_target=bar_target)

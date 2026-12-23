@@ -25,6 +25,7 @@ from rs_domain import (
     StoredDailyBar,
     Verdict,
 )
+from rs_ingest.measured_triggers import POPULARITY
 from rs_ingest.outcomes import OutcomesError, refresh_outcomes
 from rs_persistence import (
     AlertRepository,
@@ -146,7 +147,7 @@ async def _store(session_factory, seed: Seed) -> None:
 
 
 async def _refresh(session_factory, clock: FakeClock | None = None):
-    return await refresh_outcomes(session_factory, CALENDAR, clock or FakeClock())
+    return await refresh_outcomes(session_factory, CALENDAR, clock or FakeClock(), POPULARITY)
 
 
 async def _outcomes(session_factory) -> dict[tuple[str, date, int], OutcomeRow]:

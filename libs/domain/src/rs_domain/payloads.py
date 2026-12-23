@@ -89,6 +89,7 @@ class EscalationPayload(BaseModel):
 
     version: Literal[1] = 1
     polled_at: UtcDatetime
-    new_rules: tuple[Literal["mention_surge", "rank_jump"], ...] = ()
+    # The sub-rules' stored names, whichever Trigger's they are.
+    new_rules: tuple[str, ...] = ()
     strength_before: float | None = None
     strength_after: float | None = None
