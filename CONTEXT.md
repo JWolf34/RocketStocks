@@ -84,9 +84,17 @@ _Avoid_: event, news
 The weekly post ranking the week's earnings reporters by RocketStocks' data.
 _Avoid_: digest, screener
 
-**Paper trade / Leaderboard**:
-Pretend-money buys and sells, and the ranking of players.
-_Avoid_: portfolio sim
+**Paper trade**:
+A buy or sell of whole shares with pretend money, filled at the live price.
+_Avoid_: portfolio sim, order
+
+**Waiting trade**:
+A paper trade placed while the market is closed, which fills at the next open.
+_Avoid_: pending order, limit order
+
+**Leaderboard**:
+The ranking of players by account value, each also compared with SPY since their first trade.
+_Avoid_: standings
 
 **As-of time**:
 When a fact was true; every number shown carries one.

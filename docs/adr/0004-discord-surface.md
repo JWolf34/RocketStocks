@@ -3,7 +3,7 @@
 Discord is the main surface, mostly used on phones, in one private server per installation.
 We decided the surface is small and fixed in shape.
 
-- **Commands:** `/report TICKER` (the Report on demand, visible only to whoever ran it, with a button to share it), `/trade` (paper trading: `buy` and `sell`), `/pings` (a member's private menu of the Alert roles to be pinged for) and `/setup` (admin only: channels, roles, and Schwab sign-in).
+- **Commands:** `/report TICKER` (the Report on demand, visible only to whoever ran it, with a button to share it), `/trade` (paper trading: `buy`, `sell`, `positions` and `leaderboard`; Reports also carry a Paper trade button, Alerts never do), `/pings` (a member's private menu of the Alert roles to be pinged for) and `/setup` (admin only: channels, roles, and Schwab sign-in).
   Slash commands plus interactive components (buttons, selects, modals); no `!` prefix.
   Discord allows three levels of nesting (command, group, subcommand), so each `/setup` area is a group with add, remove and show.
 - **Roles are opted into, not assigned:** `/setup roles` maps a Trigger to an existing server role, and `/pings` lets each member add or remove those roles for themselves.

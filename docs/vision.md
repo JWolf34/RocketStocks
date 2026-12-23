@@ -66,7 +66,7 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 
 **Follow-up after v2:** a backtesting framework over v2's stored history (v1's backtesting is retired), and earnings (the calendar and the Earnings preview), paused because Nasdaq's calendar does not answer scripts (`docs/reference/earnings-calendar-block.md`).
 
-**Out:** watchlists and watchlist alerts; gainers, losers, movers and other screeners or digests; on-demand public-data commands (quote, financials, fundamentals, analyst, ownership, insider, short interest, news, forecast, SEC filings); politician trades; technical breakout and momentum alerts; earnings reaction as an Alert type; max pain and IV rank as named features; EDGAR filing facts; fetching data on request for untracked stocks; delisted-ticker import; v1's research, scoring and classification tools; paper trading extras (pending orders, snapshots, roundups); AI-written reports inside the app; an MCP server (Claude reads the API); streaming; an auto-trader; a hosted multi-server bot.
+**Out:** watchlists and watchlist alerts; gainers, losers, movers and other screeners or digests; on-demand public-data commands (quote, financials, fundamentals, analyst, ownership, insider, short interest, news, forecast, SEC filings); politician trades; technical breakout and momentum alerts; earnings reaction as an Alert type; max pain and IV rank as named features; EDGAR filing facts; fetching data on request for untracked stocks; delisted-ticker import; v1's research, scoring and classification tools; paper trading extras (pending orders beyond a trade waiting for the next open, snapshots, roundups); AI-written reports inside the app; an MCP server (Claude reads the API); streaming; an auto-trader; a hosted multi-server bot.
 
 **Kill test.** A capability stays only if it feeds a Trigger, feeds the Report, holds Alerts to account, or is on the keep-on-purpose list (paper trading; backtesting as a follow-up).
 It must also answer: who uses it, how often, which decision it changes, and what breaks without it.
@@ -198,7 +198,7 @@ Evidence paths below refer to tag `v2-foundation-archive-2026-10`.
 
 ## Process rules
 
-- One milestone in flight; the next is specified only after the current one is in use.
+- Milestones may be specified and built side by side; one waits for another only when something real blocks it.
 - A milestone spec holds every decision its builders need and no more, lands with the code, and is rewritten in place when reality differs; there is no deviations log.
 - No new ADR while building, unless a decision is contested and hard to reverse.
 - Done means observed use by the people the milestone serves, plus green CI and the rehearsals the milestone touches (token expiry, ingest restart).
@@ -232,13 +232,14 @@ Each ends in something used; there are no dates.
    The options activity Trigger (intraday volume against open interest on stand-out chains) and the morning open-interest change Trigger, specified once enough nights of chains are stored to give stocks a Baseline.
    Done when Alerts with options reasons post within the budget.
 7. **Paper trading experiment.**
-   `/trade buy|sell`, positions and a Leaderboard, priced from the 15-minute intraday readings.
+   `/trade buy|sell`, a Paper trade button on Reports, positions and a Leaderboard; trades fill at live prices, and accounts are valued from the 15-minute intraday readings.
    Done when friends place trades; removed at a later kill-test review if they stop.
 
 Follow-ups after milestone 7:
 
 - the backtesting framework over stored history;
-- earnings, after the rewrite: the calendar (dates, EPS estimates and actuals) stored as collected history, next earnings in the Report, and the Earnings preview, a weekly post ranking the coming week's reporters by implied move, Popularity and past earnings reactions (done when friends use it to pick what to watch that week).
+- earnings, after the rewrite: the calendar (dates, EPS estimates and actuals) stored as collected history, next earnings in the Report, and the Earnings preview, a weekly post ranking the coming week's reporters by implied move, Popularity and past earnings reactions (done when friends use it to pick what to watch that week);
+- shorting in paper trading, if friends play.
 
 ## Evidence
 
