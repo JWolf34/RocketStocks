@@ -1,6 +1,7 @@
 """Options chains as stored: one contract row per contract per session, one fetch record per
-underlying per pass. The evening pass stores whole contracts; the morning pass stores only each
-contract's open interest, named by the session it settled for.
+underlying per pass. The evening pass stores contracts; the morning pass stores only each
+contract's open interest, named by the session it settled for. Open interest comes from the
+morning alone: the evening's chains carry 0 for most contracts that have some.
 
 A contract row is an observation and never a placeholder: a chain that could not be fetched
 is a fetch record with a failure status (a Tombstone), and an empty chain is a fetch record
@@ -44,7 +45,7 @@ class FetchStatus(StrEnum):
 
 
 class OptionContract(BaseModel):
-    """One contract of a chain as Schwab quoted it.
+    """One contract of a chain as stored: Schwab's quote and the session's flow.
 
     `underlying` is the Universe's own symbol (`BRK.B`), whatever spelling the request used.
     `iv` is Schwab's implied volatility in percent, untransformed. `underlying_price` is the
@@ -68,7 +69,6 @@ class OptionContract(BaseModel):
     ask_size: NonNegativeInt
     last_size: NonNegativeInt
     volume: NonNegativeInt
-    open_interest: NonNegativeInt
     quote_time: UtcDatetime | None
     trade_time: UtcDatetime | None
     iv: float | None = Field(allow_inf_nan=False)
@@ -83,6 +83,13 @@ class OptionContract(BaseModel):
     non_standard: bool | None
 
 
+class QuotedContract(OptionContract):
+    """One contract as Schwab quoted it, with the open interest it carried. Only the morning
+    pass keeps that figure."""
+
+    open_interest: NonNegativeInt
+
+
 class OpenInterest(BaseModel):
     """One contract's open interest as the morning pass settled it, and nothing else.
 
@@ -95,8 +102,13 @@ class OpenInterest(BaseModel):
     option_symbol: str
     open_interest: NonNegativeInt
 
+    @property
+    def put_call(self) -> str:
+        """The side its OCC symbol names, which ends in C or P and eight digits of strike."""
+        return self.option_symbol[-9:-8]
+
     @classmethod
-    def of(cls, contract: OptionContract) -> Self:
+    def of(cls, contract: QuotedContract) -> Self:
         return cls(
             underlying=contract.underlying,
             option_symbol=contract.option_symbol,

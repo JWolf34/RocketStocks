@@ -110,13 +110,13 @@ async def evening_sessions(
 
 async def settled_open_interest_as_of(
     session: AsyncSession, underlying: str, session_date: date, as_of: datetime
-) -> tuple[OpenInterest, ...] | None:
-    """The open interest the morning pass settled for `session_date`, if it had by `as_of`;
-    None until it has, and when it observed no contracts."""
+) -> SettledOpenInterest | None:
+    """The morning pass's record of `session_date`, Tombstones included, with its open
+    interest; None when it had none by `as_of`."""
     settled = await settled_open_interest(session, underlying, session_date)
-    if settled is None or settled.fetch.status is not FetchStatus.OK or settled.fetch.fetched_at > as_of:
+    if settled is None or settled.fetch.fetched_at > as_of:
         return None
-    return settled.open_interest
+    return settled
 
 
 async def _contracts_traded(session: AsyncSession, underlying: str, days: Sequence[date]) -> dict[date, int]:
