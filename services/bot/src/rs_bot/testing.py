@@ -10,7 +10,7 @@ Test-support only (the rs_persistence.testing pattern): runtime code must never 
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import discord
@@ -18,7 +18,15 @@ import discord
 from rs_bot.discord_sender import report_nonce
 from rs_bot.pings import GuildUnavailable, RoleInfo
 from rs_bot.render import Report, marked_report_id, marked_row_id
-from rs_domain import Alert, FactUnavailable, PopularitySurgePayload, SurgeFacts
+from rs_domain import (
+    Alert,
+    FactUnavailable,
+    NextEarningsFact,
+    PopularitySurgePayload,
+    SurgeFacts,
+    VolumeSurgeFigures,
+    VolumeSurgePayload,
+)
 
 HIT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)  # five minutes before the clock's default now
 CHANNEL = 0  # the `where` of a message posted in the alert channel itself
@@ -260,4 +268,38 @@ def surge_alert(facts: SurgeFacts | None = None) -> Alert:
         triggered_at=HIT,
         payload=payload.model_dump(mode="json"),
         rule_version="1",
+    )
+
+
+def volume_figures(*, price_move: bool = False, **overrides: object) -> VolumeSurgeFigures:
+    """What a Volume surge hit on ABCD was judged on: volume only, or with a price move."""
+    values: dict = {
+        "polled_at": HIT,
+        "fired": ("unusual_volume", "price_move") if price_move else ("unusual_volume",),
+        "price": 21.56 if price_move else 20.14,
+        "volume": 2_100_000,
+        "normal_by_time": 340_000.0,
+        "volume_multiple": 6.18,
+        "change": 0.071 if price_move else 0.004,
+        "benchmark_change": 0.002,
+        "move_multiple": 2.3 if price_move else 0.1,
+    }
+    return VolumeSurgeFigures(**(values | overrides))
+
+
+def volume_alert(figures: VolumeSurgeFigures | None = None) -> Alert:
+    figures = figures or volume_figures()
+    payload = VolumeSurgePayload(
+        rule_version="1",
+        figures=figures,
+        next_earnings=NextEarningsFact(date=date(2027, 2, 4), estimated=True),
+    )
+    return Alert(
+        symbol="ABCD",
+        trigger="volume_surge",
+        triggered_at=figures.polled_at,
+        payload=payload.model_dump(mode="json"),
+        rule_version="1",
+        alert_price=figures.price,
+        quote_time=figures.polled_at,
     )

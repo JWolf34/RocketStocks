@@ -18,11 +18,13 @@ from rs_bot.render import (
     render_generic,
     render_report,
 )
+from rs_bot.testing import HIT, volume_alert, volume_figures
 from rs_domain import (
     Alert,
     EscalationPayload,
     FactUnavailable,
     NextEarningsFact,
+    PopularityFigures,
     PopularitySurgePayload,
     PriceMoveFact,
     SurgeFacts,
@@ -556,3 +558,99 @@ def test_taking_the_chart_off_a_full_report_keeps_it_inside_discords_limit(monke
     assert (full.image, len(full.embed)) == (b"png", MAX_TOTAL)
     assert bare.embed.description == CHART_UNAVAILABLE and len(bare.embed) <= MAX_TOTAL
     assert len(full.embed.fields) == 6  # the original is untouched
+
+
+# --- Volume surge ---------------------------------------------------------------------------
+
+
+def _volume(figures=None) -> PendingAlert:
+    return PendingAlert(id=44, alert=volume_alert(figures))
+
+
+def test_a_volume_only_alert_follows_the_layout():
+    embed = render(_volume(), _track_record())
+
+    assert embed.title == "ABCD · Volume surge"
+    assert embed.description == (
+        "ABCD has traded 6.2x its normal volume for this time of day,\nwhile its price is little changed."
+    )
+    at = _unix(HIT)
+    assert _fields(embed) == {
+        "Why it fired": (
+            f"Trigger: Volume surge v1\n- Unusual volume: 2.1M shares by <t:{at}:t> vs a normal 340.0K"
+        ),
+        "Price": f"$20.14, +0.4% today (SPY +0.2%)\nAs of <t:{at}:f> (<t:{at}:R>)",
+        # Never another Trigger's numbers.
+        "Track record": "(volume only) Not shown yet.",
+        "Next Catalyst": "Earnings on Feb 4, 2027, estimated",
+    }
+    assert embed.footer.text == "alert #44 | volume_surge v1"
+    _assert_within_discord_limits(embed)
+
+
+def test_an_alert_with_a_price_move_says_how_far_and_against_spy():
+    embed = render(_volume(volume_figures(price_move=True)))
+
+    assert embed.description.endswith("while its price is up 7.1%.")
+    fields = _fields(embed)
+    assert fields["Why it fired"].endswith("\n- Price move: +6.9% against SPY, 2.3x its typical daily move")
+    assert fields["Track record"] == "(volume with a price move) Not shown yet."
+
+
+@pytest.mark.parametrize(
+    ("overrides", "said"),
+    [
+        # More than a usual day but short of a price move: never called little.
+        ({"change": -0.052, "move_multiple": 1.8}, "is down 5.2%, less than twice its typical daily move"),
+        ({"move_multiple": None, "price_missing": "no_typical_move"}, "is up 0.4%"),
+        ({"move_multiple": None, "change": 0.0, "price_missing": "no_typical_move"}, "is unchanged"),
+        ({"move_multiple": None, "change": None, "price_missing": "no_previous_close"}, "change is unknown"),
+    ],
+)
+def test_the_talking_point_says_only_what_was_measured(overrides, said):
+    embed = render(_volume(volume_figures(**overrides)))
+
+    assert embed.description.endswith(f"while its price {said}.")
+    if "price_missing" in overrides:
+        assert "- Price move: not checked, " in _fields(embed)["Why it fired"]
+
+
+def test_a_volume_alert_never_advises():
+    for price_move in (False, True):
+        text = _text(render(_volume(volume_figures(price_move=price_move)))).lower()
+        assert not re.search(r"\b(buy|sell|bullish|bearish|breakout)\b", text)
+
+
+def test_a_volume_reply_on_another_triggers_alert_says_which_trigger_and_why():
+    reply = _reply(first_of_trigger=True, new_rules=("unusual_volume",), figures=volume_figures())
+    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": "volume_surge"})})
+
+    embed = render(reply)
+
+    assert embed.title == "GME · Volume surge escalated"
+    assert embed.description.startswith("Volume surge also fired on GME today.\nGME has traded 6.2x")
+    assert "- Unusual volume: 2.1M shares by " in embed.description
+    assert "$20.14, +0.4% today (SPY +0.2%)" in embed.description
+
+
+def test_a_popularity_reply_on_another_triggers_alert_says_why():
+    figures = PopularityFigures(rank=12, mentions=150, rank_24h_ago=70, mentions_24h_ago=40)
+
+    embed = render(_reply(first_of_trigger=True, new_rules=("mention_surge", "rank_jump"), figures=figures))
+
+    assert embed.title == "GME · Popularity surge escalated"
+    assert embed.description.startswith(
+        "Popularity surge also fired on GME today.\n"
+        "- Mention surge: 150 mentions vs 40 a day ago\n- Rank jump: #70 to #12\n"
+    )
+
+
+def test_a_price_move_reply_within_volume_surge_gives_its_numbers():
+    figures = volume_figures(price_move=True)
+    reply = _reply(new_rules=("price_move",), figures=figures)
+    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": "volume_surge"})})
+
+    description = render(reply).description
+
+    assert description.startswith("The price move rule also fired now; the Alert did not carry it.\n")
+    assert "- Price move: +6.9% against SPY, 2.3x its typical daily move" in description
