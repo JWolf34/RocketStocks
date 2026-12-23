@@ -68,6 +68,17 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ingest": _SELECT_INSERT,
         "serve": _SELECT,
     },
+    # Written by the intraday job every 15 minutes and never changed.
+    "intraday_reading": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+        "serve": _SELECT,
+    },
+    "intraday_poll": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+        "serve": _SELECT,
+    },
     "bar_request": {
         "ingest": ("SELECT", "INSERT", "UPDATE"),
     },

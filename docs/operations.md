@@ -588,6 +588,25 @@ That includes a restart outside a pass's window, with these results:
 
 The Universe snapshot has its own section below.
 
+### Intraday readings
+
+The `intraday_poll` job runs every 15 minutes of the regular session, from 15 minutes after the open to the close, half days included (9:45 to 16:00 ET on a full day).
+It asks Schwab batch quotes for every listing of the latest stored Universe and SPY, 200 to a call, so a poll is about 65 calls of the shared budget.
+It has no setting and no off switch.
+
+- `intraday_reading` holds one row per stock per poll: `polled_at` (the 15-minute mark), `symbol`, `price`, `previous_close` (empty when Schwab gave none), `volume` so far that day, `quote_time` and `origin` (`live`).
+  Readings are compressed after their chunk ends and are never dropped.
+- `intraday_poll` holds one row per poll: how many stocks were `asked`, `read` and `failed`.
+  A stock that is asked and neither read nor failed is one Schwab says it does not know.
+  A stock without a reading at a mark is unobserved, not zero.
+- A missed poll is not caught up: a mark more than 5 minutes past (a restart, a sign-in that reopened the token gate) is left without a record.
+- A poll with more than about 5% of its stocks failed, or a 429, pings `Schwab intraday quotes is failing`; the next good poll pings the recovery.
+
+Read today's polls:
+```
+psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, failed, completed_at - polled_at AS took FROM intraday_poll WHERE (polled_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date ORDER BY 1"
+```
+
 ### Option chains
 
 The chains are the irreplaceable part of the sweep: Schwab serves only the current chain, so a missed night cannot be fetched again.
@@ -782,6 +801,17 @@ Take the same sizes again after the first week and note both sets on the operato
 Project the whole database, not only the chains: a night's compressed chain size times about 500 sessions for two years, plus the other tables' own growth (the bars seed is a one-off, the Universe adds a few hundred MB a year), against the free space on `df`.
 If the projection passes 80% of the disk, grow it.
 
+**Measure the intraday readings' growth in the first days.**
+The estimate is 2 to 4 GB a year, at about 340,000 rows a trading day.
+A chunk spans 28 days, so the policy compresses nothing for weeks: after the first few trading days, compress by hand and read the ratio and the size.
+Later polls still write into a chunk compressed this way.
+```
+psql -c "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('intraday_reading') c"
+psql -c "SELECT pg_size_pretty(before_compression_total_bytes) AS before, pg_size_pretty(after_compression_total_bytes) AS after FROM hypertable_compression_stats('intraday_reading')"
+psql -c "SELECT pg_size_pretty(hypertable_size('intraday_reading')) AS size, count(*) AS readings, count(DISTINCT polled_at) AS polls FROM intraday_reading"
+```
+Bytes per reading (`size` over `readings`) times about 85 million is a year's growth.
+
 **Grow the disk.**
 The first step depends on the host and is yours; the steps after it run inside the VM.
 1. Take a backup first (see "How to back up").
@@ -852,7 +882,7 @@ If a pass was missed (the stack down, a dead token past the deadline), its under
 ### Ops pings to expect
 
 A source pings once when it starts failing and once when it clears; repeated failures in between say nothing.
-The sources are ApeWisdom, Schwab, Nasdaq Trader (the listing files), the Nasdaq options list (`options.txt`), Cboe (its options directory), EDGAR and Discord.
+The sources are ApeWisdom, Schwab, Schwab intraday quotes, Nasdaq Trader (the listing files), the Nasdaq options list (`options.txt`), Cboe (its options directory), EDGAR and Discord.
 A ping reads `<source> is failing (<reason>). See the <service> logs.` and later `<source> recovered.`.
 The reason is an exception type or a count, never vendor text; the logs have the detail.
 
@@ -869,6 +899,7 @@ Which pings to expect, by cause:
 - `Schwab is failing ...`: quotes for an Alert's facts failed, or one of the sweep's passes failed by itself: more than about 5% of the evening's chains (a Tombstone counts, one written past its deadline too), of its bar requests, or of the morning's chains.
   The reason names each failing pass, such as `(400 of 5500 chains failed)` or `(700 of 13000 bar requests failed)`.
   The Alert still posts, with the missing facts labelled.
+- `Schwab intraday quotes is failing (N of M stock quotes failed)`: a 15-minute poll; see "Intraday readings".
 - `EDGAR is failing ...`: the filings lookup failed.
   The next-earnings date, which is estimated from EDGAR, is then missing from the Alert and labelled so.
 - `Nasdaq Trader is failing ...`, `Nasdaq options list is failing ...` and `Cboe is failing ...`: the Universe snapshot could not use the listing files, `options.txt` or the Cboe directory.
@@ -910,6 +941,7 @@ These kinds of data cannot be fetched again:
 - The `/report` usage record (`report_use`): who used it and when.
 - User state such as paper trades, settings and roles.
   These are written by the bot and live in the same database.
+- Intraday readings (`intraday_reading` and `intraday_poll`): Schwab serves five-minute bars for only about 207 days, and no tool fills readings from them yet, so a missed poll is gone.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.
 - Nightly earnings snapshots (`earnings_snapshot` rows with origin `nightly`): they record what Nasdaq's calendar said on each date, which cannot be fetched again; earnings is paused, so no new ones are written.
 - Option chains (`option_contract`, the morning's `option_open_interest` and the `chain_fetch` records beside them): Schwab serves only the current chain, so a missed night is gone.
