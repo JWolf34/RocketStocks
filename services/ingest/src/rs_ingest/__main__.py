@@ -12,12 +12,10 @@ import contextlib
 import logging
 import signal
 import sys
-from datetime import timedelta
 
 import httpx
 from pydantic import ValidationError
 
-from rs_analysis.volume_surge import Floors
 from rs_domain import SystemClock
 from rs_ingest.auth_handler import AuthRequestHandler
 from rs_ingest.cron import CronTable
@@ -82,11 +80,7 @@ async def run_daemon(settings: IngestSettings) -> int:
                 trip_token_gate=gate.trip,
                 health=health,
                 daily_bars_stop_at=settings.daily_bars_stop_at,
-                volume_surge=VolumeSurgeSettings(
-                    floors=Floors(settings.volume_surge_min_price, settings.volume_surge_min_dollar_volume),
-                    start=timedelta(minutes=settings.volume_surge_start_minutes),
-                    posting=settings.volume_surge_posting,
-                ),
+                volume_surge=VolumeSurgeSettings.of(settings),
             ),
         )
         daemon = Daemon(

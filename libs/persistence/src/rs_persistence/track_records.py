@@ -29,6 +29,10 @@ def track_record_from_row(row: TrackRecordRow) -> TrackRecord:
         ordinary_share=row.ordinary_share,
         median_multiple=row.median_multiple,
         median_excess=row.median_excess,
+        kind=row.kind,
+        rest_of_day_cases=row.rest_of_day_cases,
+        rest_of_day_median_excess=row.rest_of_day_median_excess,
+        rest_of_day_share_beating=row.rest_of_day_share_beating,
     )
 
 
@@ -51,11 +55,11 @@ class TrackRecordRepository:
         await insert_rows(self._session, OutcomeRow, (outcome.model_dump(mode="python") for outcome in outcomes))
 
     async def upsert(self, records: Sequence[TrackRecord]) -> None:
-        """Write each horizon's row, replacing the one already stored for it."""
+        """Write each kind and horizon's row, replacing the one already stored for it."""
         for record in records:
             values = record.model_dump(mode="python")
             stmt = pg_insert(TrackRecordRow).values(values)
-            keys = ("trigger", "rule_version", "horizon")
+            keys = ("trigger", "rule_version", "kind", "horizon")
             await self._session.execute(
                 stmt.on_conflict_do_update(
                     index_elements=[getattr(TrackRecordRow, key) for key in keys],

@@ -34,7 +34,7 @@ from rs_analysis.outcomes import (
 )
 from rs_analysis.popularity_score import centre_and_spread
 from rs_analysis.price import Gap, Missing, volumes_before
-from rs_domain import IntradayReading, StoredDailyBar, UtcDatetime
+from rs_domain import IntradayReading, StoredDailyBar, UtcDatetime, VolumeKind
 
 RULE_VERSION = "1"
 
@@ -120,6 +120,21 @@ class VolumeHit(BaseModel):
     rule_version: str = RULE_VERSION
 
 
+def is_unusual(volume: int, normal_by_time: float, multiple: float = VOLUME_MULTIPLE) -> bool:
+    """Whether `volume` so far is Unusual volume against the normal by then."""
+    return volume >= multiple * normal_by_time
+
+
+def is_price_move(move: float, multiple: float = MOVE_MULTIPLE) -> bool:
+    """Whether a move of `move` typical daily moves makes an Unusual volume hit a Price move."""
+    return move >= multiple
+
+
+def volume_kind(fired: Collection[str]) -> VolumeKind:
+    """The kind of a hit on which `fired` (sub-rule names) fired."""
+    return VolumeKind.PRICE_MOVE if SubRule.PRICE_MOVE in fired else VolumeKind.VOLUME_ONLY
+
+
 def volume_normals(
     stock: Sequence[StoredDailyBar],
     benchmark: Sequence[StoredDailyBar],
@@ -163,10 +178,15 @@ def typical_moves(
 
 
 def unusual_volume(
-    reading: IntradayReading, normal: VolumeNormal, *, share: float, floors: Floors
+    reading: IntradayReading,
+    normal: VolumeNormal,
+    *,
+    share: float,
+    floors: Floors,
+    multiple: float = VOLUME_MULTIPLE,
 ) -> VolumeHit | None:
     """The hit the reading makes on volume, or None. `share` is the share of a day's volume
-    usually traded by the reading's time."""
+    usually traded by the reading's time; a `multiple` other than the rule's is for tuning."""
     if reading.price < floors.min_price or normal.dollar_volume < floors.min_dollar_volume:
         return None
     if reading.polled_at - reading.quote_time > STALE_AFTER:
@@ -174,7 +194,7 @@ def unusual_volume(
     if reading.suspected_split or restated(reading, normal.previous_close):
         return None
     by_time = normal.volume * share
-    if by_time <= 0 or reading.volume < VOLUME_MULTIPLE * by_time:
+    if by_time <= 0 or not is_unusual(reading.volume, by_time, multiple):
         return None
     return VolumeHit(
         ticker=reading.symbol,
@@ -194,6 +214,7 @@ def unusual_volume(
             normal_dollar_volume=normal.dollar_volume,
             min_price=floors.min_price,
             min_dollar_volume=floors.min_dollar_volume,
+            unusual_at=multiple,
         ),
     )
 
@@ -230,6 +251,6 @@ def with_price_move(
             else:
                 multiple = move_multiple(change - against, typical)
                 values["move_multiple"] = multiple
-                if multiple >= MOVE_MULTIPLE:
+                if is_price_move(multiple):
                     fired = (*fired, SubRule.PRICE_MOVE)
     return hit.model_copy(update={"fired": fired, "inputs": hit.inputs.model_copy(update=values)})

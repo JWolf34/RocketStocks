@@ -14,11 +14,19 @@ import sys
 from collections.abc import Mapping, Sequence
 
 from rs_ingest.outcomes import DSN_VARIABLE
+from rs_ingest.settings import VolumeSurgeVariables
 
 logger = logging.getLogger(__name__)
 
 COMMAND = (sys.executable, "-m", "rs_ingest.outcomes")
-PASSED_ENVIRONMENT = ("PATH", "TZ", "RS_LOG_FORMAT", "RS_LOG_LEVEL")
+PASSED_ENVIRONMENT = (
+    "PATH",
+    "TZ",
+    "RS_LOG_FORMAT",
+    "RS_LOG_LEVEL",
+    # What the Volume surge replay judges by, as the daemon does.
+    *(str(field.validation_alias) for field in VolumeSurgeVariables.model_fields.values()),
+)
 
 
 def subprocess_environment(source: Mapping[str, str], db_url: str) -> dict[str, str]:

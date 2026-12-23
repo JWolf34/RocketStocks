@@ -1038,3 +1038,35 @@ def test_0032_adds_the_withheld_verdict_and_its_downgrade_drops_those_candidates
         command.upgrade(config, "head")
     finally:
         engine.dispose()
+
+
+def test_0033_keys_track_records_by_kind_and_its_downgrade_drops_the_kinds(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    record = (
+        "INSERT INTO track_record (trigger, rule_version, horizon, computed_at, cases, live_cases,"
+        " outcomes, unpriced, split_excluded, no_move_size) VALUES ('{}', '1', 5, now(), 1, 0, 1, 0, 0, 0)"
+    )
+    try:
+        command.upgrade(config, "0032")
+        with engine.begin() as conn:
+            conn.execute(text(record.format("popularity_surge")))
+
+        command.upgrade(config, "head")
+        with engine.begin() as conn:
+            assert conn.execute(text("SELECT kind, rest_of_day_cases FROM track_record")).all() == [("", 0)]
+            for kind in ("volume_only", "price_move"):
+                conn.execute(text(record.format("volume_surge")))
+                conn.execute(text(f"UPDATE track_record SET kind = '{kind}' WHERE trigger = 'volume_surge' AND kind = ''"))
+
+        command.downgrade(config, "0032")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT trigger FROM track_record")).all() == [("popularity_surge",)]
+        assert "kind" not in {c["name"] for c in inspect(engine).get_columns("outcome")}
+        assert inspect(engine).get_pk_constraint("track_record")["constrained_columns"] == [
+            "trigger", "rule_version", "horizon",
+        ]
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()

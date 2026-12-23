@@ -12,7 +12,7 @@ stored withheld.
 
 import asyncio
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import batched
@@ -50,6 +50,7 @@ from rs_domain import (
 from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.hit_path import AlertContent, HitPath
 from rs_ingest.scoring import ReferenceScorer
+from rs_ingest.settings import VolumeSurgeVariables
 from rs_observability import HealthTracker
 from rs_persistence import (
     CandidateRepository,
@@ -78,6 +79,14 @@ class VolumeSurgeSettings:
     # Judging begins this long after the open.
     start: timedelta = timedelta(minutes=30)
     posting: bool = False
+
+    @classmethod
+    def of(cls, variables: VolumeSurgeVariables) -> "VolumeSurgeSettings":
+        return cls(
+            floors=Floors(variables.volume_surge_min_price, variables.volume_surge_min_dollar_volume),
+            start=timedelta(minutes=variables.volume_surge_start_minutes),
+            posting=variables.volume_surge_posting,
+        )
 
 
 class VolumeDetector:
@@ -110,11 +119,37 @@ class VolumeDetector:
     ) -> list[VolumeHit]:
         """Every hit the rule makes on the stored readings at `marks` of the session `day`,
         oldest mark first."""
-        found = await self._unusual(day, marks, origin)
+        return await self.hits_over({day: marks}, origin=origin)
+
+    async def hits_over(
+        self,
+        marks: Mapping[date, Collection[datetime]],
+        *,
+        origin: ReadingOrigin | None = None,
+        multiple: float = VOLUME_MULTIPLE,
+        first_only: bool = False,
+    ) -> list[VolumeHit]:
+        """`hits` over several sessions, each given with its marks, reading the daily bars of
+        the typical moves once for all of them. With `first_only`, only each stock's first hit
+        of each session."""
+        await self.build_normals([day for day, of_day in marks.items() if of_day])
+        found = [
+            pair for day in sorted(marks) for pair in await self._unusual(day, marks[day], origin, multiple)
+        ]
         if not found:
             return []
-        start, end = eastern_day_start(day), eastern_day_start(day + timedelta(days=1))
-        symbols = sorted({hit.ticker for _, hit in found})
+        if first_only:
+            firsts: dict[tuple[str, date], tuple[IntradayReading, VolumeHit]] = {}
+            for reading, hit in sorted(found, key=lambda pair: pair[1].polled_at):
+                firsts.setdefault((hit.ticker, eastern_day(hit.polled_at)), (reading, hit))
+            found = list(firsts.values())
+        hit_days: dict[str, set[date]] = {}
+        for _, hit in found:
+            hit_days.setdefault(hit.ticker, set()).add(eastern_day(hit.polled_at))
+        days_hit = set().union(*hit_days.values())
+        first, last = min(days_hit), max(days_hit)
+        start, end = eastern_day_start(first), eastern_day_start(last + timedelta(days=1))
+        symbols = sorted(hit_days)
         async with self._session_factory() as session:
             benchmark = {
                 reading.polled_at: reading
@@ -122,16 +157,23 @@ class VolumeDetector:
                 if origin is None or reading.origin == origin
             }
             bars = DailyBarRepository(session)
-            since, until = day - LOOKBACK, day - timedelta(days=1)
+            since, until = first - LOOKBACK, last - timedelta(days=1)
             market = await bars.list_range(BENCHMARK, since, until)
             stocks: dict[str, list[StoredDailyBar]] = {}
             for batch in batched(symbols, TYPICAL_BATCH, strict=False):
                 stocks |= await bars.list_many(batch, since, until)
         typical = await asyncio.to_thread(
-            lambda: {symbol: typical_moves(stocks.get(symbol, []), market, [day]).get(day) for symbol in symbols}
+            lambda: {
+                symbol: typical_moves(stocks.get(symbol, []), market, hit_days[symbol]) for symbol in symbols
+            }
         )
         hits = [
-            with_price_move(hit, reading, benchmark.get(reading.polled_at), typical[hit.ticker])
+            with_price_move(
+                hit,
+                reading,
+                benchmark.get(reading.polled_at),
+                typical[hit.ticker].get(eastern_day(hit.polled_at)),
+            )
             for reading, hit in found
         ]
         return sorted(hits, key=lambda hit: (hit.polled_at, hit.ticker))
@@ -139,11 +181,11 @@ class VolumeDetector:
     async def scored(self, day: date) -> list[ScoredHit]:
         """The hits of the session `day` as a reference ranks them: on volume, which alone
         makes the score."""
-        found = await self._unusual(day, self.marks(day), None)
+        found = await self._unusual(day, self.marks(day), None, VOLUME_MULTIPLE)
         return [ScoredHit(day=day, symbol=hit.ticker, score=hit.score) for _, hit in found]
 
     async def _unusual(
-        self, day: date, marks: Collection[datetime], origin: ReadingOrigin | None
+        self, day: date, marks: Collection[datetime], origin: ReadingOrigin | None, multiple: float
     ) -> list[tuple[IntradayReading, VolumeHit]]:
         if not marks:
             return []
@@ -154,14 +196,18 @@ class VolumeDetector:
         async with self._session_factory() as session:
             readings = await IntradayRepository(session).readings_at_least(
                 # A hair under, so rounding in the database never drops what the rule keeps.
-                {symbol: VOLUME_MULTIPLE * normal.volume * (1 - 1e-9) for symbol, normal in normals.items()},
+                {symbol: multiple * normal.volume * (1 - 1e-9) for symbol, normal in normals.items()},
                 shares,
                 min_price=self._settings.floors.min_price,
                 origin=origin,
             )
         judged = (
             (reading, unusual_volume(
-                reading, normals[reading.symbol], share=shares[reading.polled_at], floors=self._settings.floors
+                reading,
+                normals[reading.symbol],
+                share=shares[reading.polled_at],
+                floors=self._settings.floors,
+                multiple=multiple,
             ))
             for reading in readings
         )

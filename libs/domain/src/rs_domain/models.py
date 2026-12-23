@@ -55,6 +55,14 @@ VOLUME_SURGE = "volume_surge"
 ALERT_STALE_AFTER = timedelta(hours=1)
 
 
+class VolumeKind(StrEnum):
+    """The kinds of Volume surge hit, each with its own Track record: volume alone, or
+    volume with a price move. Values are what is stored."""
+
+    VOLUME_ONLY = "volume_only"
+    PRICE_MOVE = "price_move"
+
+
 class Delivery(StrEnum):
     """Where an Alert or reply is in being posted. `sending` means the bot marked it
     before a send, so a row still `sending` after a crash may or may not have posted.
@@ -217,7 +225,8 @@ class Outcome(BaseModel):
     percentage point) and excess is the stock's less SPY's. `move_multiple` is the
     absolute excess over the stock's typical move and is None, with the typical
     move, when its history was too short. `ordinary_share` is the share of the
-    stock's own windows that year that moved 2x typical or more."""
+    stock's own windows that year that moved 2x typical or more. `kind` is the kind of
+    the hit the case is timed by, "" for a Trigger with one Track record."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -237,6 +246,7 @@ class Outcome(BaseModel):
     typical_move: float | None = None
     move_multiple: float | None = None
     ordinary_share: float | None = None
+    kind: str = ""
 
 
 class PostedAlert(BaseModel):
@@ -262,7 +272,13 @@ class TrackRecord(BaseModel):
     the matured ones left out because unadjusted bars held what looks like a split,
     `no_move_size` the measured ones whose history was too short. The shares and
     medians are None when nothing backs them: `share_at_2x`, `ordinary_share` and
-    `median_multiple` over the Outcomes with a move size, `median_excess` over all."""
+    `median_multiple` over the Outcomes with a move size, `median_excess` over all.
+
+    `kind` is "" for a Trigger with one Track record; Volume surge has one per
+    `VolumeKind`. The rest-of-day values are the same on every horizon's row, and empty
+    for a Trigger that has none: how many cases were priced from the first reading after
+    the hit to that day's last, the median of their excess over SPY and the share that
+    beat it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -280,6 +296,10 @@ class TrackRecord(BaseModel):
     ordinary_share: float | None = None
     median_multiple: float | None = None
     median_excess: float | None = None
+    kind: str = ""
+    rest_of_day_cases: NonNegativeInt = 0
+    rest_of_day_median_excess: float | None = None
+    rest_of_day_share_beating: float | None = None
 
     @property
     def too_few_cases(self) -> bool:

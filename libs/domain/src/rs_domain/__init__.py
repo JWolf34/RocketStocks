@@ -42,6 +42,7 @@ from rs_domain.models import (
     TrackRecord,
     UnpricedSymbol,
     Verdict,
+    VolumeKind,
 )
 from rs_domain.payloads import (
     EscalationPayload,
@@ -109,6 +110,7 @@ __all__ = [
     "UnpricedSymbol",
     "UtcDatetime",
     "Verdict",
+    "VolumeKind",
     "eastern_day",
     "eastern_day_start",
     "session_marks",

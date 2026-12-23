@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 from rs_domain import TrackRecord
 from rs_persistence import TrackRecordRepository
-from rs_query import track_records
+from rs_query import latest_track_records, track_records
 
 COMPUTED = datetime(2026, 7, 6, 3, 0, tzinfo=UTC)
 
@@ -52,3 +52,15 @@ async def test_another_trigger_or_rule_version_is_not_mixed_in(session_factory):
 
 async def test_an_unmeasured_version_has_no_track_record(session_factory):
     assert await _read(session_factory) == []
+
+
+async def test_each_kinds_track_record_is_read_apart(session_factory):
+    only = _record(5, trigger="volume_surge", kind="volume_only", rest_of_day_cases=3, rest_of_day_median_excess=0.01)
+    moved = _record(5, trigger="volume_surge", kind="price_move", cases=7)
+    await _seed(session_factory, only, moved)
+
+    async with session_factory() as s:
+        assert await track_records(s, "volume_surge", "2", "volume_only") == [only]
+        assert await latest_track_records(s, "volume_surge", "price_move") == [moved]
+        # A Trigger with a Track record per kind has none of no kind.
+        assert await track_records(s, "volume_surge", "2") == []

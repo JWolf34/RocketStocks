@@ -51,11 +51,13 @@ def test_the_subprocess_environment_is_an_allowlist_plus_the_database_url():
         "PATH": "/bin",
         "RS_LOG_LEVEL": "DEBUG",
         "RS_DB_URL": "postgresql+psycopg://stale@db/x",
+        "RS_INGEST_VOLUME_SURGE_START_MINUTES": "15",
         "SCHWAB_API_SECRET": "s3cret",
     }
     assert subprocess_environment(source, DB_URL) == {
         "PATH": "/bin",
         "RS_LOG_LEVEL": "DEBUG",
+        "RS_INGEST_VOLUME_SURGE_START_MINUTES": "15",
         "RS_DB_URL": DB_URL,
     }
 
@@ -107,12 +109,15 @@ def test_the_entry_point_refuses_to_run_without_a_database_url(monkeypatch, caps
 
 
 async def test_the_real_subprocess_connects_measures_and_writes_the_track_record(session_factory, migrated_db_url):
-    # An empty store has no cases: the run still writes a Track record saying zero Outcomes per horizon.
+    # An empty store has no cases: the run still writes a Track record saying zero Outcomes per
+    # kind and horizon, Popularity's one and Volume surge's two.
     await run_outcomes(migrated_db_url, COMMAND)
 
     async with session_factory() as s:
-        rows = (await s.scalars(select(TrackRecordRow).order_by(TrackRecordRow.horizon))).all()
-    assert [(r.horizon, r.cases, r.outcomes) for r in rows] == [(1, 0, 0), (5, 0, 0), (20, 0, 0)]
+        rows = (await s.scalars(select(TrackRecordRow).order_by(TrackRecordRow.kind, TrackRecordRow.horizon))).all()
+    assert [(r.kind, r.horizon, r.cases, r.outcomes) for r in rows] == [
+        (kind, horizon, 0, 0) for kind in ("", "price_move", "volume_only") for horizon in (1, 5, 20)
+    ]
 
 
 async def test_a_subprocess_that_cannot_reach_the_database_fails_the_job():
