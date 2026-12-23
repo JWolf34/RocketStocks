@@ -651,9 +651,10 @@ What it stores:
 
 To rebuild the backfilled readings, for example after a change to how volume is summed, delete them and the records and run it again, within the 207 days Schwab still holds:
 ```
-psql -c "DELETE FROM intraday_reading WHERE origin = 'backfilled'"
+psql -c "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 0; DELETE FROM intraday_reading WHERE origin = 'backfilled'"
 psql -c "TRUNCATE intraday_backfill"
 ```
+The first line lifts Timescale's limit for that one statement, which may have to decompress every compressed chunk, so check the free disk first.
 
 ### Option chains
 

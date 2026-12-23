@@ -13,7 +13,7 @@ and says how far back Schwab's history reaches.
 A session is filled only when Schwab answered with a candle of it. A mark before the session's
 first trade carries zero volume at the previous close; a session without a candle is left
 unobserved. The previous close is the stored daily bar's of the session before, moved to the
-five-minute bars' split basis when the two disagree by a split ratio, and empty when no daily
+split basis of the session's five-minute bars when those and the daily bars disagree by a split ratio, and empty when no daily
 bar is stored, so fill the daily bars first. A session where the two disagree, or whose price
 jumps from the previous close by a split ratio, has its readings labelled `suspected_split`.
 
@@ -31,9 +31,9 @@ import logging
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import cache
 from datetime import date, datetime, timedelta
 from enum import StrEnum
+from functools import cache
 from typing import Protocol
 
 import httpx
@@ -139,7 +139,8 @@ class BackfillReport:
     # Of filled and empty, those this run did not ask about again.
     skipped: int = 0
     readings: int = 0
-    # Sessions of stocks labelled as a suspected split.
+    # Sessions of stocks, among those fetched, whose readings carry a suspected split (a
+    # reading already stored keeps the label it has).
     suspected_splits: int = 0
 
     @property
@@ -156,7 +157,7 @@ class BackfillReport:
         return (
             f"{self.stocks} stocks: {self.filled} filled, {self.empty} empty, {self.failed} failed, "
             f"{self.left} left ({self.skipped} settled by an earlier run); {self.readings} readings stored, "
-            f"{self.suspected_splits} stock sessions labelled suspected split"
+            f"suspected split seen in {self.suspected_splits} fetched stock sessions"
         )
 
 
@@ -221,17 +222,20 @@ def stock_readings(
         previous_day = previous_session(calendar, day)
         previous_close = daily_closes.get(previous_day)
         previous_last = _last_regular_close(calendar, previous_day, days.get(previous_day, []))
-        suspected = False
-        # The stored daily close and the bars' own last price of one session differ by a split
-        # ratio only when they are on different bases; the previous close follows the bars'.
-        if previous_close is not None and previous_last is not None:
-            factor = split_factor(previous_close, previous_last)
-            if factor is not None:
-                previous_close *= factor
-                suspected = True
         last = _last_regular_close(calendar, day, bars)
-        if last is not None and day in daily_closes and split_factor(daily_closes[day], last) is not None:
-            suspected = True
+        # The stored daily close and the bars' own last price of one session differ by a split
+        # ratio only when they are on different bases.
+        day_close = daily_closes.get(day)
+        day_factor = None if day_close is None or last is None else split_factor(day_close, last)
+        previous_factor = (
+            None if previous_close is None or previous_last is None else split_factor(previous_close, previous_last)
+        )
+        suspected = day_factor is not None or previous_factor is not None
+        # The previous close follows the basis of this session's bars, told by its own daily
+        # bar, or by the previous session's when this one cannot be compared.
+        factor = previous_factor if day_close is None or last is None else day_factor
+        if previous_close is not None and factor is not None:
+            previous_close *= factor
         reference = previous_close if previous_close is not None else previous_last
         opens = calendar.session_open(day)
         first = next((bar.close for bar in bars if bar.start >= opens), None)

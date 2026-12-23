@@ -302,15 +302,29 @@ async def test_a_session_with_a_broken_candle_is_left_unobserved(session_factory
 async def test_bars_on_another_split_basis_move_the_previous_close_and_are_labelled(session_factory, seed, run):
     # A 2-for-1 split on Monday, the five-minute bars not adjusted for it and the daily bars adjusted.
     bars = session(WEDNESDAY, 40.0) + session(HALF_DAY, 40.0) + session(MONDAY, 20.0)
-    await seed("AAA", closes={"AAA": {WEDNESDAY: 20.0, HALF_DAY: 20.0, MONDAY: 20.0}})
+    tuesday = date(2026, 11, 24)
+    await seed("AAA", closes={"AAA": {tuesday: 20.0, WEDNESDAY: 20.0, HALF_DAY: 20.0, MONDAY: 20.0}})
 
     report = await run(market({"AAA": bars}))
 
+    # The first session has no bars before it: its own daily bar tells the basis.
+    first = await readings(session_factory, "AAA", WEDNESDAY)
     before = await readings(session_factory, "AAA", HALF_DAY)
     split_day = await readings(session_factory, "AAA", MONDAY)
     assert {(row.price, row.previous_close, row.suspected_split) for row in before} == {(40.0, 40.0, True)}
-    assert {(row.price, row.previous_close, row.suspected_split) for row in split_day} == {(20.0, 40.0, True)}
+    assert {(row.price, row.previous_close, row.suspected_split) for row in first} == {(40.0, 40.0, True)}
+    # The split day's bars are on the daily bars' basis again, and so is its previous close.
+    assert {(row.price, row.previous_close, row.suspected_split) for row in split_day} == {(20.0, 20.0, True)}
     assert report.suspected_splits == 3
+
+
+async def test_a_price_a_split_ratio_from_the_previous_close_is_labelled(session_factory, seed, run):
+    await seed("AAA", closes={"AAA": {HALF_DAY: 40.0, MONDAY: 20.0}})
+
+    await run(market({"AAA": session(MONDAY, 20.0)}))
+
+    stored = await readings(session_factory, "AAA")
+    assert {(row.previous_close, row.suspected_split) for row in stored} == {(40.0, True)}
 
 
 async def test_an_empty_stock_is_not_asked_again_for_a_week(session_factory, seed, run):
