@@ -9,19 +9,17 @@ record written for a key wins. The record is written after its payload, so a cra
 worst a payload without a record, which a restart simply fetches again.
 """
 
-import gzip
 import json
-import os
 import re
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import date, datetime
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
-PLAN_FILE = "plan.json"
-RECORDS_FILE = "records.jsonl"
-RAW_DIR = "raw"
+from rs_ingest.tools.record_dir import PLAN_FILE, RecordDir
+
+__all__ = ["PLAN_FILE", "CallRecord", "Kind", "Outcome", "Plan", "ProbeDir", "error_text", "slug", "stamp"]
+
 
 
 class Kind(StrEnum):
@@ -155,71 +153,8 @@ class Plan:
         return self.fixed_tickers + (self.small_tickers or ())
 
 
-@dataclass
-class ProbeDir:
-    root: Path
-    _latest: dict[str, CallRecord] = field(default_factory=dict, init=False)
-    _history: list[CallRecord] = field(default_factory=list, init=False)
+class ProbeDir(RecordDir[CallRecord, Plan]):
+    """The records and raw payloads of a run, and its plan."""
 
-    def __post_init__(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        self._load_records()
-
-    def _load_records(self) -> None:
-        path = self.root / RECORDS_FILE
-        if not path.exists():
-            return
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                record = CallRecord.from_json(line)
-            except (ValueError, TypeError, KeyError):
-                continue  # a line cut short by a crash
-            self._history.append(record)
-            self._latest[record.key] = record
-
-    @property
-    def records(self) -> list[CallRecord]:
-        """Every record in the order written."""
-        return list(self._history)
-
-    def latest(self, key: str) -> CallRecord | None:
-        return self._latest.get(key)
-
-    def terminal(self, key: str) -> CallRecord | None:
-        """The key's record unless it is absent or one a restart retries."""
-        record = self._latest.get(key)
-        return record if record is not None and record.terminal else None
-
-    def append(self, record: CallRecord) -> None:
-        path = self.root / RECORDS_FILE
-        # A crash can leave a last line without its newline; end it so this record is not glued to it.
-        torn = path.exists() and path.stat().st_size > 0 and not path.read_bytes().endswith(b"\n")
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(("\n" if torn else "") + record.to_json() + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        self._history.append(record)
-        self._latest[record.key] = record
-
-    def load_plan(self) -> Plan | None:
-        path = self.root / PLAN_FILE
-        return Plan.from_json(path.read_text(encoding="utf-8")) if path.exists() else None
-
-    def save_plan(self, plan: Plan) -> None:
-        self._atomic_write(self.root / PLAN_FILE, plan.to_json().encode("utf-8"))
-
-    def write_raw(self, key: str, content: bytes) -> str:
-        """Store a response body gzipped; returns its path relative to the directory."""
-        relative = f"{RAW_DIR}/{key}.gz"
-        self._atomic_write(self.root / relative, gzip.compress(content))
-        return relative
-
-    def read_raw(self, relative: str) -> bytes:
-        return gzip.decompress((self.root / relative).read_bytes())
-
-    @staticmethod
-    def _atomic_write(path: Path, content: bytes) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(content)
-        tmp.replace(path)
+    record_type = CallRecord
+    plan_type = Plan
