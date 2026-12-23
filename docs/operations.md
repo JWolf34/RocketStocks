@@ -159,6 +159,7 @@ Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketS
    The Schwab token is in the database, so no new sign-in is needed.
 7. When you are satisfied, the checkout and the locally built image (`docker image rm rocketstocks-v2`) can go.
    To go back instead, delete the Portainer stack and run `docker compose up -d` in the checkout.
+   If the release migrated the database past the checkout's code, `migrate` fails with `Can't locate revision`: restore the dump of step 3 first ("Restore from a dump").
 
 ## Upgrade to a new version
 
@@ -189,6 +190,7 @@ If your variables still have `RS_DB_PASSWORD_MCP` and `RS_DB_PASSWORD_RESEARCH`,
 ## Roll back
 
 Rolling back is deploying the earlier version, outside the same hours.
+If the two releases' compose files pin different `timescale/timescaledb` images, keep the newer `image:` line of `timescaledb` in the file you paste: an older image may not load a database whose extension was updated.
 
 **The schema did not change** between the two versions (the newer release's notes say so, and so does every release in between):
 
@@ -213,8 +215,10 @@ After upgrading to a release that moves the tag:
 docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
 psql -X -c "ALTER EXTENSION timescaledb UPDATE"
 psql -c "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
+docker start -a rocketstocks-v2-migrate-1
 docker start rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
 ```
+Running `migrate` again covers a migration that needed the newer extension and failed during the upgrade.
 `ALTER EXTENSION ... UPDATE` must be the first statement in a fresh session, which `psql -X -c` is.
 `extversion` must equal the version in the image tag.
 
@@ -1073,12 +1077,15 @@ On a new host, first make the stack as in "First deploy" with the release the du
 
 ### Restore from a volume snapshot
 
-1. Stop all four running containers, restore the snapshot to the volume and start only the database:
+1. Stop all four running containers:
    ```
    docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1 rocketstocks-v2-timescaledb-1
-   docker start rocketstocks-v2-timescaledb-1
    ```
    Do not use "Stop this stack" here: it removes the containers.
+   Then restore the snapshot to the volume, with your own tools, and only after that start the database alone:
+   ```
+   docker start rocketstocks-v2-timescaledb-1
+   ```
 2. Confirm `database system is ready to accept connections` in `docker logs rocketstocks-v2-timescaledb-1`.
 3. Run the migrate step and the `current` and `check` commands from step 3 above, then start the services as in step 4.
 

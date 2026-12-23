@@ -76,7 +76,7 @@ def main() -> int:
         source = "browser login flow"
 
     if "token" not in token:
-        print(f"{source}: not a schwab-py token file (missing 'token' wrapper)", file=sys.stderr)
+        print(f"{source}: not a schwab-py token (missing 'token' wrapper)", file=sys.stderr)
         return 1
     asyncio.run(_store_token(settings, token))
     print(f"token from {source} stored in schwab_tokens (id=1)")

@@ -87,7 +87,9 @@ docker compose up -d
 # ghcr.io/jwolf34/rocketstocks and a release with this compose file, which runs as a Portainer
 # stack named rocketstocks-v2 (docs/operations.md). Never retag or replace a published version.
 
-# Operator tools (host-side, shared venv; exact procedures in docs/operations.md)
+# Operator tools for a local stack (host-side, shared venv; exact procedures in docs/operations.md).
+# A deployed stack runs them inside its containers, e.g.
+# docker exec -it rocketstocks-v2-ingest-1 python -m rs_ingest.tools.login --manual
 .venv/bin/python -m rs_ingest.tools.login                   # first Schwab login; later logins use /setup schwab
 ```
 
