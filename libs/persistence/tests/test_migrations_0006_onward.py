@@ -296,7 +296,7 @@ def test_candidates_are_indexed_for_a_triggers_window_and_a_stocks_day(sync_engi
     assert indexes["ix_candidate_symbol_day"] == (["symbol", "day"], False)
     with sync_engine.connect() as conn:
         verdicts = conn.execute(text("SELECT unnest(enum_range(NULL::candidate_verdict))::text")).scalars().all()
-    assert verdicts == ["posted", "reply", "below_bar", "over_budget", "repeat", "stale"]
+    assert verdicts == ["posted", "reply", "below_bar", "over_budget", "repeat", "stale", "withheld"]
 
 
 SURGE_PAYLOAD = (
@@ -1010,6 +1010,30 @@ def test_0031_adds_the_backfill_tables_and_the_split_label_and_downgrade_drops_t
 
         command.downgrade(config, "0030")
         assert shape() == (set(), False)
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0032_adds_the_withheld_verdict_and_its_downgrade_drops_those_candidates(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    try:
+        command.upgrade(config, "head")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO candidate (trigger, rule_version, symbol, hit_at, inputs, verdict, decided_at)"
+                    " VALUES ('volume_surge', '1', 'AAA', '2026-10-19 14:00+00', '{}', 'withheld', now()),"
+                    "        ('popularity_surge', '2', 'BBB', '2026-10-19 14:00+00', '{}', 'posted', now())"
+                )
+            )
+
+        command.downgrade(config, "0031")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT symbol, verdict::text FROM candidate")).all() == [("BBB", "posted")]
+        assert "ix_candidate_announced_day" in {i["name"] for i in inspect(engine).get_indexes("candidate")}
 
         command.upgrade(config, "head")
     finally:
