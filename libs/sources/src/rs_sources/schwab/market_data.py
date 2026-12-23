@@ -1,4 +1,4 @@
-"""Schwab market-data calls: a quote and daily price history.
+"""Schwab market-data calls: a quote, a batch of quotes and daily price history.
 
 Both are validated at the edge, and neither reads the clock (the caller stamps
 fetched_at). Schwab floors history bounds to Eastern days and reads naive
@@ -8,6 +8,7 @@ the adapter sends tz-aware ET bounds.
 
 import logging
 import math
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from typing import Any
@@ -39,6 +40,29 @@ class Quote(BaseModel):
     previous_close: float = Field(gt=0, allow_inf_nan=False)
     quote_time: UtcDatetime
     volume: NonNegativeInt
+
+
+class BatchQuote(BaseModel):
+    """One stock's entry of a batch quote; `previous_close` is None when Schwab gave none."""
+
+    model_config = ConfigDict(frozen=True)
+
+    symbol: str
+    last_price: float = Field(gt=0, allow_inf_nan=False)
+    previous_close: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    quote_time: UtcDatetime
+    volume: NonNegativeInt
+
+
+class QuoteBatch(BaseModel):
+    """What one batch quote call answered, under the symbols asked for. `unusable` are the
+    stocks Schwab should have quoted and did not usably; a stock in neither is one Schwab
+    says it does not know."""
+
+    model_config = ConfigDict(frozen=True)
+
+    quotes: tuple[BatchQuote, ...] = ()
+    unusable: tuple[str, ...] = ()
 
 
 class DailyBar(BaseModel):
@@ -105,6 +129,17 @@ def _utc_from_millis(millis: int) -> datetime:
     return datetime.fromtimestamp(millis / 1000, tz=UTC)
 
 
+def _quote_fields(raw: dict[str, Any]) -> dict[str, Any]:
+    """What a single and a batch quote read alike from an entry's `quote` block."""
+    if raw["quoteTime"] <= 0:
+        raise ValueError("quoteTime is not a positive epoch")
+    return {
+        "last_price": raw["lastPrice"],
+        "quote_time": _utc_from_millis(raw["quoteTime"]),
+        "volume": raw["totalVolume"],
+    }
+
+
 class SchwabMarketData:
     """Quote and daily history over the daemon's ONE schwab-py async client."""
 
@@ -123,17 +158,35 @@ class SchwabMarketData:
             return None
         raw = entry["quote"]
         try:
-            if raw["quoteTime"] <= 0:
-                raise ValueError("quoteTime is not a positive epoch")
-            return Quote(
-                symbol=symbol,
-                last_price=raw["lastPrice"],
-                previous_close=raw["closePrice"],
-                quote_time=_utc_from_millis(raw["quoteTime"]),
-                volume=raw["totalVolume"],
-            )
+            return Quote(symbol=symbol, previous_close=raw["closePrice"], **_quote_fields(raw))
         except (KeyError, TypeError, ValueError, OverflowError, OSError, ValidationError) as exc:
             raise SchwabResponseError(f"{symbol}: unusable quote ({exc})") from exc
+
+    async def quotes(self, symbols: Sequence[str]) -> QuoteBatch:
+        """Latest quotes of Universe symbols `symbols`, in one call.
+
+        Each is asked the way Schwab spells it and answered under the symbol given.
+        One unusable entry does not fail the others.
+        """
+        spelled = {schwab_symbol(symbol): symbol for symbol in symbols}
+        with translate_auth_errors():
+            response = await self._client.get_quotes(list(spelled))
+        payload = response_payload(response, f"{len(spelled)} quotes")
+        errors = payload.get("errors")
+        unknown = set(errors.get("invalidSymbols") or ()) if isinstance(errors, dict) else set()
+        quotes: list[BatchQuote] = []
+        unusable: list[str] = []
+        for asked, symbol in spelled.items():
+            entry: Any = payload.get(asked)
+            if entry is None and asked in unknown:
+                continue
+            try:
+                raw = entry["quote"]
+                previous_close = raw.get("closePrice") or None
+                quotes.append(BatchQuote(symbol=symbol, previous_close=previous_close, **_quote_fields(raw)))
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                unusable.append(symbol)
+        return QuoteBatch(quotes=tuple(quotes), unusable=tuple(unusable))
 
     async def daily_history(self, symbol: str, start: date, end: date) -> DailyHistory:
         """Daily OHLCV of Universe symbol `symbol` for ET session dates `start` to `end`, inclusive.
