@@ -14,6 +14,7 @@ dependencies = [
     "rs-observability",
     "rs-persistence",
     "rs-query",
+    "rs-sources",
     "sqlalchemy[asyncio]>=2",
     "uvicorn>=0.30",
 ]
@@ -27,3 +28,4 @@ rs-domain = { workspace = true }
 rs-observability = { workspace = true }
 rs-persistence = { workspace = true }
 rs-query = { workspace = true }
+rs-sources = { workspace = true }

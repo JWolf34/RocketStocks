@@ -10,6 +10,7 @@ import sys
 import uvicorn
 from pydantic import ValidationError
 
+from rs_domain import SystemClock
 from rs_observability import (
     LabeledDictCounterCollector,
     configure_logging,
@@ -30,7 +31,7 @@ def main() -> int:
     except ValidationError as exc:
         logger.error("invalid configuration: %s", exc)
         return 1
-    app = create_app(settings)
+    app = create_app(settings, SystemClock())
     start_metrics_server(
         settings.metrics_port,
         [LabeledDictCounterCollector("http_requests", "status", app.state.counters)],
