@@ -2,6 +2,7 @@
 the real Schwab adapter over a fake schwab-py client, then the judging of what it stored. The
 volume curve is made up for the arithmetic: a day's volume spread evenly over the session."""
 
+import asyncio
 import logging
 from datetime import UTC, date, datetime, timedelta
 
@@ -11,7 +12,9 @@ from sqlalchemy import select
 from rs_analysis.volume_surge import Floors
 from rs_domain import (
     EASTERN,
+    POPULARITY_SURGE,
     VOLUME_SURGE,
+    EscalationPayload,
     IntradayPoll,
     IntradayReading,
     ReadingOrigin,
@@ -20,9 +23,15 @@ from rs_domain import (
     UniverseListing,
     UniverseSnapshot,
     Verdict,
+    VolumeSurgePayload,
 )
+from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.intraday_poll import poll_intraday
+from rs_ingest.popularity_poll import PopularityPoll
 from rs_ingest.rate_limit import RateLimiter
+from rs_ingest.scoring import Scored
+from rs_ingest.selector import SHARED_BUDGET
+from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_ingest.volume_surge import VolumeDetector, VolumeSurgeJob, VolumeSurgeSettings
 from rs_observability import HealthTracker
 from rs_persistence import (
@@ -33,7 +42,8 @@ from rs_persistence import (
     IntradayRepository,
     UniverseRepository,
 )
-from rs_sources import ExchangeCalendar
+from rs_sources import ApeWisdomRow, ExchangeCalendar
+from rs_sources.earnings import NextEarnings
 from rs_sources.schwab import SchwabMarketData
 
 CALENDAR = ExchangeCalendar()
@@ -98,6 +108,31 @@ def quoted(price: float = 20.0, volume: int = HEAVY, age: timedelta = timedelta(
     return price, volume, age
 
 
+class FakeEarnings:
+    async def next_earnings(self, ticker: str, as_of: datetime) -> NextEarnings:
+        return NextEarnings(date=date(2027, 2, 4), estimated=True)
+
+
+async def _no_token_trouble(reason: str) -> None:
+    raise AssertionError(reason)
+
+
+class Reddit:
+    """ApeWisdom's listing and a scorer that finds every Popularity hit Unusual."""
+
+    def __init__(self, symbols) -> None:
+        self.rows = [
+            ApeWisdomRow(rank=40 + i, ticker=symbol, mentions=90, upvotes=1, mentions_24h_ago=20)
+            for i, symbol in enumerate(symbols)
+        ]
+
+    async def fetch_all(self):
+        return self.rows
+
+    async def score(self, events):
+        return [Scored(raw_score=9.0, strength=0.99, bar=0.9) for _ in events]
+
+
 class Market:
     """The stored market, the poll and the job that judges it."""
 
@@ -115,8 +150,34 @@ class Market:
             clock=self.clock,
             health=self.health,
             settings=settings or VolumeSurgeSettings(),
+            gatherer=self.gatherer,
             curve=curve,
         )
+
+    def gatherer(self) -> SurgeFactsGatherer:
+        return SurgeFactsGatherer(
+            quotes=lambda: SchwabMarketData(self.schwab, CALENDAR),
+            limiter=RateLimiter(60_000),
+            earnings=FakeEarnings(),
+            on_token_dead=_no_token_trouble,
+        )
+
+    def popularity(self, *symbols: str) -> PopularityPoll:
+        """The Popularity poll that finds `symbols` surging, sharing the budget."""
+        reddit = Reddit(symbols)
+        return PopularityPoll(
+            source=reddit,
+            session_factory=self.session_factory,
+            clock=self.clock,
+            writer=AlertWriter(self.session_factory),
+            gatherer=self.gatherer,
+            scorer=reddit,
+            budget=SHARED_BUDGET,
+        )
+
+    async def alerts(self) -> list[AlertRow]:
+        async with self.session_factory() as session:
+            return list(await session.scalars(select(AlertRow).order_by(AlertRow.id)))
 
     async def stock(
         self,
@@ -467,14 +528,113 @@ async def test_without_a_volume_curve_nothing_is_judged_and_it_is_said_once(mark
     ]
 
 
-async def test_the_posting_setting_posts_nothing_yet_and_says_so(market, caplog):
-    await market.stock("STILL")
+POSTING = VolumeSurgeSettings(posting=True)
+
+
+async def _ready(market, *symbols: str) -> None:
+    """`symbols` listed, and ten days of history: a hit of 40,000 shares or more clears the bar."""
+    for symbol in symbols:
+        await market.stock(symbol)
     await market.universe()
-    market.schwab.market = {"STILL": quoted()}
+    await market.history(symbols[0])
+
+
+async def test_with_posting_on_a_strong_hit_is_an_alert_on_the_reading_that_fired(market):
+    await _ready(market, "STILL", "WEAK")
+    market.schwab.market = {"STILL": quoted(20.08, 44_500), "WEAK": quoted(volume=30_000)}
     await market.poll()
 
-    with caplog.at_level(logging.WARNING, logger="rs_ingest.volume_surge"):
-        await market.job(settings=VolumeSurgeSettings(posting=True)).run()
+    await market.job(settings=POSTING).run()
 
-    assert (await market.candidates())["STILL", TEN].verdict == Verdict.WITHHELD
-    assert "RS_INGEST_VOLUME_SURGE_POSTING" in caplog.text
+    (alert,) = await market.alerts()
+    assert (alert.symbol, alert.trigger, alert.rule_version, alert.triggered_at) == ("STILL", VOLUME_SURGE, "1", TEN)
+    # The reading's price and quote time, not a quote of the writing.
+    assert (alert.alert_price, alert.quote_time) == (20.08, TEN + timedelta(seconds=25))
+    payload = VolumeSurgePayload.model_validate(alert.payload)
+    figures = payload.figures
+    assert (figures.polled_at, figures.fired, figures.price, figures.volume) == (
+        TEN, ("unusual_volume",), 20.08, 44_500
+    )
+    assert figures.volume_multiple == pytest.approx(44_500 / (100_000 * 30 / 390))
+    assert figures.change == pytest.approx(0.004)
+    assert payload.next_earnings.date == date(2027, 2, 4)
+    candidates = await market.candidates()
+    assert candidates["STILL", TEN].verdict == Verdict.POSTED
+    assert candidates["STILL", TEN].alert_id == alert.id
+    assert candidates["WEAK", TEN].verdict == Verdict.BELOW_BAR
+
+
+async def test_volume_only_hits_can_be_withheld_and_the_stock_posts_later_on_a_price_move(market):
+    await _ready(market, "STILL")
+    job = market.job(settings=VolumeSurgeSettings(posting=True, volume_only_posting=False))
+    market.schwab.market = {"STILL": quoted()}
+    await market.poll()
+    await job.run()
+    assert await market.alerts() == []
+
+    later = TEN + timedelta(minutes=15)
+    market.schwab.market = {"STILL": quoted(22.5, 2 * HEAVY)}
+    await market.poll(later)
+    await job.run()
+
+    (alert,) = await market.alerts()
+    assert VolumeSurgePayload.model_validate(alert.payload).figures.fired == ("unusual_volume", "price_move")
+    candidates = await market.candidates()
+    assert [candidates["STILL", at].verdict for at in (TEN, later)] == [Verdict.WITHHELD, Verdict.POSTED]
+
+
+async def test_on_a_popularity_alert_a_volume_hit_replies_only_when_it_clears_its_own_bar(market):
+    await _ready(market, "STILL", "WEAK")
+    market.clock.current = TEN + timedelta(seconds=10)
+    await market.popularity("STILL", "WEAK").run()
+    market.schwab.market = {"STILL": quoted(volume=44_500), "WEAK": quoted(volume=30_000)}
+    await market.poll()
+
+    await market.job(settings=POSTING).run()
+
+    alerts = await market.alerts()
+    assert [(a.symbol, a.trigger, a.reply_to is None) for a in alerts] == [
+        ("STILL", POPULARITY_SURGE, True),
+        ("WEAK", POPULARITY_SURGE, True),
+        ("STILL", VOLUME_SURGE, False),
+    ]
+    assert alerts[2].reply_to == alerts[0].id
+    reply = EscalationPayload.model_validate(alerts[2].payload)
+    assert reply.first_of_trigger and reply.new_rules == ("unusual_volume",)
+    assert (reply.strength_before, reply.strength_after) == (None, None)
+    assert reply.figures.trigger == VOLUME_SURGE and reply.figures.volume == 44_500
+    async with market.session_factory() as session:
+        verdicts = await session.execute(
+            select(CandidateRow.symbol, CandidateRow.verdict).where(CandidateRow.trigger == VOLUME_SURGE)
+        )
+        assert sorted(verdicts.all()) == [("STILL", Verdict.REPLY), ("WEAK", Verdict.BELOW_BAR)]
+
+
+async def test_on_a_volume_alert_a_popularity_hit_replies_with_why(market):
+    await _ready(market, "STILL")
+    market.schwab.market = {"STILL": quoted(volume=44_500)}
+    await market.poll()
+    await market.job(settings=POSTING).run()
+
+    market.clock.current = TEN + timedelta(minutes=1)
+    await market.popularity("STILL").run()
+
+    alert, reply = await market.alerts()
+    assert (alert.trigger, reply.trigger, reply.reply_to) == (VOLUME_SURGE, POPULARITY_SURGE, alert.id)
+    payload = EscalationPayload.model_validate(reply.payload)
+    assert payload.first_of_trigger and payload.new_rules == ("mention_surge",)
+    assert (payload.figures.mentions, payload.figures.mentions_24h_ago) == (90, 20)
+
+
+async def test_two_triggers_deciding_at_once_stay_inside_the_shared_budget(market):
+    heavy = [f"VOL{i}" for i in range(5)]
+    await _ready(market, *heavy)
+    market.schwab.market = {symbol: quoted(volume=44_500) for symbol in heavy}
+    await market.poll()
+    popular = market.popularity(*(f"POP{i}" for i in range(5)))
+
+    await asyncio.gather(popular.run(), market.job(settings=POSTING).run())
+
+    posted = [alert.trigger for alert in await market.alerts()]
+    assert len(posted) == 6
+    assert max(posted.count(POPULARITY_SURGE), posted.count(VOLUME_SURGE)) <= 4

@@ -86,6 +86,7 @@ async def run_daemon(settings: IngestSettings) -> int:
                     floors=Floors(settings.volume_surge_min_price, settings.volume_surge_min_dollar_volume),
                     start=timedelta(minutes=settings.volume_surge_start_minutes),
                     posting=settings.volume_surge_posting,
+                    volume_only_posting=settings.volume_surge_volume_only_posting,
                 ),
             ),
         )

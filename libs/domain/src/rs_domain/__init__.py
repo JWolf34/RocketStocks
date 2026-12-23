@@ -47,9 +47,12 @@ from rs_domain.payloads import (
     EscalationPayload,
     FactUnavailable,
     NextEarningsFact,
+    PopularityFigures,
     PopularitySurgePayload,
     PriceMoveFact,
     SurgeFacts,
+    VolumeSurgeFigures,
+    VolumeSurgePayload,
 )
 from rs_domain.ports import Clock, TradingCalendar
 from rs_domain.universe import (
@@ -60,6 +63,8 @@ from rs_domain.universe import (
 )
 
 __all__ = [
+    "VolumeSurgeFigures",
+    "VolumeSurgePayload",
     "SESSION_SEARCH",
     "previous_session",
     "ALERT_STALE_AFTER",
@@ -85,6 +90,7 @@ __all__ = [
     "FactUnavailable",
     "FetchStatus",
     "NextEarningsFact",
+    "PopularityFigures",
     "OpenInterest",
     "OptionContract",
     "Outcome",

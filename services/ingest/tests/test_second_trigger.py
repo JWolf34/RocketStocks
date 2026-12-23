@@ -71,6 +71,9 @@ class MadeUpAlertParts:
     def inputs(self, hit: MadeUpHit):
         return {"size": hit.size}
 
+    def figures(self, hit: MadeUpHit):
+        return None
+
     async def alert_content(self, hit: MadeUpHit) -> AlertContent:
         return AlertContent(payload=MadeUpPayload(size=hit.size), alert_price=12.5, quote_time=hit.polled_at)
 
@@ -119,9 +122,9 @@ async def test_a_second_triggers_hits_get_verdicts_alerts_and_a_track_record(ses
     )
     for polled_at, hits in POLLS.items():
         clock.current = polled_at + timedelta(seconds=20)
-        decisions, unranked = await path.decide(hits)
-        assert unranked is None
-        await path.write(decisions, MadeUpAlertParts(), polled_at)
+        async with path.decide(hits, TRIGGER) as (decisions, unranked):
+            assert unranked is None
+            await path.write(decisions, MadeUpAlertParts(), polled_at)
 
     async with session_factory() as session:
         candidates = list(await session.scalars(select(CandidateRow).order_by(CandidateRow.hit_at, CandidateRow.symbol)))
