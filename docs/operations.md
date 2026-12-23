@@ -694,7 +694,7 @@ At the deadline a call already in flight finishes and is recorded (or is a Tombs
 
 **The morning pass** starts at 07:00 ET, once open interest has settled, runs the same ladder over the same roster and stores only open interest in `option_open_interest`, under the session it settled for (the last session before the morning).
 Its deadline is the 09:30 ET open.
-A failed morning loses nothing, because the evening sweep carries the same open interest a session later.
+The morning pass is the only source of open interest, because the evening chains carry 0 for most contracts (`docs/reference/schwab-facts.md`), so a missed morning is a gap that cannot be refilled.
 
 Every pass writes one `chain_fetch` row per optionable underlying: its pass (`evening` or `morning`), session, status, attempts, contract count and fetch time.
 `ok` is a stored chain, `empty` is Schwab saying there are no contracts, `rejected` is a 400 or 404 for the symbol, and `failed` is a Tombstone (the ladder ran out, or the deadline came first).

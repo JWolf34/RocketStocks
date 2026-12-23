@@ -17,7 +17,7 @@ from the end, so the same alert always renders the same embed.
 import io
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -26,7 +26,12 @@ from typing import Any
 import discord
 
 from rs_analysis.intraday import STALE_AFTER, PriceToday, VolumeToday
-from rs_analysis.options import NoPricedIn, OptionsActivity, PricedIn
+from rs_analysis.options import (
+    NoOpenInterest,
+    NoPricedIn,
+    OptionsActivity,
+    PricedIn,
+)
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
 from rs_analysis.popularity import ChartData, Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
@@ -565,19 +570,55 @@ def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
         # A median of counts is whole or a half, and a half is shown.
         normal = f"{activity.normal:,.1f}".removesuffix(".0")
         lines.append(f"{traded}, {total / activity.normal:.1f}x its normal {normal}")
-    settled = activity.open_interest_session
-    when = "the session before" if settled is None else _day(settled)
-    interest = activity.open_interest
-    lines.append(f"Open interest ({when}): {interest.calls:,} calls, {interest.puts:,} puts")
+    lines.append(_open_interest_text(activity))
     lines.append(_priced_in_text(activity.priced_in))
     if activity.most_traded:
-        lines.append("Most traded")
-        lines.extend(_contract_text(contract, session) for contract in activity.most_traded)
+        lines.append(_most_traded_heading(activity))
+        for contract in activity.most_traded:
+            lines.append(_contract_text(contract, session) + _held_text(activity.before, contract))
     return _options_name(session), _clip("\n".join(lines), MAX_VALUE)
 
 
 def _options_name(session: date | None) -> str:
     return "Options" if session is None else f"Options (session of {_day(session)})"
+
+
+def _open_interest_text(activity: OptionsActivity) -> str:
+    interest, session = activity.open_interest, activity.open_interest_session
+    if isinstance(interest, NoOpenInterest):
+        return f"Open interest: unavailable, {_no_open_interest_text(interest, session)}"
+    assert session is not None  # a session's rows name it
+    return f"Open interest ({_day(session)}): {interest.calls:,} calls, {interest.puts:,} puts"
+
+
+def _no_open_interest_text(why: NoOpenInterest, session: date | None) -> str:
+    day = "" if session is None else _day(session)  # None only with no session before
+    match why:
+        case NoOpenInterest.NO_SESSION:
+            return "the session before is not known"
+        case NoOpenInterest.NO_RECORD:
+            return f"no morning pass record for {day}"
+        case NoOpenInterest.NOT_FETCHED:
+            return f"the morning pass for {day} could not fetch it"
+        case NoOpenInterest.NO_CONTRACTS:
+            return f"the morning pass for {day} found no contracts"
+
+
+def _most_traded_heading(activity: OptionsActivity) -> str:
+    before, session = activity.before, activity.before_session
+    if isinstance(before, NoOpenInterest):
+        return f"Most traded (open interest unavailable: {_no_open_interest_text(before, session)})"
+    assert session is not None  # a session's rows name it
+    return f"Most traded (open interest of {_day(session)})"
+
+
+def _held_text(before: Mapping[str, int] | NoOpenInterest, contract: OptionContract) -> str:
+    """What the contract's line adds about the session before; nothing when the heading
+    says the whole of it is unavailable."""
+    if isinstance(before, NoOpenInterest):
+        return ""
+    held = before.get(contract.option_symbol)
+    return f" (open interest {'unavailable, not listed that morning' if held is None else f'{held:,}'})"
 
 
 def _priced_in_text(priced: PricedIn) -> str:
@@ -604,7 +645,7 @@ def _contract_text(contract: OptionContract, session: date) -> str:
     side = "call" if contract.put_call == "C" else "put"
     if contract.non_standard:  # or it would read as the standard contract at that strike
         side += " (adjusted)"
-    return f"{expiry} ${strike} {side}   {contract.volume:,} (open interest {contract.open_interest:,})"
+    return f"{expiry} ${strike} {side}   {contract.volume:,}"
 
 
 def past_surges_field(
