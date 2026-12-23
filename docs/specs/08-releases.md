@@ -4,7 +4,7 @@ Kind: Spec
 Map: none
 Ref: none
 
-Status: draft, waiting for John's approval.
+Status: approved by John 2026-12-23.
 
 `docs/vision.md` is the authority; this spec is rewritten in place when reality differs.
 
