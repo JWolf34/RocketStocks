@@ -6,7 +6,7 @@ A Discord bot that scans the whole market and posts a small number of stocks per
 
 - **[docs/vision.md](docs/vision.md) is the only authority** for what RocketStocks is and what gets built; [CONTEXT.md](CONTEXT.md) is its glossary.
 - Architectural decisions are ADRs in [docs/adr/](docs/adr/).
-- Operations (deploy, Schwab sign-in, Popularity import, rehearsals, backup and restore) are in [docs/operations.md](docs/operations.md).
+- Operations (releases, deploy, Schwab sign-in, Popularity import, rehearsals, backup and restore) are in [docs/operations.md](docs/operations.md).
 - Measured Schwab facts are in [docs/reference/schwab-facts.md](docs/reference/schwab-facts.md); the current milestone spec is in `docs/specs/`.
 - The previous implementation (v1) is gone from the tree; it lives at git tag `v1-final`.
 
@@ -19,7 +19,7 @@ Python is pinned to 3.13 (`.python-version`).
 libs/       # shared libraries: domain, persistence, query, observability, analysis, sources
 services/   # long-running daemons: ingest, bot, serve
 tools/      # one-shot CLIs: migrate
-scripts/    # CI gates, acceptance scripts and the selector calibration
+scripts/    # CI gates and the release rules
 ```
 
 Naming rule: import name = `rs_` + member dir (`libs/domain` -> `rs_domain`); every member is `<root>/<member>/` with `pyproject.toml` + `src/rs_<member>/` + `tests/`.
@@ -75,12 +75,17 @@ RS_DB_URL=postgresql+psycopg://... .venv/bin/python -m rs_migrate check
 # needs RS_DB_PASSWORD_{INGEST,BOT,SERVE}, or pass --skip-roles on a bare dev DB):
 RS_DB_URL=postgresql+psycopg://... .venv/bin/python -m rs_migrate upgrade
 
-# The stack: TimescaleDB (127.0.0.1:5498) + one-shot migrate gate + ingest/bot/serve
+# The stack, built from source for local development: TimescaleDB (127.0.0.1:5498) + one-shot migrate gate + ingest/bot/serve
 # from one image (Dockerfile); JSON logs with correlation_id; metrics on
 # 127.0.0.1:9090 (ingest) / :9091 (bot) / :9092 (serve); serve's API on port 8400,
 # bound to RS_SERVE_BIND (default 127.0.0.1). Needs the required variables in .env
 # (copy .env.example). Compose project name is rocketstocks-v2; keep it, it names the volume.
 docker compose up -d
+
+# Deploying: nothing is built on the deploy VM and it needs no checkout. Pushing a tag
+# vMAJOR.MINOR.PATCH (on main) or vMAJOR.MINOR.PATCH-rc.N (any branch) publishes the image
+# ghcr.io/jwolf34/rocketstocks and a release with this compose file, which runs as a Portainer
+# stack named rocketstocks-v2 (docs/operations.md). Never retag or replace a published version.
 
 # Operator tools (host-side, shared venv; exact procedures in docs/operations.md)
 .venv/bin/python -m rs_ingest.tools.login                   # first Schwab login; later logins use /setup schwab
