@@ -604,7 +604,7 @@ It has no setting and no off switch.
 
 Read today's polls:
 ```
-psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, failed, completed_at - polled_at AS took FROM intraday_poll WHERE polled_at >= date_trunc('day', now()) ORDER BY 1"
+psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, failed, completed_at - polled_at AS took FROM intraday_poll WHERE (polled_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date ORDER BY 1"
 ```
 
 ### Option chains

@@ -155,16 +155,18 @@ class TestQuoteBatch:
         payload = {
             "OK": self.entry(),
             "NOQUOTE": {},
+            "NULLQUOTE": {"quote": None},
+            "TEXTQUOTE": {"quote": "n/a"},
             "ZERO": self.entry(lastPrice=0),
             "STAMPLESS": self.entry(quoteTime=0),
             "errors": {"invalidSymbols": ["ZZZZ"]},
         }
         data, _ = market(FakeResponse(payload), calendar)
 
-        batch = await data.quotes(["OK", "NOQUOTE", "ZERO", "STAMPLESS", "ZZZZ", "SILENT"])
+        batch = await data.quotes(["OK", "NOQUOTE", "NULLQUOTE", "TEXTQUOTE", "ZERO", "STAMPLESS", "ZZZZ", "SILENT"])
 
         assert [quote.symbol for quote in batch.quotes] == ["OK"]
-        assert batch.unusable == ("NOQUOTE", "ZERO", "STAMPLESS", "SILENT")
+        assert batch.unusable == ("NOQUOTE", "NULLQUOTE", "TEXTQUOTE", "ZERO", "STAMPLESS", "SILENT")
 
     @pytest.mark.parametrize("close", [0, None])
     async def test_a_missing_previous_close_keeps_the_quote(self, calendar, close):

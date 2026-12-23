@@ -182,8 +182,9 @@ class SchwabMarketData:
                 continue
             try:
                 raw = entry["quote"]
+                fields = _quote_fields(raw)  # first: a block that is no object is a TypeError here
                 previous_close = raw.get("closePrice") or None
-                quotes.append(BatchQuote(symbol=symbol, previous_close=previous_close, **_quote_fields(raw)))
+                quotes.append(BatchQuote(symbol=symbol, previous_close=previous_close, **fields))
             except (KeyError, TypeError, ValueError, OverflowError, OSError):
                 unusable.append(symbol)
         return QuoteBatch(quotes=tuple(quotes), unusable=tuple(unusable))
