@@ -303,7 +303,6 @@ class OptionContractRow(Base):
     ask_size: Mapped[int] = mapped_column(Integer)
     last_size: Mapped[int] = mapped_column(Integer)
     volume: Mapped[int] = mapped_column(BigInteger)
-    open_interest: Mapped[int] = mapped_column(BigInteger)
     quote_time: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     trade_time: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     iv: Mapped[float | None] = mapped_column(Double)

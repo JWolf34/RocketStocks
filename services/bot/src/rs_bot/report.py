@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_analysis.options import options_activity
+from rs_analysis.options import NoOpenInterest, options_activity
 from rs_analysis.popularity import (
     ChartData,
     chart_data,
@@ -51,6 +51,7 @@ from rs_domain import (
     BENCHMARK,
     POPULARITY_SURGE,
     FetchStatus,
+    OpenInterest,
     StoredDailyBar,
     TrackRecord,
     eastern_day,
@@ -135,6 +136,20 @@ async def _session_before(session: AsyncSession, day: date, as_of: datetime) -> 
     return max((bar.session_date for bar in bars if bar.session_date < day), default=None)
 
 
+async def _open_interest(
+    session: AsyncSession, symbol: str, day: date | None, as_of: datetime
+) -> tuple[OpenInterest, ...] | NoOpenInterest:
+    """The open interest the morning pass settled for `day` by `as_of`, or why there is none."""
+    if day is None:
+        return NoOpenInterest.NO_SESSION
+    settled = await settled_open_interest_as_of(session, symbol, day, as_of)
+    if settled is None:
+        return NoOpenInterest.NO_RECORD
+    if settled.fetch.status is FetchStatus.OK:
+        return settled.open_interest
+    return NoOpenInterest.NO_CONTRACTS if settled.fetch.status is FetchStatus.EMPTY else NoOpenInterest.NOT_FETCHED
+
+
 async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
     """The latest evening chain stored by `as_of`, against the sessions before it."""
     if await optionable(session, symbol, as_of) is False:
@@ -147,11 +162,14 @@ async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Fiel
     if status is not FetchStatus.OK:
         return no_options_field(NoOptions.EMPTY if status is FetchStatus.EMPTY else NoOptions.NOT_FETCHED, day)
     earlier = sessions[1:]
+    own = await _open_interest(session, symbol, day, as_of)
+    previous = await _session_before(session, day, as_of)
     activity = options_activity(
         day,
         stored.contracts,
-        settled=await settled_open_interest_as_of(session, symbol, day, as_of),
-        previous_session=await _session_before(session, day, as_of),
+        settled=None if isinstance(own, NoOpenInterest) else own,
+        before=await _open_interest(session, symbol, previous, as_of),
+        previous_session=previous,
         earlier_totals=[s.contracts_traded for s in earlier if s.contracts_traded is not None],
     )
     return options_field(day, activity)
