@@ -265,7 +265,7 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
     assert table[1].split() == ["move", "vs", "SPY", "x", "typical"]
     assert table[2].split() == ["1d", "+3.0%", "+2.0%", "1.3x"]
     assert [row.split()[0] for row in table[3:5]] == ["5d", "20d"]
-    assert max(len(row) for row in table) <= 32  # a phone's code block
+    assert max(len(row) for row in table) <= 30  # a phone's code block
     assert section(sent, "Volume")[1] == "18.4M shares, 3.1x its normal 5.9M"
     text = str(sent["embed"].to_dict())
     assert "Unusual" not in text
@@ -864,7 +864,7 @@ def surge_rows(sent: dict) -> list[list[str]]:
     lines = section(sent, "Past surges")[1].split("\n")
     assert lines[0] == "```"
     table = lines[1 : lines.index("```", 1)]
-    assert max(len(row) for row in table) <= 32  # a phone's code block
+    assert max(len(row) for row in table) <= 30  # a phone's code block
     return [row.split() for row in table]
 
 
@@ -993,7 +993,7 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     for field in embed.fields:
         if "```" in field.value:
             table = field.value.split("```")[1]
-            assert max(len(row) for row in table.split("\n")) <= 32
+            assert max(len(row) for row in table.split("\n")) <= 30
             assert "..." not in field.value
 
 

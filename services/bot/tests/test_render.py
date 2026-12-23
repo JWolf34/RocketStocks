@@ -10,10 +10,14 @@ import discord
 import pytest
 
 import rs_bot.render
+from rs_analysis.price import Move, PriceReading
+from rs_analysis.surges import Surge
 from rs_bot.render import (
     CHART_UNAVAILABLE,
     MAX_TOTAL,
     marked_row_id,
+    past_surges_field,
+    price_field,
     render,
     render_generic,
     render_report,
@@ -230,7 +234,16 @@ def test_the_track_record_shows_both_measures_at_every_horizon_and_how_many_case
 def test_the_track_record_is_a_compact_block_a_phone_can_show():
     block = _fields(render(_pending(), _track_record()))["Track record"].split("```")[1]
 
-    assert max(len(line) for line in block.splitlines()) <= 32
+    assert max(len(line) for line in block.splitlines()) <= 30
+
+
+def test_a_track_record_with_large_moves_fits_a_phone():
+    records = [record.model_copy(update={"median_excess": -0.123}) for record in _track_record()]
+
+    block = _fields(render(_pending(), records))["Track record"].split("```")[1]
+
+    assert re.search(r"vs SPY\s+-12.3%\s+-12.3%\s+-12.3%", block)
+    assert max(len(line) for line in block.splitlines()) <= 30
 
 
 def test_a_horizon_below_thirty_outcomes_says_too_few_cases_and_shows_no_numbers_for_it():
@@ -259,7 +272,7 @@ def test_a_horizon_with_few_move_sizes_shows_few_for_the_shares_but_keeps_the_ex
     assert re.search(r"vs SPY\s+-1.2%\s+-1.2%\s+-1.2%", block)  # direction rests on every Outcome
     assert re.search(r"Outcomes\s+40\s+40\s+40", block)
     assert "few: too few cases (30 needed) with a known typical move." in value
-    assert max(len(line) for line in block.splitlines()) <= 32
+    assert max(len(line) for line in block.splitlines()) <= 30
 
 
 def test_exactly_thirty_sized_outcomes_are_enough_for_the_shares():
@@ -556,3 +569,32 @@ def test_taking_the_chart_off_a_full_report_keeps_it_inside_discords_limit(monke
     assert (full.image, len(full.embed)) == (b"png", MAX_TOTAL)
     assert bare.embed.description == CHART_UNAVAILABLE and len(bare.embed) <= MAX_TOTAL
     assert len(full.embed.fields) == 6  # the original is untouched
+
+
+def _widest_row(value: str) -> int:
+    return max(len(row) for row in value.split("```")[1].split("\n"))
+
+
+def test_past_surges_with_large_moves_fit_a_phone():
+    surges = [
+        Surge(date(2026, 12, 17), True, (-0.123, 0.456, -0.789)),
+        Surge(date(2026, 11, 3), False, (1.5, -0.999, 12.34)),
+    ]
+
+    _, value = past_surges_field(surges, None, T0)
+
+    assert _widest_row(value) <= 30
+    assert [row.split() for row in value.split("\n")[1:4]] == [
+        ["1d", "5d", "20d"],
+        ["Dec", "17", "*", "-12.3%", "+45.6%", "-78.9%"],
+        ["Nov", "3", "+150%", "-99.9%", "+1234%"],
+    ]
+
+
+def test_a_price_table_with_large_moves_fits_a_phone():
+    moves = tuple(Move(horizon, 1.234, -0.123, 12.3) for horizon in (1, 5, 20))
+
+    _, value = price_field(PriceReading(date(2026, 12, 21), 42.1, 0, False, moves))
+
+    assert _widest_row(value) <= 30
+    assert value.split("\n")[2].split() == ["1d", "+123%", "-12.3%", "12.3x"]
