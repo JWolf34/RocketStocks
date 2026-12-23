@@ -20,10 +20,12 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Any
 
 import discord
 
+from rs_analysis.options import NoPricedIn, OptionsActivity, PricedIn
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
 from rs_analysis.popularity import ChartData, Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
@@ -37,6 +39,7 @@ from rs_domain import (
     Alert,
     EscalationPayload,
     FactUnavailable,
+    OptionContract,
     PopularitySurgePayload,
     TrackRecord,
     eastern_day,
@@ -478,6 +481,76 @@ def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
     else:
         text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
     return f"Volume ({_day(reading.session)})", text
+
+
+class NoOptions(StrEnum):
+    """Why a Report has no options activity to show."""
+
+    NOT_LISTED = "No listed options."
+    NOT_STORED = "No options chain is stored for this stock."
+    NOT_FETCHED = "The options chain could not be fetched."
+    EMPTY = "The options chain had no contracts."
+
+
+def no_options_field(why: NoOptions, session: date | None = None) -> tuple[str, str]:
+    return _options_name(session), why.value
+
+
+def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
+    """One evening chain's activity, a line each, short enough for a phone."""
+    calls, puts = activity.traded.calls, activity.traded.puts
+    total = calls + puts
+    share = f" ({calls / total:.0%} calls)" if total else ""
+    lines = [f"Calls {calls:,} · Puts {puts:,}{share}"]
+    traded = f"{total:,} contract{'' if total == 1 else 's'}"
+    if activity.normal is None:
+        lines.append(f"{traded}; {_NO_NORMAL}")
+    elif activity.normal == 0:
+        lines.append(f"{traded}; its normal is no contracts at all, so there is no multiple")
+    else:
+        # A median of counts is whole or a half, and a half is shown.
+        normal = f"{activity.normal:,.1f}".removesuffix(".0")
+        lines.append(f"{traded}, {total / activity.normal:.1f}x its normal {normal}")
+    settled = activity.open_interest_session
+    when = "the session before" if settled is None else _day(settled)
+    interest = activity.open_interest
+    lines.append(f"Open interest ({when}): {interest.calls:,} calls, {interest.puts:,} puts")
+    lines.append(_priced_in_text(activity.priced_in))
+    if activity.most_traded:
+        lines.append("Most traded")
+        lines.extend(_contract_text(contract, session) for contract in activity.most_traded)
+    return _options_name(session), _clip("\n".join(lines), MAX_VALUE)
+
+
+def _options_name(session: date | None) -> str:
+    return "Options" if session is None else f"Options (session of {_day(session)})"
+
+
+def _priced_in_text(priced: PricedIn) -> str:
+    by = "" if priced.expiry is None else f" by {_day(priced.expiry)}"
+    match priced.move:
+        case NoPricedIn.NO_EXPIRY:
+            why = "no expiry at least 7 days out"
+        case NoPricedIn.NO_STOCK_PRICE:
+            why = "the chain has no stock price"
+        case NoPricedIn.NO_QUOTE:
+            why = "an at-the-money quote is missing"
+        case NoPricedIn.WIDE_QUOTE:
+            why = "the at-the-money quotes are too wide"
+        case move:
+            return f"Priced-in move: ±{move:.1%}{by}"
+    return f"Priced-in move{by}: n/a, {why}"
+
+
+def _contract_text(contract: OptionContract, session: date) -> str:
+    expiry = f"{contract.expiry:%b} {contract.expiry.day}"
+    if (contract.expiry - session).days >= 365:  # or it would read as this coming year's
+        expiry += f" {contract.expiry.year}"
+    strike = f"{contract.strike:,.2f}".removesuffix(".00")
+    side = "call" if contract.put_call == "C" else "put"
+    if contract.non_standard:  # or it would read as the standard contract at that strike
+        side += " (adjusted)"
+    return f"{expiry} ${strike} {side}   {contract.volume:,} (open interest {contract.open_interest:,})"
 
 
 def past_surges_field(
