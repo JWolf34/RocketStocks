@@ -980,3 +980,37 @@ def test_0030_adds_the_intraday_tables_and_downgrade_drops_them(scratch_url):
         command.upgrade(config, "head")
     finally:
         engine.dispose()
+
+
+def test_0031_adds_the_backfill_tables_and_the_split_label_and_downgrade_drops_them(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+
+    def shape():
+        insp = inspect(engine)
+        columns = {column["name"] for column in insp.get_columns("intraday_reading")}
+        return {"intraday_backfill", "schwab_budget"} & set(insp.get_table_names()), "suspected_split" in columns
+
+    try:
+        command.upgrade(config, "0030")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO intraday_reading (polled_at, symbol, price, volume, quote_time, origin)"
+                    " VALUES ('2026-10-19 14:00+00', 'AAA', 1, 1, '2026-10-19 14:00+00', 'live')"
+                )
+            )
+            conn.execute(text("SELECT compress_chunk(c) FROM show_chunks('intraday_reading') c"))
+        assert shape() == (set(), False)
+
+        command.upgrade(config, "0031")
+        assert shape() == ({"intraday_backfill", "schwab_budget"}, True)
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT suspected_split FROM intraday_reading")).scalars().all() == [False]
+
+        command.downgrade(config, "0030")
+        assert shape() == (set(), False)
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()

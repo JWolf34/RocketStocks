@@ -142,7 +142,9 @@ class ReadingOrigin(StrEnum):
 class IntradayReading(BaseModel):
     """One stock's price and volume so far at one 15-minute mark of a session.
     `polled_at` is the mark, `quote_time` when the price was true. `previous_close`
-    is the prior session's close, None when the source gave none."""
+    is the prior session's close, None when the source gave none. `suspected_split`
+    marks a backfilled reading whose price or volume may be on another split basis than
+    the stock's daily bars, so nothing is to fire on it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -153,6 +155,27 @@ class IntradayReading(BaseModel):
     volume: NonNegativeInt
     quote_time: UtcDatetime
     origin: ReadingOrigin
+    suspected_split: bool = False
+
+
+class BackfillStatus(StrEnum):
+    """What the intraday backfill last made of a stock. Values are the DB enum values."""
+
+    FILLED = "filled"
+    EMPTY = "empty"
+
+
+class IntradayBackfill(BaseModel):
+    """The record of one stock's backfill: `through` is the last session it asked for,
+    `requested_as` the spelling it asked Schwab under. A stock that failed has none."""
+
+    model_config = ConfigDict(frozen=True)
+
+    symbol: str
+    status: BackfillStatus
+    through: date
+    requested_as: str
+    attempted_at: UtcDatetime
 
 
 class IntradayPoll(BaseModel):

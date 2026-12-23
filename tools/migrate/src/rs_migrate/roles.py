@@ -79,6 +79,14 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "bot": _SELECT,
         "serve": _SELECT,
     },
+    # The intraday backfill's record of each stock.
+    "intraday_backfill": {
+        "ingest": ("SELECT", "INSERT", "UPDATE"),
+    },
+    # One row through which the daemon and the backfill space their Schwab calls.
+    "schwab_budget": {
+        "ingest": ("SELECT", "INSERT", "UPDATE"),
+    },
     "bar_request": {
         "ingest": ("SELECT", "INSERT", "UPDATE"),
     },

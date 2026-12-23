@@ -14,6 +14,7 @@ from rs_analysis.outcomes import (
     Status,
     align,
     measure_case,
+    split_factor,
     summarize,
 )
 from rs_domain import StoredDailyBar
@@ -338,3 +339,16 @@ class TestSummarize:
         assert summary.ordinary_share is None
         assert summary.median_multiple is None
         assert summary.median_excess is None
+
+
+@pytest.mark.parametrize(
+    "before, after, factor",
+    [
+        (100.0, 50.0, 0.5),  # 2-for-1
+        (2.0, 20.4, 10.0),  # 1-for-10 reverse, within the tolerance
+        (100.0, 90.0, None),
+        (100.0, 0.0, None),
+    ],
+)
+def test_split_factor_names_the_ratio_a_change_looks_like(before, after, factor):
+    assert split_factor(before, after) == factor

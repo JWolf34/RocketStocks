@@ -570,7 +570,7 @@ Three jobs run beside each other:
 | 18:05 to 20:00 | `universe_snapshot` | The night's Universe, once the listing files are stamped after the close; it makes no Schwab calls and does not hold the chains back |
 | 07:00 | `morning_open_interest` | The morning pass: every optionable chain again, keeping only open interest |
 
-The three Schwab passes share one budget of `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` (default 120, Schwab's documented limit), which is why they run one after the other: about 5,500 chain calls take about 46 minutes alone, and about 13,000 bar calls about 108 minutes.
+The three Schwab passes share one budget of `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` (default 120, Schwab's documented limit; the intraday backfill shares it through the `schwab_budget` table), which is why they run one after the other: about 5,500 chain calls take about 46 minutes alone, and about 13,000 bar calls about 108 minutes.
 Each stage starts when the one before ends, whether it ended well or not: a stage that failed does not hold back the next, which reads what is stored and skips what is recorded, and the failure is raised once the last stage has run.
 A dead Schwab token, or no token stored at all, ends the whole run at once instead; the daemon pauses Schwab jobs and runs the sweep again when the sign-in reopens the gate, and every stage skips what it had already recorded.
 
@@ -605,6 +605,54 @@ It has no setting and no off switch.
 Read today's polls:
 ```
 psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, failed, completed_at - polled_at AS took FROM intraday_poll WHERE (polled_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date ORDER BY 1"
+```
+
+### Backfill the intraday readings
+
+The backfill fills past readings from Schwab's five-minute bars, about 207 days or roughly 140 sessions, for every listing of the latest Universe and SPY.
+Each reading it writes has `origin` `backfilled`, and none of them leads to an Alert.
+
+Before the first run:
+
+- Ingest runs this version, so the migrations are applied and its calls go through the shared budget.
+- The Schwab sign-in is current, a Universe is stored, and the daily bars are filled: the previous close of a backfilled reading comes from `daily_bar`, and a stock filled without them keeps an empty `previous_close`.
+
+1. Start it detached, on a day the token has more than a few hours left:
+   ```
+   $COMPOSE run -d --no-deps --name intraday-backfill ingest python -m rs_ingest.tools.intraday_backfill
+   docker logs -f intraday-backfill
+   ```
+2. Read the closing summary, the last lines of the log: how many stocks were `filled`, `empty` and `failed`, how many are `left`, the readings stored and the stock sessions labelled suspected split.
+   It exits 0 when every stock is filled or empty.
+3. When it exits 1 (failures, a dead token, a 429), or after a restart of the host, fix what the log names, remove the container and start it again: it resumes.
+   A new Schwab sign-in is picked up only by a new start.
+   ```
+   docker rm -f intraday-backfill
+   ```
+
+**Expected duration:** about 3 to 4 hours of free budget.
+The 13,000 or so calls take under 2 hours at 120 a minute; reading each answer and storing its readings, about a second a stock on a development machine, takes longer.
+That holds when one call answers a stock's whole history, which the volume probe reports; if it takes several calls, multiply by that number.
+Stocks with no trade on the first day of SPY's history are asked twice.
+It calls Schwab only in slots of the shared budget that ingest leaves free, and stands back until ingest has made no call for 30 seconds.
+So it makes no progress during the chain passes and the daily bars pass, and loses about a minute in every 15 while the market is open: started before the evening sweep, it finishes hours later than its own work takes.
+The volume probe and the sweep probe keep their own rate and do not take part, so do not run the backfill beside either.
+
+What it stores:
+
+- One reading per 15-minute mark of each session Schwab answered with a bar, up to the last settled session.
+  A session with no bar is left unobserved; a mark before the session's first trade has zero volume at the previous close.
+- Volume is summed with pre-market included (`BACKFILL_VOLUME_SUM` in `rs_ingest/tools/intraday_backfill.py`).
+- `suspected_split` is true for a session whose bars and daily bar differ by a split ratio, or whose price jumps by one from the previous close; nothing is to fire on those readings.
+- `intraday_backfill` holds one row per stock settled: `filled` or `empty`, and the last session asked for.
+  A rerun skips a stock filled through the last settled session and one found empty within a week, and asks every failed one again.
+  It never changes a stored reading, live or backfilled.
+- It writes no `intraday_poll` rows.
+
+To rebuild the backfilled readings, for example after a change to how volume is summed, delete them and the records and run it again, within the 207 days Schwab still holds:
+```
+psql -c "DELETE FROM intraday_reading WHERE origin = 'backfilled'"
+psql -c "TRUNCATE intraday_backfill"
 ```
 
 ### Option chains
@@ -941,7 +989,7 @@ These kinds of data cannot be fetched again:
 - The `/report` usage record (`report_use`): who used it and when.
 - User state such as paper trades, settings and roles.
   These are written by the bot and live in the same database.
-- Intraday readings (`intraday_reading` and `intraday_poll`): Schwab serves five-minute bars for only about 207 days, and no tool fills readings from them yet, so a missed poll is gone.
+- Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 207 days, and not the record of a poll, so older readings are gone for good.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.
 - Nightly earnings snapshots (`earnings_snapshot` rows with origin `nightly`): they record what Nasdaq's calendar said on each date, which cannot be fetched again; earnings is paused, so no new ones are written.
 - Option chains (`option_contract`, the morning's `option_open_interest` and the `chain_fetch` records beside them): Schwab serves only the current chain, so a missed night is gone.

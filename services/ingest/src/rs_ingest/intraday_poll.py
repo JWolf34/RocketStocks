@@ -9,7 +9,7 @@ finds the mark recorded does nothing.
 
 import logging
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from itertools import batched
 from typing import Protocol
 
@@ -50,14 +50,25 @@ class BatchQuoteSource(Protocol):
     async def quotes(self, symbols: Sequence[str]) -> QuoteBatch: ...
 
 
+def session_marks(calendar: TradingCalendar, day: date) -> list[datetime]:
+    """Every mark of the session `day`: 15 minutes after the open to the close."""
+    step = timedelta(minutes=INTRADAY_POLL_MINUTES)
+    mark = calendar.session_open(day) + step
+    close = calendar.session_close(day)
+    marks = []
+    while mark <= close:
+        marks.append(mark)
+        mark += step
+    return marks
+
+
 def due_mark(calendar: TradingCalendar, now: datetime) -> datetime | None:
     """The mark to poll at `now`, or None when none is due."""
     mark = now.replace(minute=now.minute - now.minute % INTRADAY_POLL_MINUTES, second=0, microsecond=0)
     day = eastern_day(mark)
     if now - mark > MAX_LATE or not calendar.is_session(day):
         return None
-    first = calendar.session_open(day) + timedelta(minutes=INTRADAY_POLL_MINUTES)
-    return mark if first <= mark <= calendar.session_close(day) else None
+    return mark if mark in session_marks(calendar, day) else None
 
 
 async def poll_intraday(

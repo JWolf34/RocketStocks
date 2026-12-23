@@ -70,6 +70,16 @@ def calendar():
     return ExchangeCalendar()
 
 
+class FakeFiveMinuteClient:
+    def __init__(self, response) -> None:
+        self.response = response
+        self.call = None
+
+    async def get_price_history_every_five_minutes(self, symbol, **kwargs):
+        self.call = (symbol, kwargs)
+        return self.response
+
+
 def history_of(candles, symbol="SPY"):
     return FakeResponse({"symbol": symbol, "empty": not candles, "candles": candles})
 
@@ -186,6 +196,49 @@ class TestQuoteBatch:
         data, _ = market(OAuthError(error="invalid_grant"), calendar)
         with pytest.raises(SchwabAuthError):
             await data.quotes(["SPY"])
+
+
+class TestFiveMinuteHistory:
+    def bar(self, hour: int, minute: int = 0, **overrides) -> dict:
+        begins = millis(date(2026, 7, 6), hour) + minute * 60_000
+        return {"datetime": begins, "close": 20.0, "volume": 100, **overrides}
+
+    async def history(self, candles):
+        client = FakeFiveMinuteClient(FakeResponse({"candles": candles}))
+        source = SchwabMarketData(client, ExchangeCalendar())
+        history = await source.five_minute_history("brk.b", date(2026, 7, 6), date(2026, 7, 6))
+        return client, history
+
+    async def test_asks_schwabs_spelling_for_full_eastern_days_with_extended_hours(self):
+        client, _ = await self.history([])
+
+        symbol, kwargs = client.call
+        assert symbol == "BRK/B" and kwargs["need_extended_hours_data"] is True
+        assert kwargs["start_datetime"].isoformat() == "2026-07-06T00:00:00-04:00"
+        assert kwargs["end_datetime"].isoformat() == "2026-07-06T23:59:59-04:00"
+
+    async def test_keeps_the_usable_candles_in_time_order_and_names_broken_days(self):
+        outside = self.bar(10) | {"datetime": millis(date(2026, 7, 2), 10)}
+
+        _, history = await self.history([self.bar(11), self.bar(10), self.bar(10), outside, self.bar(0) | {"datetime": 0}])
+
+        assert [bar.start.hour for bar in history.bars] == [14, 15]  # UTC
+        assert history.broken_days == frozenset()
+
+        _, history = await self.history([self.bar(10), self.bar(11, volume=None), self.bar(12, close=0)])
+
+        assert len(history.bars) == 1
+        assert history.broken_days == {date(2026, 7, 6)}
+
+    async def test_non_ok_status_raises_with_status_code(self):
+        client = FakeFiveMinuteClient(FakeResponse({}, status_code=429))
+
+        with pytest.raises(SchwabResponseError) as error:
+            await SchwabMarketData(client, ExchangeCalendar()).five_minute_history(
+                "SPY", date(2026, 7, 6), date(2026, 7, 6)
+            )
+
+        assert error.value.status_code == 429
 
 
 class TestDailyHistoryRequest:
