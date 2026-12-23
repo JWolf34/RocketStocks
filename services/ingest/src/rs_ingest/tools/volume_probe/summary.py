@@ -3,9 +3,9 @@
 No symbols, prices or volumes, so the output can be pasted into an issue. It reads whatever
 a run (or a partial run) left and says what is missing.
 
-The volume curve is the median, over stock-days, of the share of the daily bar's volume that
+A volume curve is the median, over stock-days, of the share of the daily bar's volume that
 the five-minute bars had reached by each 15-minute mark. Marks are placed by the share of the
-session elapsed. SPY is compared live but is not part of the curve.
+session elapsed. SPY is compared live but is not part of a curve.
 """
 
 import statistics
@@ -41,8 +41,14 @@ MARK = timedelta(minutes=15)
 FULL_SESSION = timedelta(hours=6, minutes=30)
 # A median ratio this close to 1 counts as the two counting volume the same way.
 AGREES_WITHIN = 0.02
-# Size groups whose stocks a Volume surge could be about; the overall curve is theirs.
-CURVE_GROUPS = tuple(name for name, least in SIZE_GROUPS if least >= 1e6)
+EVERY_SIZE = tuple(name for name, _ in SIZE_GROUPS)
+# Size groups whose stocks a Volume surge could be about.
+TRIGGER_GROUPS = tuple(name for name, least in SIZE_GROUPS if least >= 1e6)
+# The curves offered in code form: what each is called, the size groups in it, and what it covers.
+CURVES = (
+    ("all sizes", EVERY_SIZE, "every sampled stock, those under $1M included"),
+    ("$1M and over", TRIGGER_GROUPS, "the Trigger's floor; stocks under $1M left out"),
+)
 
 LIVE_SUMS = ("regular hours", "with extended hours")
 DAY_SUMS = ("regular hours", "regular and the bar at the close", "pre-market and regular", "all extended hours")
@@ -86,13 +92,18 @@ class _Histories:
     shares: dict[str, dict[tuple[str, bool], list[list[float]]]] = field(
         default_factory=lambda: {name: {} for name in LIVE_SUMS}
     )
-    # The sessions and stocks of the curve's size groups.
-    full_days: set[date] = field(default_factory=set)
-    half_days: set[date] = field(default_factory=set)
-    curve_stocks: set[str] = field(default_factory=set)
+    # The sessions and stocks behind the rows, per (size group, half day).
+    days: dict[tuple[str, bool], set[date]] = field(default_factory=dict)
+    stocks: dict[tuple[str, bool], set[str]] = field(default_factory=dict)
 
     def rows(self, summed: str, groups: Sequence[str], *, half: bool) -> list[list[float]]:
         return [row for group in groups for row in self.shares[summed].get((group, half), [])]
+
+    def curve_days(self, groups: Sequence[str], *, half: bool) -> set[date]:
+        return set[date]().union(*(self.days.get((group, half), set()) for group in groups))
+
+    def stock_count(self, groups: Sequence[str], *, half: bool) -> int:
+        return sum(len(self.stocks.get((group, half), ())) for group in groups)
 
 
 def _spreads(rows: list[list[float]]) -> list[str]:
@@ -209,10 +220,8 @@ class _Summary:
                     continue
                 opens, closes = session
                 half = closes - opens < FULL_SESSION
-                if groups[symbol] in CURVE_GROUPS:
-                    (kept.half_days if half else kept.full_days).add(day)
-                    if not half:
-                        kept.curve_stocks.add(symbol)
+                kept.days.setdefault((groups[symbol], half), set()).add(day)
+                kept.stocks.setdefault((groups[symbol], half), set()).add(symbol)
                 marks = [opens + MARK * n for n in range(1, (closes - opens) // MARK + 1)]
                 for name, first in zip(LIVE_SUMS, (opens, None), strict=True):
                     counted = [b for b in bars if first is None or b.start >= first]
@@ -335,42 +344,51 @@ class _Summary:
     def curves(self, kept: _Histories, live: str | None) -> None:
         chosen = live or LIVE_SUMS[0]
         self._add("", "Share of the daily bar's volume traded by each mark (median over stock-days)")
-        rows = kept.rows(chosen, CURVE_GROUPS, half=False)
-        if not rows:
-            self._add("  no stock-days of $1M and over captured")
+        built = {label: kept.rows(chosen, groups, half=False) for label, groups, _ in CURVES}
+        if not any(built.values()):
+            self._add("  no stock-days captured")
             return
-        stocks = len(kept.curve_stocks)
-        days = kept.full_days
-        self._add(
-            f"  Full days: {len(days)} sessions, {min(days)} to {max(days)}; "
-            f"{len(rows)} stock-days of $1M and over ({stocks} stocks)"
-        )
-        curve = _medians(rows)
+        for label, groups, _ in CURVES:
+            if rows := built[label]:
+                days = kept.curve_days(groups, half=False)
+                self._add(
+                    f"  Full days, {label}: {len(days)} sessions, {min(days)} to {max(days)}; "
+                    f"{len(rows)} stock-days ({kept.stock_count(groups, half=False)} stocks)"
+                )
         other = LIVE_SUMS[1 - LIVE_SUMS.index(chosen)]
-        every_size = tuple(name for name, _ in SIZE_GROUPS)
-        columns = {"$1M and over": _spreads(rows)}
-        columns[f"$1M and over, {other}"] = _spreads(kept.rows(other, CURVE_GROUPS, half=False))
-        columns["all sizes"] = _spreads(kept.rows(chosen, every_size, half=False))
-        for name in every_size:
-            if found := kept.rows(chosen, (name,), half=False):
-                columns[name] = _spreads(found)
+        columns = {
+            "$1M and over": kept.rows(chosen, TRIGGER_GROUPS, half=False),
+            f"$1M and over, {other}": kept.rows(other, TRIGGER_GROUPS, half=False),
+            "all sizes": built["all sizes"],
+        }
+        columns |= {name: kept.rows(chosen, (name,), half=False) for name in EVERY_SIZE}
+        cells = {name: _spreads(rows) for name, rows in columns.items() if rows}
         why = "the sum that agrees best with the live quote" if live else "no live comparison to choose by"
         self._add(
             f"  Summed: {chosen} ({why}); each cell is median (p25-p75)",
-            f"  elapsed | {' | '.join(columns)}",
+            f"  elapsed | {' | '.join(cells)}",
         )
-        for index in range(len(curve)):
-            cells = " | ".join(cells[index] for cells in columns.values())
-            self._add(f"  {(index + 1) / len(curve):7.3f} | {cells}")
-        self._half_days(kept.rows(chosen, CURVE_GROUPS, half=True), kept.half_days, curve)
-        self._code(curve, chosen, stocks, len(rows), days)
+        marks = len(cells["all sizes"])
+        for index in range(marks):
+            row = " | ".join(column[index] for column in cells.values())
+            self._add(f"  {(index + 1) / marks:7.3f} | {row}")
+        for label, groups, _ in CURVES:
+            if rows := built[label]:
+                self._half_days(label, kept, chosen, groups, _medians(rows))
+        self._code(kept, chosen, built)
 
-    def _half_days(self, rows: list[list[float]], days: set[date], curve: list[float]) -> None:
-        self._add("", "Half days, against the full-day curve at the same share of the session elapsed")
+    def _half_days(
+        self, label: str, kept: _Histories, summed: str, groups: Sequence[str], curve: list[float]
+    ) -> None:
+        self._add("", f"Half days, {label}, against its full-day curve at the same share of the session elapsed")
+        rows = kept.rows(summed, groups, half=True)
         if not rows:
             self._add("  none in the history")
             return
-        self._add(f"  {len(days)} sessions, {len(rows)} stock-days", "  elapsed | half days, full-day curve")
+        self._add(
+            f"  {len(kept.curve_days(groups, half=True))} sessions, {len(rows)} stock-days",
+            "  elapsed | half days, full-day curve",
+        )
         spreads = _spreads(rows)
         points = [(0.0, 0.0), *_points(curve)]
         full = np.interp(
@@ -381,17 +399,26 @@ class _Summary:
         for index, (half, whole) in enumerate(zip(spreads, full, strict=True)):
             self._add(f"  {(index + 1) / len(spreads):7.3f} | {half}, {_percent(whole)}")
 
-    def _code(self, curve: list[float], summed: str, stocks: int, stock_days: int, days: set[date]) -> None:
-        self._add(
-            "",
-            "Curve in code form:",
-            f"# Volume probe: {stock_days} stock-days of {stocks} stocks of $1M and over, "
-            f"{min(days)} to {max(days)}, {summed}.",
-            "# (share of the session elapsed, share of the day's volume traded by then)",
-            "VOLUME_CURVE: tuple[tuple[float, float], ...] = (",
-            *(f"    ({elapsed:.4f}, {share:.4f})," for elapsed, share in _points(curve)),
-            ")",
-        )
+    def _code(self, kept: _Histories, summed: str, built: dict[str, list[list[float]]]) -> None:
+        self._add("", "Curves in code form, one per coverage; the code takes one of them.")
+        if missing := [label for label, rows in built.items() if not rows]:
+            self._add(f"Only one can be built: no stock-days captured for the {', '.join(missing)} curve.")
+        elif not kept.rows(summed, tuple(set(EVERY_SIZE) - set(TRIGGER_GROUPS)), half=False):
+            self._add("No stock-days under $1M were captured, so the two curves are the same.")
+        for label, groups, covers in CURVES:
+            if not (rows := built[label]):
+                continue
+            days = kept.curve_days(groups, half=False)
+            self._add(
+                "",
+                f"# Volume probe, {label} ({covers}):",
+                f"# {len(rows)} stock-days of {kept.stock_count(groups, half=False)} stocks, "
+                f"{min(days)} to {max(days)}, {summed}.",
+                "# (share of the session elapsed, share of the day's volume traded by then)",
+                "VOLUME_CURVE: tuple[tuple[float, float], ...] = (",
+                *(f"    ({elapsed:.4f}, {share:.4f})," for elapsed, share in _points(_medians(rows))),
+                ")",
+            )
 
 
 def _shares_by(bars: Sequence[Candle], marks: Sequence[datetime], total: int) -> list[float]:

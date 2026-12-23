@@ -6,7 +6,7 @@ daily bar is everything up to and including the close, its quote volume everythi
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -25,6 +25,8 @@ CALENDAR = ExchangeCalendar()
 SESSION = date(2026, 10, 28)
 HALF_DAY = date(2025, 11, 28)
 PRICE = 10.0
+# Shares in each pre-market bar of the day's shape, for a scale that trades another one.
+PRE_MARKET: dict[int, int] = {}
 BAR = timedelta(minutes=5)
 # Times the day's shape, which at PRICE puts a stock in each size group.
 SCALES = {"TINY": 1, "SMALL": 20, "MID.A": 200, "BIG": 2000, "SPY": 2000}
@@ -40,7 +42,7 @@ def day_bars(day: date, scale: int) -> list[tuple[datetime, int]]:
     start, end = at(7, day=day), at(20, day=day)
     bars = []
     while start < end:
-        volume = 10 if start < opens else 100 if start < closes else 1000 if start == closes else 1
+        volume = PRE_MARKET.get(scale, 10) if start < opens else 100 if start < closes else 1000 if start == closes else 1
         bars.append((start, volume * scale))
         start += BAR
     return bars
@@ -231,6 +233,12 @@ def at_fixture() -> Any:
 
     make.parse = datetime.fromisoformat  # type: ignore[attr-defined]
     return make
+
+
+@pytest.fixture
+def pre_market() -> Iterator[dict[int, int]]:
+    yield PRE_MARKET
+    PRE_MARKET.clear()
 
 
 @pytest.fixture

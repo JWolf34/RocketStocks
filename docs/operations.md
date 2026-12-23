@@ -795,7 +795,9 @@ It needs a current Schwab sign-in and a stored Universe, not stored daily bars.
    docker rm -f volume-probe
    ```
 3. Print the summary, and paste it into the operator ticket.
-   It holds counts, times, shares and ratios only, and ends with the curve as the code will take it.
+   It holds counts, times, shares and ratios only, and ends with two curves in the form the code will take: all sizes, and $1M and over (the Trigger's floor, leaving out stocks under $1M), each labelled with what it covers.
+   The code takes one of them: say which on the operator ticket.
+   When the captured data can only build one, the output says so.
    ```
    $COMPOSE run --rm --no-deps --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe ingest python -m rs_ingest.tools.volume_probe summary /probe
    ```
