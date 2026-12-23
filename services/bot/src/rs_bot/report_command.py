@@ -38,7 +38,7 @@ class ReportCommand:
         clock: Clock,
         counters: dict[str, int],
         *,
-        calendar: TradingCalendar | None = None,
+        calendar: TradingCalendar,
     ) -> None:
         self._session_factory = session_factory
         self._clock = clock

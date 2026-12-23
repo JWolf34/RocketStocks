@@ -70,6 +70,8 @@ from rs_sources.calendar import ExchangeCalendar
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)  # Monday, 10:00 Eastern
 LAST = date(2026, 12, 18)  # the Friday before
 FETCHED = datetime(2026, 12, 18, 23, 0, tzinfo=UTC)
+# NOW is in a session and most tests store no intraday reading, so Price and Volume end with this.
+NO_POLL = "\nToday (Mon Dec 21): no reading, no poll has run"
 
 
 def sessions(count: int, end: date = LAST) -> list[date]:
@@ -230,7 +232,7 @@ async def report(
 ) -> dict:
     """What `/report ticker` answered, having checked that only the caller sees it."""
     interaction = Interaction()
-    command = ReportCommand(session_factory, FixedClock(now), new_counters() if counters is None else counters)
+    command = ReportCommand(session_factory, FixedClock(now), new_counters() if counters is None else counters, calendar=ExchangeCalendar())
     await command.run(interaction, ticker)
     (first, deferred), (second, sent) = interaction.calls
     assert (first, deferred) == ("defer", {"ephemeral": True, "thinking": True})
@@ -274,13 +276,13 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
         "Past surges",
     ]
     price = section(sent, "Price")[1]
-    table = price.split("\n")
+    table = price.removesuffix(NO_POLL).split("\n")
     assert table[0] == table[-1] == "```"
     assert table[1].split() == ["move", "vs", "SPY", "x", "typical"]
     assert table[2].split() == ["1d", "+3.0%", "+2.0%", "1.3x"]
     assert [row.split()[0] for row in table[3:5]] == ["5d", "20d"]
     assert max(len(row) for row in table) <= 32  # a phone's code block
-    assert section(sent, "Volume")[1] == "18.4M shares, 3.1x its normal 5.9M"
+    assert section(sent, "Volume")[1] == "18.4M shares, 3.1x its normal 5.9M" + NO_POLL
     text = str(sent["embed"].to_dict())
     assert "Unusual" not in text
     assert sent["file"].fp.read().startswith(b"\x89PNG") and sent["embed"].image.url is None
@@ -308,8 +310,8 @@ async def test_a_stock_with_nothing_stored_says_so_in_every_section(universe):
     sent = await report(universe, "ABCD")
     assert fields(sent) == {
         "Popularity": "No Popularity is stored for this stock.",
-        "Price": "No daily bars are stored for this stock.",
-        "Volume": "No daily bars are stored for this stock.",
+        "Price": "No daily bars are stored for this stock." + NO_POLL,
+        "Volume": "No daily bars are stored for this stock." + NO_POLL,
         "Options": "No options chain is stored for this stock.",
         "Past surges": "No past surge is stored.",
     }
@@ -325,7 +327,7 @@ async def test_too_little_history_is_named_for_each_number(universe):
     assert price.split("\n")[3].split() == ["5d", "n/a", "n/a", "n/a"]
     assert "1d x typical n/a: under 120 earlier sessions to say what is typical" in price
     assert "5d, 20d move n/a: too few sessions stored" in price
-    assert section(sent, "Volume")[1] == "5.9M shares; too little history to say what's normal"
+    assert section(sent, "Volume")[1] == "5.9M shares; too little history to say what's normal" + NO_POLL
     assert "+0.0%" not in price
 
 
@@ -353,7 +355,7 @@ async def test_a_suspected_unadjusted_split_is_not_shown_as_a_move(universe):
 
     assert "1d, 5d, 20d move n/a: suspected unadjusted split" in section(sent, "Price")[1]
     assert "-50" not in section(sent, "Price")[1]
-    assert section(sent, "Volume")[1] == "5.9M shares; its normal is n/a: suspected unadjusted split"
+    assert section(sent, "Volume")[1] == "5.9M shares; its normal is n/a: suspected unadjusted split" + NO_POLL
 
 
 async def test_spys_own_report_shows_its_moves_and_no_benchmark(universe):
@@ -377,7 +379,7 @@ async def test_nothing_newer_than_the_as_of_time_is_read(universe):
     )
     await store_universe(universe, {"ABCD": "Renamed Later"}, day=NOW.date())
 
-    built = await rs_bot.report.build_report(universe, "ABCD", NOW, counters=new_counters())
+    built = await rs_bot.report.build_report(universe, "ABCD", NOW, counters=new_counters(), calendar=ExchangeCalendar())
     after = await report(universe, "ABCD", now=evening)
 
     assert built.embed.title == "ABCD · Example Corp"
@@ -406,7 +408,7 @@ async def test_the_ticker_is_not_logged_for_a_report_that_succeeds(universe, cap
 
     with caplog.at_level(logging.INFO):
         await report(universe, "abcd")
-        await ReportCommand(universe, FixedClock(NOW), new_counters()).suggest("abcd")
+        await ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).suggest("abcd")
 
     assert "abcd" not in caplog.text.lower()
 
@@ -434,7 +436,7 @@ async def test_suggestions_put_symbol_matches_before_company_names(session_facto
             "BRK.B": "Sample Holdings",
         },
     )
-    command = ReportCommand(session_factory, FixedClock(NOW), new_counters())
+    command = ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar())
 
     found = await command.suggest("cat")
 
@@ -449,7 +451,7 @@ async def test_suggestions_stop_at_25_and_come_from_the_latest_universe(session_
     await store_universe(session_factory, {"AOLD": "Gone"}, day=date(2026, 12, 17))
     await store_universe(session_factory, {f"A{n:02}": "N" * 200 for n in range(30)})
 
-    found = await ReportCommand(session_factory, FixedClock(NOW), new_counters()).suggest("a")
+    found = await ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).suggest("a")
 
     assert [c.value for c in found] == [f"A{n:02}" for n in range(25)]
     assert max(len(c.name) for c in found) == 100
@@ -461,7 +463,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         tree,
         flow=SchwabAuthFlow(universe),
         pings=PingRoles(universe),
-        reports=ReportCommand(universe, FixedClock(NOW), new_counters()),
+        reports=ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         admin_user_id=None,
     )
     command = tree.get_command("report")
@@ -673,7 +675,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
 
     interaction = Refusing()
 
-    await ReportCommand(universe, FixedClock(NOW), new_counters()).run(interaction, "ABCD")
+    await ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).run(interaction, "ABCD")
 
     _, (_, sent) = interaction.calls  # the defer and one answer
     assert "file" not in sent and sent["ephemeral"] is True
@@ -736,7 +738,7 @@ async def test_a_double_tap_shares_once(universe):
 
 async def test_the_button_goes_away_before_discords_limit(universe):
     interaction = Interaction()
-    await ReportCommand(universe, FixedClock(NOW), new_counters()).run(interaction, "ABCD")
+    await ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).run(interaction, "ABCD")
     view = interaction.calls[1][1]["view"]
 
     await view.on_timeout()
@@ -759,7 +761,7 @@ async def test_the_untracked_and_no_universe_answers_have_no_button_and_are_no_u
 async def test_each_report_shown_is_one_row_and_sharing_marks_it(universe):
     later = NOW + timedelta(minutes=5)
     first = await report(universe, "ABCD")
-    command = ReportCommand(universe, FixedClock(later), new_counters())
+    command = ReportCommand(universe, FixedClock(later), new_counters(), calendar=ExchangeCalendar())
     other = Interaction(member=8)
     await command.run(other, "BRK.B")
 
@@ -1146,7 +1148,7 @@ async def test_a_normal_volume_of_no_shares_has_no_multiple(universe):
 
     sent = await report(universe, "ABCD")
 
-    assert section(sent, "Volume")[1] == "1.0K shares; its normal is no shares at all, so there is no multiple"
+    assert section(sent, "Volume")[1] == "1.0K shares; its normal is no shares at all, so there is no multiple" + NO_POLL
 
 
 # -- options activity --------------------------------------------------------------------------
@@ -1383,7 +1385,8 @@ async def test_a_thread_report_has_the_options_section(universe):
     await store_chain(universe, SESSION, chain_of_the_session())
 
     built = await rs_bot.report.build_report(
-        universe, "ABCD", NOW, counters=new_counters(), at_alert=("Price at the Alert", "$25.00")
+        universe, "ABCD", NOW, counters=new_counters(), at_alert=("Price at the Alert", "$25.00"),
+        calendar=ExchangeCalendar(),
     )
 
     assert [f.name.split(" (")[0] for f in built.embed.fields] == [

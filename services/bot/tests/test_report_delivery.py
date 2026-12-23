@@ -55,6 +55,7 @@ def _worker(session_factory, fake: FakeDiscord, *, clock: FixedClock | None = No
         "health": HealthTracker("bot"),
         "counters": new_counters(),
         "retry_gap_seconds": 0,
+        "calendar": ExchangeCalendar(),
     } | overrides
     return SweepWorker(session_factory, fake, clock=clock or FixedClock(SOON), **options)
 
@@ -352,8 +353,10 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
     await stage(session_factory)
     fake = FakeDiscord()
 
-    # The staged Alert is hit at the real time, so the clock is the real one's near past.
-    await _worker(session_factory, fake, clock=FixedClock(datetime.now(UTC))).sweep()
+    # The staged Alert is hit at the real time, so the clock is the real one's near past. No day
+    # is a session, or whether the run is in market hours would change the Report.
+    closed = SimpleNamespace(is_session=lambda day: False)
+    await _worker(session_factory, fake, clock=FixedClock(datetime.now(UTC)), calendar=closed).sweep()
 
     (report,) = fake.reports
     assert report.embed.title.startswith("TEST-")
@@ -738,7 +741,7 @@ async def test_a_thread_report_shows_the_reading_at_its_alerts_time(session_fact
     await _insert(session_factory, _surge_alert().model_copy(update={"triggered_at": hit}))
     fake = FakeDiscord()
 
-    worker = _worker(session_factory, fake, clock=FixedClock(later + timedelta(minutes=5)), calendar=ExchangeCalendar())
+    worker = _worker(session_factory, fake, clock=FixedClock(later + timedelta(minutes=5)))
     await worker.sweep()
 
     (report,) = fake.reports

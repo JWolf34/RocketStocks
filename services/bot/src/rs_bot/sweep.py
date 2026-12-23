@@ -93,7 +93,7 @@ class SweepWorker:
         retry_gap_seconds: float | None = None,
         counters: dict[str, int] | None = None,
         roles: GuildRoles | None = None,
-        calendar: TradingCalendar | None = None,
+        calendar: TradingCalendar,
     ) -> None:
         self._session_factory = session_factory
         self._sender = sender

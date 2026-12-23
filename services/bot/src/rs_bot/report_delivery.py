@@ -57,7 +57,7 @@ class ReportDelivery:
         counters: dict[str, int],
         wake: asyncio.Event,
         stopping: asyncio.Event,
-        calendar: TradingCalendar | None = None,
+        calendar: TradingCalendar,
     ) -> None:
         self._session_factory = session_factory
         self._sender = sender

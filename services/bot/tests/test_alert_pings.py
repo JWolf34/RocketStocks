@@ -15,6 +15,7 @@ from rs_bot.testing import surge_alert as _surge_alert
 from rs_domain import POPULARITY_SURGE, Alert
 from rs_observability import HealthTracker, OpsSettings, configure_ops
 from rs_persistence import AlertRepository, TriggerRoleRepository
+from rs_sources.calendar import ExchangeCalendar
 
 ROLE = 501
 
@@ -27,7 +28,7 @@ def _worker(session_factory, fake: FakeDiscord, roles: FakeRoles | None, **overr
         "counters": new_counters(),
         "retry_gap_seconds": 0,
     } | overrides
-    return SweepWorker(session_factory, fake, roles=roles, **options)
+    return SweepWorker(session_factory, fake, roles=roles, calendar=ExchangeCalendar(), **options)
 
 
 async def _insert(session_factory, *alerts: Alert) -> list[int]:

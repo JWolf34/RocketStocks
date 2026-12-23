@@ -8,7 +8,7 @@ are read once for their section, the chart's marks and the Track record.
 
 Price and Volume each add a line on the session under way, from the latest intraday reading
 at or before the as-of time: from the first mark of a session until that session's daily bar
-is stored, and never on another day. Without a trading calendar there are no such lines.
+is stored, and never on another day.
 
 Every way of sending one goes through `send_with_fallback`, so a refused chart never costs
 the text.
@@ -158,15 +158,15 @@ async def _today(
     session: AsyncSession,
     symbol: str,
     as_of: datetime,
-    calendar: TradingCalendar | None,
+    calendar: TradingCalendar,
     stock: tuple[StoredDailyBar, ...],
 ) -> _Today | str | None:
     """The reading to show, or the line saying why a due one is missing. None when a Report has
     nothing to say: not a session day, before its first reading, or its daily bar (among
     `stock`'s) is stored."""
     day = eastern_day(as_of)
-    marks = () if calendar is None else session_marks(calendar, day)
-    if calendar is None or not marks or as_of < marks[0] or any(bar.session_date == day for bar in stock):
+    marks = session_marks(calendar, day)
+    if not marks or as_of < marks[0] or any(bar.session_date == day for bar in stock):
         return None
     reading = await latest_reading(session, symbol, as_of)
     if reading is None:
@@ -184,7 +184,7 @@ async def _today(
 
 
 async def _price(
-    session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar | None
+    session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar
 ) -> _Field:
     stock, benchmark = await _bars(session, symbol, as_of)
     is_benchmark = symbol == BENCHMARK
@@ -201,7 +201,7 @@ async def _price(
 
 
 async def _volume(
-    session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar | None
+    session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar
 ) -> _Field:
     stock, benchmark = await _bars(session, symbol, as_of)
     today = await _today(session, symbol, as_of, calendar, stock)
@@ -293,7 +293,7 @@ async def build_report(
     as_of: datetime,
     *,
     counters: dict[str, int],
-    calendar: TradingCalendar | None = None,
+    calendar: TradingCalendar,
     at_alert: tuple[str, str] | None = None,
     footer: str | None = None,
 ) -> Report:
