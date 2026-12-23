@@ -19,13 +19,14 @@ started, so every pass first Tombstones what earlier sessions of it left unrecor
 429 or a failure stopped, the sessions the daemon was down for), looking back a month: a fetch
 record explains every optionable underlying of every session.
 
-The evening pass stores each whole contract for the session. It starts when the session's evening
+The evening pass stores each contract for the session, without its open interest: Schwab sends 0
+for most contracts from about 18:10 ET, and a stored 0 cannot be told from a real one. It starts when the session's evening
 does (18:05 ET) and is owed until 19:00 ET, before Schwab resets the session's volume to zero
 (between 19:00 and 21:00 ET). The morning pass runs the same
 ladder from 07:00 ET, once Schwab's open interest has settled, on each trading day's morning,
 and stores only each contract's open interest, named by the session it settled for (the last
-session before the morning) in its own table; its deadline is that morning's open. A failed
-morning loses nothing, because the evening pass carries the same open interest a session later.
+session before the morning) in its own table; its deadline is that morning's open. It is
+the only source of open interest, so a missed morning is a gap that cannot be refilled.
 
 Several underlyings are in flight at once, each worker fetching one underlying through the ladder
 and storing it before taking the next, so the pass runs at the shared budget and not at the pace of
@@ -133,6 +134,8 @@ class _PastDeadline(Exception):
 class _Fetched:
     status: FetchStatus
     contracts: tuple[OptionContract, ...] = ()
+    # One for each of the contracts.
+    open_interest: tuple[OpenInterest, ...] = ()
     attempts: int = 0
     past_deadline: bool = False
 
@@ -349,7 +352,7 @@ class _Ladder:
         try:
             whole = await self._request(symbol, None, None)
             if whole is not None:
-                return _fetched(whole.contracts, self._attempts)
+                return _fetched([whole], self._attempts)
             parts: list[OptionChain] = []
             for start, end in expiry_ranges(self._session):
                 part = await self._request(symbol, start, end)
@@ -361,9 +364,7 @@ class _Ladder:
             return _Fetched(FetchStatus.REJECTED, attempts=self._attempts)
         except _PastDeadline:
             return _Fetched(FetchStatus.FAILED, attempts=self._attempts, past_deadline=True)
-        # Ranges never overlap, but a repeated option symbol must not fail the whole underlying's store.
-        merged = {c.option_symbol: c for part in parts for c in part.contracts}
-        return _fetched(tuple(merged.values()), self._attempts)
+        return _fetched(parts, self._attempts)
 
     async def _request(self, symbol: str, start: date | None, end: date | None) -> OptionChain | None:
         """One request of the ladder, tried again once; None when both tries failed."""
@@ -395,9 +396,12 @@ class _Ladder:
         return None
 
 
-def _fetched(contracts: Sequence[OptionContract], attempts: int) -> _Fetched:
+def _fetched(parts: Sequence[OptionChain], attempts: int) -> _Fetched:
+    # Ranges never overlap, but a repeated option symbol must not fail the whole underlying's store.
+    contracts = {c.option_symbol: c for part in parts for c in part.contracts}
+    interest = {i.option_symbol: i for part in parts for i in part.open_interest}
     status = FetchStatus.OK if contracts else FetchStatus.EMPTY
-    return _Fetched(status, tuple(contracts), attempts)
+    return _Fetched(status, tuple(contracts.values()), tuple(interest.values()), attempts)
 
 
 async def _store(
@@ -422,7 +426,7 @@ async def _store(
         if chain_pass is ChainPass.EVENING:
             await repository.store(record, fetched.contracts)
         else:
-            await repository.store_open_interest(record, [OpenInterest.of(c) for c in fetched.contracts])
+            await repository.store_open_interest(record, fetched.open_interest)
         await db.commit()
 
 

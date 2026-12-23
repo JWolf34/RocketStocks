@@ -990,11 +990,13 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     await store_popularity(universe, listing("ABCD", [*before, NOW], rank=85, mentions=60))
     # The longest lines an options section has.
     big = [
-        contract(far, strike, side, volume=999_999, open_interest=999_999, symbol="ABCD")
+        contract(far, strike, side, volume=999_999, symbol="ABCD")
         for far, strike in ((date(2028, 1, 21), 1_234.5), (date(2028, 1, 21), 1_240.0))
         for side in ("C", "P")
     ]
     await store_chain(universe, LAST, big)
+    await settle(universe, LAST, dict.fromkeys(big, 999_999))
+    await settle(universe, DAY_BEFORE, dict.fromkeys(big, 999_999))
     days = sessions(8, date(2026, 11, 30))
     await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in days])
     for day in days:
@@ -1152,14 +1154,14 @@ EXPIRY = date(2027, 1, 15)
 
 
 def contract(
-    expiry: date, strike: float, side: str, *, symbol: str = "ABCD", volume: int = 0, open_interest: int = 0,
+    expiry: date, strike: float, side: str, *, symbol: str = "ABCD", volume: int = 0,
     bid: float = 1.0, ask: float = 1.1, price: float | None = 25.0, **overrides,
 ) -> OptionContract:
     values = {
         "underlying": symbol, "option_symbol": f"{symbol:<6}{expiry:%y%m%d}{side}{int(strike * 1000):08}",
         "expiry": expiry, "strike": strike, "put_call": side, "bid": bid, "ask": ask, "last": 0.0,
         "mark": 0.0, "bid_size": 1, "ask_size": 1, "last_size": 0, "volume": volume,
-        "open_interest": open_interest, "quote_time": None, "trade_time": None, "iv": None, "delta": None,
+        "quote_time": None, "trade_time": None, "iv": None, "delta": None,
         "gamma": None, "theta": None, "vega": None, "rho": None, "underlying_price": price,
         "multiplier": 100, "expiration_type": "S", "non_standard": False,
     } | overrides
@@ -1169,33 +1171,55 @@ def contract(
 async def store_chain(
     session_factory, day: date, contracts: list[OptionContract] | None = None, *, symbol: str = "ABCD",
     status: FetchStatus | None = None, fetched_at: datetime | None = None,
-    chain_pass: ChainPass = ChainPass.EVENING,
 ) -> None:
     contracts = contracts or []
     record = ChainFetchRecord(
-        session_date=day, chain_pass=chain_pass, underlying=symbol,
+        session_date=day, chain_pass=ChainPass.EVENING, underlying=symbol,
         status=status or (FetchStatus.OK if contracts else FetchStatus.EMPTY), attempts=1,
         contract_count=len(contracts),
         fetched_at=fetched_at or datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=23),
     )
     async with session_factory() as session:
-        repository = ChainRepository(session)
-        if chain_pass is ChainPass.EVENING:
-            await repository.store(record, contracts)
-        else:
-            await repository.store_open_interest(record, [OpenInterest.of(c) for c in contracts])
+        await ChainRepository(session).store(record, contracts)
+        await session.commit()
+
+
+DAY_BEFORE = date(2026, 12, 17)
+# The mornings after the day before the session, and after the session itself (a Monday).
+SETTLED_AT = {
+    DAY_BEFORE: datetime(2026, 12, 18, 12, 30, tzinfo=UTC), SESSION: datetime(2026, 12, 21, 12, 30, tzinfo=UTC)
+}
+
+
+async def settle(
+    session_factory, day: date, held: dict[OptionContract, int] | None = None, *, status: FetchStatus = FetchStatus.OK
+) -> None:
+    """The morning pass's open interest for `day`, or its record of having none."""
+    held = held or {}
+    record = ChainFetchRecord(
+        session_date=day, chain_pass=ChainPass.MORNING, underlying="ABCD", status=status, attempts=1,
+        contract_count=len(held), fetched_at=SETTLED_AT[day],
+    )
+    rows = [OpenInterest(underlying="ABCD", option_symbol=c.option_symbol, open_interest=n) for c, n in held.items()]
+    async with session_factory() as session:
+        await ChainRepository(session).store_open_interest(record, rows)
         await session.commit()
 
 
 def chain_of_the_session() -> list[OptionContract]:
     return [
-        contract(EXPIRY, 25.0, "C", volume=4_200, open_interest=610, bid=0.80, ask=0.90),
-        contract(EXPIRY, 25.0, "P", volume=2_000, open_interest=300, bid=0.70, ask=0.75),
-        contract(EXPIRY, 30.0, "C", volume=8_200, open_interest=83_000, bid=0.05, ask=0.10),
-        contract(EXPIRY, 20.0, "P", volume=1_100, open_interest=40_000, bid=0.05, ask=0.10),
+        contract(EXPIRY, 25.0, "C", volume=4_200, bid=0.80, ask=0.90),
+        contract(EXPIRY, 25.0, "P", volume=2_000, bid=0.70, ask=0.75),
+        contract(EXPIRY, 30.0, "C", volume=8_200, bid=0.05, ask=0.10),
+        contract(EXPIRY, 20.0, "P", volume=1_100, bid=0.05, ask=0.10),
         # Expires within 7 days, so its quotes are not the priced-in move's.
-        contract(date(2026, 12, 24), 25.0, "C", volume=0, open_interest=90, bid=9.0, ask=9.1),
+        contract(date(2026, 12, 24), 25.0, "C", volume=0, bid=9.0, ask=9.1),
     ]
+
+
+def held_before() -> dict[OptionContract, int]:
+    """What the session before the chain's settled at, contract by contract."""
+    return dict(zip(chain_of_the_session(), (610, 300, 83_000, 40_000, 90), strict=True))
 
 
 async def store_history(session_factory, totals: list[int | None]) -> None:
@@ -1216,6 +1240,7 @@ async def test_the_options_section_shows_the_latest_evening_chain(universe):
     # The oldest session is past the 60 the normal is taken over.
     await store_history(universe, [10**9] + [5_500] * 60)
     await store_chain(universe, SESSION, chain_of_the_session())
+    await settle(universe, DAY_BEFORE, held_before())
 
     sent = await report(universe, "ABCD")
 
@@ -1251,36 +1276,95 @@ async def test_normal_contracts_come_from_the_observed_sessions_before(universe,
     assert (await options(universe))[1].split("\n")[1] == line
 
 
-async def test_the_settled_open_interest_replaces_the_chains_total_once_the_morning_has_it(universe):
+async def test_the_totals_are_the_session_befores_until_the_chains_own_has_settled(universe):
     chain = chain_of_the_session()
     await spy_bars(universe)
     # The stock's own stored chains stop well before: the session named is the market's.
     await store_chain(universe, date(2026, 11, 3), status=FetchStatus.EMPTY)
     await store_chain(universe, SESSION, chain)
-    settled = [c.model_copy(update={"open_interest": 1_000}) for c in chain[:4]]
-    listed_overnight = contract(EXPIRY, 35.0, "C", open_interest=0)
-    morning = datetime(2026, 12, 21, 12, 30, tzinfo=UTC)
-    await store_chain(
-        universe, SESSION, [*settled, listed_overnight], chain_pass=ChainPass.MORNING, fetched_at=morning
-    )
+    await settle(universe, DAY_BEFORE, held_before())
+    listed_overnight = contract(EXPIRY, 35.0, "C")
+    await settle(universe, SESSION, {**dict.fromkeys(chain[:4], 1_000), listed_overnight: 0})
 
-    before = (await options(universe, now=morning - timedelta(minutes=1)))[1].split("\n")
+    before = (await options(universe, now=SETTLED_AT[SESSION] - timedelta(minutes=1)))[1].split("\n")
     after = (await options(universe))[1].split("\n")
 
     assert before[2] == "Open interest (Thu Dec 17): 83,700 calls, 40,300 puts"
+    assert before[4] == "Most traded"
     assert after[2] == "Open interest (Fri Dec 18): 2,000 calls, 2,000 puts"
-    # Each contract is still compared with what its own chain carried.
-    assert after[5] == "Jan 15 $30 call   8,200 (open interest 83,000)"
+    # Each contract is still compared with what it had before the session's trades, and that is named.
+    assert after[4:6] == ["Most traded (open interest of Thu Dec 17)", "Jan 15 $30 call   8,200 (open interest 83,000)"]
 
 
-async def test_with_no_spy_bars_and_a_failed_morning_the_session_is_not_dated(universe):
-    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", open_interest=5)])
-    await store_chain(universe, SESSION, status=FetchStatus.FAILED, chain_pass=ChainPass.MORNING)
+NO_OPEN_INTEREST = [
+    (None, "n/a, the morning pass has no record of it"),
+    (FetchStatus.FAILED, "n/a, the morning pass could not fetch it"),
+    (FetchStatus.REJECTED, "n/a, the morning pass could not fetch it"),
+    (FetchStatus.EMPTY, "n/a, the morning pass saw none of these contracts"),
+]
+
+
+@pytest.mark.parametrize(("status", "why"), NO_OPEN_INTEREST)
+async def test_open_interest_the_morning_pass_does_not_have_says_why_and_is_never_zero(universe, status, why):
+    await spy_bars(universe)
+    await store_chain(universe, SESSION, chain_of_the_session())
+    if status is not None:
+        await settle(universe, DAY_BEFORE, status=status)
+
+    lines = (await options(universe))[1].split("\n")
+
+    assert lines[2] == f"Open interest (Thu Dec 17): {why}"
+    assert lines[4:] == ["Most traded", "Jan 15 $30 call   8,200", "Jan 15 $25 call   4,200", "Jan 15 $25 put   2,000"]
+
+
+@pytest.mark.parametrize(("status", "why"), NO_OPEN_INTEREST)
+async def test_the_most_traded_say_why_they_have_none_when_only_the_chains_own_session_settled(universe, status, why):
+    await spy_bars(universe)
+    await store_chain(universe, SESSION, chain_of_the_session())
+    if status is not None:
+        await settle(universe, DAY_BEFORE, status=status)
+    await settle(universe, SESSION, held_before())
+
+    lines = (await options(universe))[1].split("\n")
+
+    assert lines[2] == "Open interest (Fri Dec 18): 83,700 calls, 40,300 puts"
+    assert lines[4:6] == [f"Most traded (open interest of Thu Dec 17 {why})", "Jan 15 $30 call   8,200"]
+
+
+@pytest.mark.parametrize("status", [FetchStatus.FAILED, FetchStatus.REJECTED, FetchStatus.EMPTY])
+async def test_when_the_chains_own_morning_had_nothing_the_session_befores_totals_stay(universe, status):
+    await spy_bars(universe)
+    await store_chain(universe, SESSION, chain_of_the_session())
+    await settle(universe, DAY_BEFORE, held_before())
+    await settle(universe, SESSION, status=status)
+
+    assert (await options(universe))[1].split("\n")[2] == "Open interest (Thu Dec 17): 83,700 calls, 40,300 puts"
+
+
+async def test_a_contract_missing_from_a_good_morning_is_not_zero_and_a_real_zero_is(universe):
+    await spy_bars(universe)
+    chain = chain_of_the_session()
+    await store_chain(universe, SESSION, chain)
+    await settle(universe, DAY_BEFORE, {chain[0]: 610, chain[1]: 0})
+
+    lines = (await options(universe))[1].split("\n")
+
+    assert lines[2] == "Open interest (Thu Dec 17): 610 calls, 0 puts"
+    assert lines[5:] == [
+        "Jan 15 $30 call   8,200 (open interest n/a)",
+        "Jan 15 $25 call   4,200 (open interest 610)",
+        "Jan 15 $25 put   2,000 (open interest 0)",
+    ]
+
+
+async def test_with_no_spy_bars_the_session_before_is_not_known(universe):
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C")])
+    await settle(universe, DAY_BEFORE, {contract(EXPIRY, 25.0, "C"): 5})
 
     lines = (await options(universe))[1].split("\n")
 
     assert lines[0] == "Calls 0 · Puts 0"
-    assert lines[2] == "Open interest (the session before): 5 calls, 0 puts"
+    assert lines[2] == "Open interest (the session before): n/a, that session is not known"
     assert "Most traded" not in lines
 
 
@@ -1369,8 +1453,8 @@ async def test_an_adjusted_contract_is_marked_among_the_most_traded(universe):
     ])
 
     assert (await options(universe))[1].split("\n")[-2:] == [
-        "Jan 15 $25 call   3 (open interest 0)",
-        "Jan 15 $25 call (adjusted)   2 (open interest 0)",
+        "Jan 15 $25 call   3",
+        "Jan 15 $25 call (adjusted)   2",
     ]
 
 

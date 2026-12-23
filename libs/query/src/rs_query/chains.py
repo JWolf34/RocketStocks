@@ -18,7 +18,8 @@ from rs_persistence import ChainFetchRow, ChainRepository, OptionContractRow
 
 
 class Chain(BaseModel):
-    """One underlying's chain for one session, as the evening pass left it.
+    """One underlying's chain for one session, as the evening pass left it. It has no open
+    interest: `SettledOpenInterest` does.
 
     A `fetch.status` of `ok` or `empty` is an observation; `rejected` or `failed` is a
     Tombstone, so there are no contracts because nothing was observed.
@@ -110,13 +111,11 @@ async def evening_sessions(
 
 async def settled_open_interest_as_of(
     session: AsyncSession, underlying: str, session_date: date, as_of: datetime
-) -> tuple[OpenInterest, ...] | None:
-    """The open interest the morning pass settled for `session_date`, if it had by `as_of`;
-    None until it has, and when it observed no contracts."""
+) -> SettledOpenInterest | None:
+    """`underlying`'s settled open interest for `session_date` as known at `as_of`; None when
+    the morning pass had no record of it there by then."""
     settled = await settled_open_interest(session, underlying, session_date)
-    if settled is None or settled.fetch.status is not FetchStatus.OK or settled.fetch.fetched_at > as_of:
-        return None
-    return settled.open_interest
+    return None if settled is None or settled.fetch.fetched_at > as_of else settled
 
 
 async def _contracts_traded(session: AsyncSession, underlying: str, days: Sequence[date]) -> dict[date, int]:

@@ -1070,18 +1070,38 @@ async def test_a_morning_that_reaches_the_open_tombstones_what_is_left(session_f
     assert (report.ok, report.past_deadline) == (2, 2)
 
 
-async def test_a_missed_morning_is_never_caught_up_and_loses_nothing_the_evening_holds(session_factory):
+async def test_an_evening_chain_with_zeroed_open_interest_stores_none_beside_the_settled_morning(session_factory):
+    await _universe(session_factory, ("AAA",))
+    schwab = FakeSchwab()
+    zeroed = chain_payload("AAA")
+    for side in ("callExpDateMap", "putExpDateMap"):
+        for strikes in zeroed[side].values():
+            strikes["100.0"][0]["openInterest"] = 0
+    schwab.script["AAA"] = [zeroed]
+    await _run(session_factory, schwab)
+
+    # The evening's chain is whole, and its zeros are nowhere to be read.
+    assert await _contract_rows(session_factory, "AAA") == 6
+    assert await _open_interest(session_factory, "AAA") == []
+
+    await _run_morning(session_factory, schwab)
+
+    assert [row.open_interest for row in await _open_interest(session_factory, "AAA")] == [4000] * 6
+
+
+async def test_a_missed_morning_is_never_caught_up_and_leaves_a_gap(session_factory):
     await _universe(session_factory, ("AAA", "BBB"))
     schwab = FakeSchwab()
     await _run(session_factory, schwab)
     schwab.calls.clear()
 
-    # The daemon comes back at noon: the morning is recorded as missed, and the evening's open interest stands.
+    # The daemon comes back at noon: the morning is recorded as missed, and nothing else has its open interest.
     report = await _run_morning(session_factory, schwab, FakeClock(OPEN + timedelta(hours=2, minutes=30)))
 
     assert schwab.calls == []
     assert report.past_deadline == 2
     assert (await _morning_record(session_factory, "AAA")).status is FetchStatus.FAILED
+    assert await _open_interest(session_factory, "AAA") == []
     assert (await _record(session_factory, "AAA")).status is FetchStatus.OK
     assert await _contract_rows(session_factory, "AAA") == 6
 

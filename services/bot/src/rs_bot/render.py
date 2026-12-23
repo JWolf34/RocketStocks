@@ -25,7 +25,14 @@ from typing import Any
 
 import discord
 
-from rs_analysis.options import NoPricedIn, OptionsActivity, PricedIn
+from rs_analysis.options import (
+    NoOpenInterest,
+    NoPricedIn,
+    OpenInterestTotal,
+    OptionsActivity,
+    PricedIn,
+    TradedContract,
+)
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
 from rs_analysis.popularity import ChartData, Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
@@ -39,7 +46,6 @@ from rs_domain import (
     Alert,
     EscalationPayload,
     FactUnavailable,
-    OptionContract,
     PopularitySurgePayload,
     TrackRecord,
     eastern_day,
@@ -511,19 +517,47 @@ def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
         # A median of counts is whole or a half, and a half is shown.
         normal = f"{activity.normal:,.1f}".removesuffix(".0")
         lines.append(f"{traded}, {total / activity.normal:.1f}x its normal {normal}")
-    settled = activity.open_interest_session
-    when = "the session before" if settled is None else _day(settled)
-    interest = activity.open_interest
-    lines.append(f"Open interest ({when}): {interest.calls:,} calls, {interest.puts:,} puts")
+    lines.append(_open_interest_text(activity.open_interest))
     lines.append(_priced_in_text(activity.priced_in))
     if activity.most_traded:
-        lines.append("Most traded")
-        lines.extend(_contract_text(contract, session) for contract in activity.most_traded)
+        before = activity.open_interest_before
+        compared = not isinstance(before.total, NoOpenInterest)
+        if before == activity.open_interest:  # the line above names the session, or says why there is none
+            lines.append("Most traded")
+        else:
+            why = f" {_no_open_interest(before.total)}" if isinstance(before.total, NoOpenInterest) else ""
+            lines.append(f"Most traded (open interest of {_settled_day(before)}{why})")
+        lines.extend(_contract_text(traded, session, compared) for traded in activity.most_traded)
     return _options_name(session), _clip("\n".join(lines), MAX_VALUE)
 
 
 def _options_name(session: date | None) -> str:
     return "Options" if session is None else f"Options (session of {_day(session)})"
+
+
+def _settled_day(interest: OpenInterestTotal) -> str:
+    return "the session before" if interest.session is None else _day(interest.session)
+
+
+def _open_interest_text(interest: OpenInterestTotal) -> str:
+    total = interest.total
+    if isinstance(total, NoOpenInterest):
+        text = _no_open_interest(total)
+    else:
+        text = f"{total.calls:,} calls, {total.puts:,} puts"
+    return f"Open interest ({_settled_day(interest)}): {text}"
+
+
+def _no_open_interest(why: NoOpenInterest) -> str:
+    match why:
+        case NoOpenInterest.UNKNOWN_SESSION:
+            return "n/a, that session is not known"
+        case NoOpenInterest.NOT_STORED:
+            return "n/a, the morning pass has no record of it"
+        case NoOpenInterest.NOT_FETCHED:
+            return "n/a, the morning pass could not fetch it"
+        case NoOpenInterest.NO_CONTRACTS:
+            return "n/a, the morning pass saw none of these contracts"
 
 
 def _priced_in_text(priced: PricedIn) -> str:
@@ -542,7 +576,9 @@ def _priced_in_text(priced: PricedIn) -> str:
     return f"Priced-in move{by}: n/a, {why}"
 
 
-def _contract_text(contract: OptionContract, session: date) -> str:
+def _contract_text(traded: TradedContract, session: date, compared: bool) -> str:
+    """`compared` is false when no contract has open interest to show, which is said once above."""
+    contract = traded.contract
     expiry = f"{contract.expiry:%b} {contract.expiry.day}"
     if (contract.expiry - session).days >= 365:  # or it would read as this coming year's
         expiry += f" {contract.expiry.year}"
@@ -550,7 +586,11 @@ def _contract_text(contract: OptionContract, session: date) -> str:
     side = "call" if contract.put_call == "C" else "put"
     if contract.non_standard:  # or it would read as the standard contract at that strike
         side += " (adjusted)"
-    return f"{expiry} ${strike} {side}   {contract.volume:,} (open interest {contract.open_interest:,})"
+    text = f"{expiry} ${strike} {side}   {contract.volume:,}"
+    if not compared:
+        return text
+    held = "n/a" if traded.open_interest is None else f"{traded.open_interest:,}"
+    return f"{text} (open interest {held})"
 
 
 def past_surges_field(

@@ -665,6 +665,7 @@ The first line lifts Timescale's limit for that one statement, which may have to
 The chains are the irreplaceable part of the sweep: Schwab serves only the current chain, so a missed night cannot be fetched again.
 
 **The evening pass** fetches, for every optionable listing of the latest stored Universe, the whole chain unfiltered, and stores each contract for the session (the Eastern date of the evening) in `option_contract`.
+It stores no open interest, because Schwab sends 0 for most contracts from about 18:10 ET (`docs/reference/schwab-facts.md`).
 It starts at 18:05 ET over the latest Universe stored when it starts, which is last night's until the night's snapshot lands; it does not wait for the night's.
 Its deadline is 19:00 ET, because Schwab resets the session's volume to zero between 19:00 and 21:00 ET (`docs/reference/schwab-facts.md`).
 A chain that Schwab will not serve whole goes down a ladder: fetch, retry once, split into three expiry ranges (the last open-ended), retry each, then a Tombstone.
@@ -675,7 +676,8 @@ At the deadline a call already in flight finishes and is recorded (or is a Tombs
 
 **The morning pass** starts at 07:00 ET, once open interest has settled, runs the same ladder over the same roster and stores only open interest in `option_open_interest`, under the session it settled for (the last session before the morning).
 Its deadline is the 09:30 ET open.
-A failed morning loses nothing, because the evening sweep carries the same open interest a session later.
+The morning pass is the only source of open interest, so a missed or failed one is a gap that cannot be refilled: Schwab serves only the current value, and the evening's is mostly wrong zeros.
+A Report then says that session's open interest is not available, and why.
 
 Every pass writes one `chain_fetch` row per optionable underlying: its pass (`evening` or `morning`), session, status, attempts, contract count and fetch time.
 `ok` is a stored chain, `empty` is Schwab saying there are no contracts, `rejected` is a 400 or 404 for the symbol, and `failed` is a Tombstone (the ladder ran out, or the deadline came first).
@@ -1029,7 +1031,7 @@ These kinds of data cannot be fetched again:
 - Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 207 days, and not the record of a poll, so older readings are gone for good.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.
 - Nightly earnings snapshots (`earnings_snapshot` rows with origin `nightly`): they record what Nasdaq's calendar said on each date, which cannot be fetched again; earnings is paused, so no new ones are written.
-- Option chains (`option_contract`, the morning's `option_open_interest` and the `chain_fetch` records beside them): Schwab serves only the current chain, so a missed night is gone.
+- Option chains (`option_contract`, the morning's `option_open_interest` and the `chain_fetch` records beside them): Schwab serves only the current chain, so a missed night is gone, and so is the open interest of a missed morning.
   They are by far the largest tables; see "Disk space" before sizing a backup.
 
 Daily bars are repaired automatically (the seed from 1990 is one evening or two of calls), and Baselines, Track records and Reports are rebuilt at will.

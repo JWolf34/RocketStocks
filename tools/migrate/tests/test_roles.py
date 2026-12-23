@@ -300,8 +300,8 @@ async def test_bot_reads_the_chains_compressed_or_not_and_writes_none_of_them(ro
         )
         conn.execute(
             "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call, bid,"
-            " ask, last, mark, bid_size, ask_size, last_size, volume, open_interest)"
-            " VALUES ('2026-07-06', 'A', 'A1', '2026-07-17', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 3, 4)"
+            " ask, last, mark, bid_size, ask_size, last_size, volume)"
+            " VALUES ('2026-07-06', 'A', 'A1', '2026-07-17', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 3)"
         )
         conn.execute("INSERT INTO option_open_interest VALUES ('2026-07-06', 'A', 'A1', 5)")
         for table in ("option_contract", "option_open_interest"):
@@ -312,8 +312,8 @@ async def test_bot_reads_the_chains_compressed_or_not_and_writes_none_of_them(ro
         assert [c.volume for c in (await chain(s, "A", day)).contracts] == [3]
         (fetched,) = await evening_sessions(s, "A", read_at, limit=2)
         assert (fetched.session_date, fetched.contracts_traded) == (day, 3)
-        (settled,) = await settled_open_interest_as_of(s, "A", day, read_at)
-        assert settled.open_interest == 5
+        settled = await settled_open_interest_as_of(s, "A", day, read_at)
+        assert [row.open_interest for row in settled.open_interest] == [5]
 
     with roles.connect("bot") as conn:
         for table in ("chain_fetch", "option_contract", "option_open_interest"):

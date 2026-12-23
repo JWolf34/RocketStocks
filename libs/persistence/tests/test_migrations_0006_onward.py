@@ -1,4 +1,4 @@
-"""Migrations 0006-0029 against Timescale: the upgrade/downgrade round trip and
+"""Migrations 0006 onward against Timescale: the upgrade/downgrade round trip and
 the physical layout (hypertables, compression, constraints)."""
 
 import uuid
@@ -1012,5 +1012,78 @@ def test_0031_adds_the_backfill_tables_and_the_split_label_and_downgrade_drops_t
         assert shape() == (set(), False)
 
         command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0032_drops_the_contracts_open_interest_from_chunks_compressed_or_not(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    insert = text(
+        "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call, bid, ask,"
+        " last, mark, bid_size, ask_size, last_size, volume, open_interest, iv)"
+        " SELECT CAST(:day AS date), :underlying, 'S' || n, '2027-01-15', n, 'C', 1, 2, 1, 1, 1, 1, 1, n, n * 10, 31.5"
+        " FROM generate_series(1, 50) n"
+    )
+    later_insert = text(
+        "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call, bid, ask,"
+        " last, mark, bid_size, ask_size, last_size, volume)"
+        " VALUES (:day, 'CCC', 'S1', '2027-01-15', 1, 'C', 1, 2, 1, 1, 1, 1, 1, 5)"
+    )
+    compress = text("SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('option_contract') c")
+
+    def columns():
+        return {c["name"]: c for c in inspect(engine).get_columns("option_contract")}
+
+    def chunks():
+        with engine.connect() as conn:
+            return conn.execute(
+                text(
+                    "SELECT count(*) FILTER (WHERE is_compressed), count(*) FROM timescaledb_information.chunks"
+                    " WHERE hypertable_name = 'option_contract'"
+                )
+            ).one()
+
+    def read():
+        with engine.connect() as conn:
+            return conn.execute(
+                text(
+                    "SELECT underlying, count(*), sum(volume), sum(strike), min(iv), max(iv) FROM option_contract"
+                    " GROUP BY 1 ORDER BY 1"
+                )
+            ).all()
+
+    try:
+        command.upgrade(config, "0031")
+        with engine.begin() as conn:
+            for day in ("2026-12-08", "2026-12-15"):
+                conn.execute(insert, {"day": day, "underlying": "AAA"})
+            assert conn.execute(compress).scalar_one() == 2
+            # One chunk compressed with rows added since, and one never compressed.
+            conn.execute(insert, {"day": "2026-12-15", "underlying": "BBB"})
+            conn.execute(insert, {"day": "2026-12-22", "underlying": "BBB"})
+        before = read()
+        assert chunks() == (2, 3)
+
+        command.upgrade(config, "0032")
+        assert "open_interest" not in columns()
+        assert read() == before
+        assert chunks() == (2, 3)
+        # Old chunks still take rows and compress, and the compression policy still runs on them.
+        with engine.begin() as conn:
+            conn.execute(later_insert, {"day": "2026-12-08"})
+            assert conn.execute(compress).scalar_one() == 3
+        assert chunks() == (3, 3)
+        assert read() == [*before, ("CCC", 1, 5, 1.0, None, None)]
+
+        command.downgrade(config, "0031")
+        restored = columns()["open_interest"]
+        assert (restored["nullable"], restored["default"]) == (False, None)
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT DISTINCT open_interest FROM option_contract")).scalars().all() == [0]
+        assert read() == [*before, ("CCC", 1, 5, 1.0, None, None)]
+
+        command.upgrade(config, "head")
+        assert "open_interest" not in columns()
     finally:
         engine.dispose()

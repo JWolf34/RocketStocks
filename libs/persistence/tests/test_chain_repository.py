@@ -42,7 +42,6 @@ def _contract(underlying: str = "AAA", strike: float = 100.0, put_call: str = "C
         "ask_size": 12,
         "last_size": 1,
         "volume": 250,
-        "open_interest": 4_000,
         "quote_time": datetime(2026, 11, 9, 21, 0, tzinfo=UTC),
         "trade_time": datetime(2026, 11, 9, 20, 59, tzinfo=UTC),
         "iv": 31.5,
@@ -190,10 +189,6 @@ async def _store_morning(session_factory, record, interest=()) -> bool:
         stored = await ChainRepository(s).store_open_interest(record, interest)
         await s.commit()
     return stored
-
-
-def test_open_interest_is_taken_from_a_contract_and_keeps_nothing_else():
-    assert OpenInterest.of(_contract(open_interest=77)) == _interest(open_interest=77, symbol=_contract().option_symbol)
 
 
 async def test_the_morning_stores_open_interest_with_its_record_and_no_contract_rows(session_factory):

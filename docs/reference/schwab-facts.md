@@ -52,13 +52,28 @@ The resolution is the sampling interval, so a time below means "between the two 
 - Volume then resets to zero: between 19:00 and 20:00 ET for NVDA, AMD and MNTK, and between 20:00 and 21:00 ET for AAPL.
 - It stays zero until pre-market trades, so the morning chain does not carry the previous session's volume (at 09:15 ET 72 to 93 percent of the previous session's contracts with volume read zero).
 - So a chain carries its session's volume only if it is fetched after the close and before about 19:00 ET.
-- **Open interest** changes twice overnight.
+- **Open interest** changes twice overnight, and the evening change is mostly a reset to 0 (measured market-wide below).
 - First between 18:05 and 19:00 ET, on 21 to 44 percent of the large names' contracts and 8 to 12 of each small chain's 24.
 - Then between 06:00 and 07:00 ET (06:30 for NVDA, AMD and both small names, 07:00 for AAPL); it did not change again from 07:00 to 09:15 ET.
 - The morning value is the settled one: it overwrote part of the 19:00 change, returning OKUR to its 16:05 values and moving NVDA from 21 to 67 percent of contracts changed.
-- So the settled open interest for a session appears by 07:00 ET the next morning, and a chain fetched before 19:00 ET carries the open interest settled for the previous session.
+- So the settled open interest for a session appears by 07:00 ET the next morning.
+  Until about 18:10 ET a chain carries the open interest settled for the previous session; after that most of it reads 0.
 - **Implied volatility** and the underlying price change at every sample, overnight included (OKUR's underlying price never moved, and its volatility still changed on a third of its contracts).
 - **New contracts** were listed at 04:00 ET (50 for AAPL, 38 for NVDA, 182 for AMD); none disappeared overnight.
+
+### Open interest reads 0 in the evening
+
+Measured over the whole market on one night: the evening chains of session 2026-12-22 against the open interest the morning pass had settled for 2026-12-21, over contracts whose settled value is above 0.
+
+| Fetched (ET) | Contracts | Wrongly 0 | Equal to settled |
+| --- | --- | --- | --- |
+| 18:05 to 18:10 | 103,360 | 0.0% | 100.0% |
+| 18:10 to 18:59, in five-minute groups | 33,137 to 97,289 each | 77.2% to 81.9% | 18.1% to 22.8% |
+
+- Schwab sends the zeros, and nothing in the response tells one from a real 0.
+- Every value that was not 0 equals the settled one, so an evening chain adds nothing the previous session's morning pass does not hold.
+- SLS showed the same on 2026-12-21, on 451 of its 980 contracts.
+- Rule: take open interest from the morning pass only, and never store the evening's.
 
 ## Price history
 

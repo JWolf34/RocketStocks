@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from rs_domain import OptionContract
+from rs_domain import OpenInterest, OptionContract
 from rs_sources.schwab.client import translate_auth_errors
 from rs_sources.schwab.market_data import SchwabResponseError, response_payload
 from rs_sources.schwab.symbols import schwab_symbol
@@ -27,7 +27,8 @@ _PUT_CALL: dict[str, Literal["C", "P"]] = {"CALL": "C", "PUT": "P"}
 
 
 class OptionChain(BaseModel):
-    """A normalized chain, contracts ordered by expiry, strike and side.
+    """A normalized chain, contracts ordered by expiry, strike and side, and the open interest
+    Schwab sent with each, in the same order.
 
     `skipped` counts contracts the payload carried that could not be stored (malformed, or a
     repeat of an option symbol already seen), and `truncated` is Schwab's own flag.
@@ -38,6 +39,7 @@ class OptionChain(BaseModel):
     underlying: str
     underlying_price: float | None
     contracts: tuple[OptionContract, ...] = ()
+    open_interest: tuple[OpenInterest, ...] = ()
     skipped: int = 0
     truncated: bool = False
 
@@ -82,7 +84,7 @@ def normalize_chain(underlying: str, payload: Mapping[str, Any]) -> OptionChain:
     price = _number(payload.get("underlyingPrice"))
     underlying_price = price if price is not None and price > 0 else None
 
-    contracts: list[OptionContract] = []
+    contracts: list[tuple[OptionContract, OpenInterest]] = []
     seen: set[str] = set()
     skipped = 0
     for side in ("callExpDateMap", "putExpDateMap"):
@@ -91,17 +93,18 @@ def normalize_chain(underlying: str, payload: Mapping[str, Any]) -> OptionChain:
             raise SchwabResponseError(f"{underlying}: {side} is not a mapping")
         for expiry_key, strikes in expiries.items():
             for raw in _contracts_of(strikes):
-                contract = _contract(underlying, expiry_key, raw, underlying_price)
-                if contract is None or contract.option_symbol in seen:
+                read = _contract(underlying, expiry_key, raw, underlying_price)
+                if read is None or read[0].option_symbol in seen:
                     skipped += 1
                     continue
-                seen.add(contract.option_symbol)
-                contracts.append(contract)
-    contracts.sort(key=lambda c: (c.expiry, c.strike, c.put_call, c.option_symbol))
+                seen.add(read[0].option_symbol)
+                contracts.append(read)
+    contracts.sort(key=lambda read: (read[0].expiry, read[0].strike, read[0].put_call, read[0].option_symbol))
     return OptionChain(
         underlying=underlying,
         underlying_price=underlying_price,
-        contracts=tuple(contracts),
+        contracts=tuple(contract for contract, _ in contracts),
+        open_interest=tuple(interest for _, interest in contracts),
         skipped=skipped,
         truncated=payload.get("isChainTruncated") is True,
     )
@@ -113,12 +116,14 @@ def _contracts_of(strikes: Any) -> list[Any]:
     return [raw for group in strikes.values() for raw in (group if isinstance(group, list) else [None])]
 
 
-def _contract(underlying: str, expiry_key: str, raw: Any, underlying_price: float | None) -> OptionContract | None:
+def _contract(
+    underlying: str, expiry_key: str, raw: Any, underlying_price: float | None
+) -> tuple[OptionContract, OpenInterest] | None:
     if not isinstance(raw, Mapping):
         return None
     try:
         expiry = date.fromisoformat(str(expiry_key).split(":")[0])
-        return OptionContract(
+        contract = OptionContract(
             underlying=underlying,
             option_symbol=raw["symbol"],
             expiry=expiry,
@@ -132,7 +137,6 @@ def _contract(underlying: str, expiry_key: str, raw: Any, underlying_price: floa
             ask_size=raw["askSize"],
             last_size=raw["lastSize"],
             volume=raw["totalVolume"],
-            open_interest=raw["openInterest"],
             quote_time=_epoch_time(raw.get("quoteTimeInLong")),
             trade_time=_epoch_time(raw.get("tradeTimeInLong")),
             iv=_measure(raw.get("volatility")),
@@ -145,6 +149,9 @@ def _contract(underlying: str, expiry_key: str, raw: Any, underlying_price: floa
             multiplier=_multiplier(raw.get("multiplier")),
             expiration_type=_code(raw.get("expirationType")),
             non_standard=_flag(raw.get("nonStandard")),
+        )
+        return contract, OpenInterest(
+            underlying=underlying, option_symbol=contract.option_symbol, open_interest=raw["openInterest"]
         )
     except (KeyError, TypeError, ValueError, ValidationError):
         return None

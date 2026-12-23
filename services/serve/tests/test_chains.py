@@ -47,7 +47,6 @@ def _contract(underlying, strike=100.0, put_call="C", **changes) -> OptionContra
         "ask_size": 12,
         "last_size": 1,
         "volume": 50,
-        "open_interest": 700,
         "quote_time": datetime(2026, 7, 7, 20, 0, tzinfo=UTC),
         "trade_time": None,
         "iv": 42.5,
@@ -78,7 +77,10 @@ async def seeded(session_factory):
             await repository.store(_record(ChainPass.EVENING, underlying, session_date, count=count), contracts)
             await repository.store_open_interest(
                 _record(ChainPass.MORNING, underlying, session_date, count=count),
-                [OpenInterest.of(c) for c in contracts],
+                [
+                    OpenInterest(underlying=underlying, option_symbol=c.option_symbol, open_interest=700)
+                    for c in contracts
+                ],
             )
         for chain_pass, store in [
             (ChainPass.EVENING, repository.store),
@@ -122,6 +124,13 @@ async def test_the_chain_read(client, seeded, auth_headers):
     put, call = body["data"]["contracts"]
     assert (put["strike"], put["put_call"], call["strike"], call["put_call"]) == (100.0, "P", 110.0, "C")
     assert put == _contract("AAA", 100.0, "P").model_dump(mode="json")
+    assert "open_interest" not in put
+
+
+async def test_the_chain_route_says_where_open_interest_is(client, auth_headers):
+    paths = (await client.get("/openapi.json", headers=auth_headers)).json()["paths"]
+
+    assert "`/v1/open-interest/{underlying}`" in paths["/v1/chains/{underlying}"]["get"]["description"]
 
 
 async def test_the_open_interest_read(client, seeded, auth_headers):

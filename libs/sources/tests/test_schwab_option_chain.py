@@ -194,7 +194,6 @@ class TestNormalize:
             "ask_size": 12,
             "last_size": 1,
             "volume": 250,
-            "open_interest": 4000,
             "quote_time": datetime(2026, 11, 9, 21, 0, tzinfo=UTC),
             "trade_time": datetime(2026, 11, 9, 20, 59, tzinfo=UTC),
             "iv": 31.5,  # percent, not a fraction
@@ -208,6 +207,17 @@ class TestNormalize:
             "expiration_type": "R",
             "non_standard": False,
         }
+
+    def test_the_open_interest_is_beside_the_contracts_in_their_order(self):
+        chain = normalize_chain(
+            "AAA", chain_payload(calls=[contract(strike=105.0, openInterest=7), contract(strike=100.0, openInterest=0)])
+        )
+
+        assert [(i.underlying, i.option_symbol, i.open_interest) for i in chain.open_interest] == [
+            ("AAA", "AAA   261120C00100000", 0),
+            ("AAA", "AAA   261120C00105000", 7),
+        ]
+        assert [c.option_symbol for c in chain.contracts] == [i.option_symbol for i in chain.open_interest]
 
     @pytest.mark.parametrize("field", ["volatility", "delta", "gamma", "theta", "vega", "rho"])
     @pytest.mark.parametrize("missing", [-999, -999.0, "NaN", None, float("nan")])

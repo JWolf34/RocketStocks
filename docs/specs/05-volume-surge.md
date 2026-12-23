@@ -91,14 +91,16 @@ Next Catalyst  Earnings, estimated Feb 4
 Options (session of Mon Dec 21)
   Calls 12,400 · Puts 3,100 (80% calls)
   15,500 contracts, 2.8x its normal 5,500
-  Open interest: 84,000 calls, 41,000 puts
+  Open interest (Fri Dec 18): 84,000 calls, 41,000 puts
   Priced-in move: ±6.3% by Fri Jan 16
   Most traded
     Jan 16 $25 call   4,200 (open interest 610)
 ```
 
 - Normal contracts use the Volume definition: 60 sessions, at least 20.
-- Total open interest is what the morning pass settled for that session, or the chain's own until then, with its session named. Each of the three most traded contracts is compared with the open interest its chain carried, from before that session's trades.
+- Open interest comes from the morning pass only, because Schwab sends 0 for most contracts in the evening chains. The evening pass does not store it, and the API serves it only as the morning pass settled it.
+- Total open interest is what the morning pass settled for the chain's session, or for the session before until then. Each of the three most traded contracts is compared with what settled for the session before, from before that session's trades. The session is named.
+- When the morning pass has no record of the stock or failed for it, open interest is shown as unavailable with the reason, never as 0. A contract missing from a pass that succeeded is shown as n/a.
 - The priced-in move is the at-the-money call plus put over the stock's price, on the first expiry at least 7 days out. Missing or too-wide quotes give a reason instead.
   7 days count from the chain's session, the stock's price is the one the chain carried, and each contract is priced at the middle of its bid and ask. A leg with no bid, or an ask under its bid, is missing. The quotes are too wide when the two spreads together are more than half of the two middles together. Adjusted (non-standard) contracts are left out.
 - "No listed options" and a chain that could not be fetched are said as such.
@@ -109,7 +111,7 @@ Options (session of Mon Dec 21)
 - One new read serves a stock's intraday readings for a date range, following the existing reads: As-of times, origin, and gaps labelled. No hits, Alerts, Outcomes or Track records.
 
 ### Database, permissions and docs
-- Migrations add the readings and poll records, the withheld verdict and what the Track record needs for kinds and the rest of the day. ingest writes them; the bot gains read access to readings and chains, and `serve` to readings only.
+- Migrations add the readings and poll records, the withheld verdict and what the Track record needs for kinds and the rest of the day, and drop the evening chains' open interest. ingest writes them; the bot gains read access to readings and chains, and `serve` to readings only.
 - `docs/operations.md` gains the probe, the backfill, the settings, the off switch and the new disk figures. The probe's results go in the Schwab facts.
 
 ## Testing decisions

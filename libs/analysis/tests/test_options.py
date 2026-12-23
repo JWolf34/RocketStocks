@@ -6,7 +6,9 @@ import pytest
 
 from rs_analysis.options import (
     CallsAndPuts,
+    NoOpenInterest,
     NoPricedIn,
+    OpenInterestTotal,
     PricedIn,
     options_activity,
     priced_in_move,
@@ -20,12 +22,12 @@ LATER = date(2027, 1, 15)
 
 def contract(
     side: str, strike: float = 40.0, expiry: date = WEEK_OUT, *, bid: float = 1.0, ask: float = 1.2,
-    price: float | None = 40.0, volume: int = 0, open_interest: int = 0, non_standard: bool | None = False,
+    price: float | None = 40.0, volume: int = 0, non_standard: bool | None = False,
 ) -> OptionContract:
     return OptionContract(
         underlying="ABCD", option_symbol=f"ABCD  {expiry:%y%m%d}{side}{int(strike * 1000):08}{non_standard:d}",
         expiry=expiry, strike=strike, put_call=side, bid=bid, ask=ask, last=0.0, mark=0.0, bid_size=1,
-        ask_size=1, last_size=0, volume=volume, open_interest=open_interest, quote_time=None, trade_time=None,
+        ask_size=1, last_size=0, volume=volume, quote_time=None, trade_time=None,
         iv=None, delta=None, gamma=None, theta=None, vega=None, rho=None, underlying_price=price,
         multiplier=100, expiration_type="S", non_standard=non_standard,
     )
@@ -90,25 +92,72 @@ def test_no_expiry_far_enough_and_no_stock_price_are_said():
     assert priced_in_move(straddle(price=None), SESSION) == PricedIn(NoPricedIn.NO_STOCK_PRICE, WEEK_OUT)
 
 
-def test_the_totals_the_normal_and_the_most_traded():
-    chain = [
-        contract("C", 40.0, volume=5, open_interest=1),
-        contract("P", 40.0, volume=9, open_interest=2),
-        contract("C", 45.0, volume=7, open_interest=4),
-        contract("P", 45.0, volume=1, open_interest=8),
-        contract("C", 50.0, volume=0, open_interest=16),
-    ]
-    settled = [OpenInterest(underlying="ABCD", option_symbol=c.option_symbol, open_interest=100) for c in chain[:2]]
-    earlier = [10] * 19 + [1000]
+DAY_BEFORE = date(2026, 12, 17)
 
-    own = options_activity(SESSION, chain, settled=None, previous_session=date(2026, 12, 17), earlier_totals=earlier)
-    later = options_activity(
-        SESSION, chain, settled=settled, previous_session=date(2026, 12, 17), earlier_totals=earlier[:19]
+
+def held(contracts: list[OptionContract], *counts: int) -> list[OpenInterest]:
+    return [
+        OpenInterest(underlying="ABCD", option_symbol=c.option_symbol, open_interest=count)
+        for c, count in zip(contracts, counts, strict=True)
+    ]
+
+
+def activity(chain, *, settled=NoOpenInterest.NOT_STORED, before=NoOpenInterest.NOT_STORED, earlier=()):
+    return options_activity(
+        SESSION, chain, settled=settled, previous_session=DAY_BEFORE, settled_before=before, earlier_totals=earlier
     )
 
-    assert own.traded == CallsAndPuts(12, 10)
-    assert own.normal == 10
-    assert (own.open_interest, own.open_interest_session) == (CallsAndPuts(21, 10), date(2026, 12, 17))
-    assert [c.volume for c in own.most_traded] == [9, 7, 5]
-    assert (later.open_interest, later.open_interest_session) == (CallsAndPuts(100, 100), SESSION)
-    assert later.normal is None
+
+CHAIN = [
+    contract("C", 40.0, volume=5),
+    contract("P", 40.0, volume=9),
+    contract("C", 45.0, volume=7),
+    contract("P", 45.0, volume=1),
+    contract("C", 50.0),
+]
+
+
+def test_the_totals_and_the_normal():
+    enough = activity(CHAIN, earlier=[10] * 19 + [1000])
+
+    assert enough.traded == CallsAndPuts(12, 10)
+    assert enough.normal == 10
+    assert activity(CHAIN, earlier=[10] * 19).normal is None
+
+
+def test_open_interest_is_the_session_befores_until_the_chains_own_has_settled():
+    before = held(CHAIN, 1, 2, 4, 8, 16)
+
+    waiting = activity(CHAIN, before=before)
+    settled = activity(CHAIN, before=before, settled=held(CHAIN[:2], 100, 100))
+
+    assert waiting.open_interest == waiting.open_interest_before == OpenInterestTotal(DAY_BEFORE, CallsAndPuts(21, 10))
+    assert settled.open_interest == OpenInterestTotal(SESSION, CallsAndPuts(100, 100))
+    assert settled.open_interest_before == waiting.open_interest_before
+    # The most traded are compared with the session before's either way.
+    for read in (waiting, settled):
+        assert [(t.contract.volume, t.open_interest) for t in read.most_traded] == [(9, 2), (7, 4), (5, 1)]
+
+
+def test_a_contract_the_morning_did_not_have_has_no_open_interest_and_a_real_zero_stays():
+    read = activity(CHAIN, before=held(CHAIN[1:2], 0))
+
+    assert read.open_interest.total == CallsAndPuts(0, 0)
+    assert [t.open_interest for t in read.most_traded] == [0, None, None]
+
+
+@pytest.mark.parametrize("why", list(NoOpenInterest))
+def test_with_nothing_settled_before_the_reason_is_kept(why):
+    waiting = activity(CHAIN, before=why)
+    settled = activity(CHAIN, before=why, settled=held(CHAIN[:1], 3))
+
+    assert waiting.open_interest == waiting.open_interest_before == OpenInterestTotal(DAY_BEFORE, why)
+    assert settled.open_interest == OpenInterestTotal(SESSION, CallsAndPuts(3, 0))
+    assert settled.open_interest_before.total is why
+    assert {t.open_interest for t in settled.most_traded} == {None}
+
+
+def test_a_morning_that_shares_no_contract_with_the_chain_is_not_a_total_of_zero():
+    elsewhere = held([contract("C", 99.0)], 500)
+
+    assert activity(CHAIN, before=elsewhere).open_interest.total is NoOpenInterest.NO_CONTRACTS

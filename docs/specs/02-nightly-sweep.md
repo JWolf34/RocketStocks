@@ -16,7 +16,7 @@ The probe through ingest's own client is recorded in `docs/reference/schwab-fact
 - Tails keep the overlap split check; a tail sharing no session with the stored bars (a reused ticker) also replaces the whole history; bars of a listing that leaves the Universe are kept, and survivorship-free history waits for a vendor.
 - **Earnings** is paused and not part of this milestone (`docs/reference/earnings-calendar-block.md`): nothing schedules the calendar job, and the Alert's next Catalyst is the estimate computed from EDGAR at read time.
 - **Morning**, once open interest has settled (07:00 ET): a second pass fetches every optionable chain and stores only open interest, named by the session it settled for; its deadline is the 09:30 ET open.
-- A failed morning loses nothing: the evening sweep carries the same open interest a session later.
+- The morning pass is the only source of open interest, so a missed one is a gap that cannot be refilled: Schwab sends 0 for most contracts from about 18:10 ET, so the evening stores none.
 
 ## Records, failures, resume
 
