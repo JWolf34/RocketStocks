@@ -276,7 +276,8 @@ def _table(records: Sequence[TrackRecord]) -> str:
     columns = [_measures(record, with_unpriced=with_unpriced, with_no_size=with_no_size) for record in records]
     rows = [(name, [column[i][1] for column in columns]) for i, (name, _) in enumerate(columns[0])]
     label_width = max(len(name) for name, _ in rows)
-    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 2
+    # One space between columns: with two, a row of double-digit moves wraps on a phone.
+    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 1
     header = " " * label_width + "".join(f"{record.horizon}d".rjust(cell_width) for record in records)
     body = [name.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells) for name, cells in rows]
     return "```\n" + "\n".join([header, *body]) + "\n```"
@@ -498,9 +499,10 @@ def past_surges_field(
     rows = [("", [f"{horizon}d" for horizon in HORIZONS])]
     for surge in surges[:MAX_SURGES]:
         label = f"{surge.day:%b} {surge.day.day:>2}{' *' if surge.posted else ''}"
-        rows.append((label, [move.value if isinstance(move, NoMove) else _excess(move) for move in surge.moves]))
+        rows.append((label, [move.value if isinstance(move, NoMove) else _signed_percent(move) for move in surge.moves]))
     label_width = max(len(label) for label, _ in rows[1:])
-    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 2
+    # One space between columns, as in the Track record.
+    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 1
     table = "\n".join(
         label.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells) for label, cells in rows
     )
@@ -510,7 +512,7 @@ def past_surges_field(
     return f"Past surges ({total}, moves vs {BENCHMARK} after each)", "\n".join(lines)
 
 
-def _excess(move: float) -> str:
+def _signed_percent(move: float) -> str:
     # Whole per cents from 100 up, so a row still fits a phone.
     return f"{move * 100:+.0f}%" if abs(move) >= 0.9995 else f"{move * 100:+.1f}%"
 
@@ -521,7 +523,7 @@ def track_record_field(trigger: str, records: Sequence[TrackRecord]) -> tuple[st
 
 
 def _percent(value: float | Gap | None) -> str:
-    return f"{value * 100:+.1f}%" if isinstance(value, float) else "n/a"
+    return _signed_percent(value) if isinstance(value, float) else "n/a"
 
 
 def _dollars(price: float) -> str:
