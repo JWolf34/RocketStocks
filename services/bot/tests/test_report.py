@@ -32,7 +32,12 @@ from rs_bot.testing import FixedClock
 from rs_domain import (
     POPULARITY_SURGE,
     Alert,
+    ChainFetchRecord,
+    ChainPass,
     FactUnavailable,
+    FetchStatus,
+    OpenInterest,
+    OptionContract,
     Outcome,
     PopularityOrigin,
     PopularitySnapshot,
@@ -46,6 +51,7 @@ from rs_domain import (
 )
 from rs_persistence import (
     AlertRepository,
+    ChainRepository,
     DailyBarRepository,
     PendingAlert,
     PopularityRepository,
@@ -95,7 +101,9 @@ async def store_bars(session_factory, *rows) -> None:
         await session.commit()
 
 
-async def store_universe(session_factory, listings: dict[str, str], day: date = LAST) -> None:
+async def store_universe(
+    session_factory, listings: dict[str, str], day: date = LAST, *, unoptionable: tuple[str, ...] = ()
+) -> None:
     snapshot = UniverseSnapshot(
         snapshot_date=day,
         as_of=datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=22),
@@ -110,7 +118,7 @@ async def store_universe(session_factory, listings: dict[str, str], day: date = 
                 financial_status=None,
                 cqs_symbol=None,
                 nasdaq_symbol=None,
-                optionable=False,
+                optionable=symbol not in unoptionable,
             )
             for symbol, name in listings.items()
         ),
@@ -257,6 +265,7 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
         "Popularity",
         f"Price (closed Fri Dec 18 at ${closes[-1]:,.2f})",
         "Volume (Fri Dec 18)",
+        "Options",
         "Past surges",
     ]
     price = section(sent, "Price")[1]
@@ -296,6 +305,7 @@ async def test_a_stock_with_nothing_stored_says_so_in_every_section(universe):
         "Popularity": "No Popularity is stored for this stock.",
         "Price": "No daily bars are stored for this stock.",
         "Volume": "No daily bars are stored for this stock.",
+        "Options": "No options chain is stored for this stock.",
         "Past surges": "No past surge is stored.",
     }
 
@@ -587,7 +597,7 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatc
 
     assert "file" not in sent
     assert sent["embed"].description == "The chart is unavailable."
-    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Past surges"]
+    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past surges"]
     assert "chart of the Report on ABCD" in caplog.text
 
 
@@ -663,7 +673,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
     _, (_, sent) = interaction.calls  # the defer and one answer
     assert "file" not in sent and sent["ephemeral"] is True
     assert sent["embed"].description == "The chart is unavailable."
-    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Past surges"]
+    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past surges"]
     assert "could not attach the chart of the Report on ABCD" in caplog.text
     assert await uses(universe) == [(7, NOW, False)]
 
@@ -978,6 +988,13 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
     before = baseline_polls()
     await store_popularity(universe, listing("ABCD", [*before, NOW], rank=85, mentions=60))
+    # The longest lines an options section has.
+    big = [
+        contract(far, strike, side, volume=999_999, open_interest=999_999, symbol="ABCD")
+        for far, strike in ((date(2028, 1, 21), 1_234.5), (date(2028, 1, 21), 1_240.0))
+        for side in ("C", "P")
+    ]
+    await store_chain(universe, LAST, big)
     days = sessions(8, date(2026, 11, 30))
     await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in days])
     for day in days:
@@ -986,7 +1003,7 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     embed = (await report(universe, "ABCD"))["embed"]
 
     assert [f.name.split(" (")[0] for f in embed.fields] == [
-        "Popularity", "Price", "Volume", "Past surges", "Track record: Popularity surge",
+        "Popularity", "Price", "Volume", "Options", "Past surges", "Track record: Popularity surge",
     ]
     assert len(embed) <= 6000
     assert all(len(f.name) <= 256 and len(f.value) <= 1024 for f in embed.fields)
@@ -1125,3 +1142,257 @@ async def test_a_normal_volume_of_no_shares_has_no_multiple(universe):
     sent = await report(universe, "ABCD")
 
     assert section(sent, "Volume")[1] == "1.0K shares; its normal is no shares at all, so there is no multiple"
+
+
+# -- options activity --------------------------------------------------------------------------
+
+SESSION = LAST  # Friday, Dec 18
+EVENING = datetime(2026, 12, 18, 23, 10, tzinfo=UTC)
+EXPIRY = date(2027, 1, 15)
+
+
+def contract(
+    expiry: date, strike: float, side: str, *, symbol: str = "ABCD", volume: int = 0, open_interest: int = 0,
+    bid: float = 1.0, ask: float = 1.1, price: float | None = 25.0, **overrides,
+) -> OptionContract:
+    values = {
+        "underlying": symbol, "option_symbol": f"{symbol:<6}{expiry:%y%m%d}{side}{int(strike * 1000):08}",
+        "expiry": expiry, "strike": strike, "put_call": side, "bid": bid, "ask": ask, "last": 0.0,
+        "mark": 0.0, "bid_size": 1, "ask_size": 1, "last_size": 0, "volume": volume,
+        "open_interest": open_interest, "quote_time": None, "trade_time": None, "iv": None, "delta": None,
+        "gamma": None, "theta": None, "vega": None, "rho": None, "underlying_price": price,
+        "multiplier": 100, "expiration_type": "S", "non_standard": False,
+    } | overrides
+    return OptionContract(**values)
+
+
+async def store_chain(
+    session_factory, day: date, contracts: list[OptionContract] | None = None, *, symbol: str = "ABCD",
+    status: FetchStatus | None = None, fetched_at: datetime | None = None,
+    chain_pass: ChainPass = ChainPass.EVENING,
+) -> None:
+    contracts = contracts or []
+    record = ChainFetchRecord(
+        session_date=day, chain_pass=chain_pass, underlying=symbol,
+        status=status or (FetchStatus.OK if contracts else FetchStatus.EMPTY), attempts=1,
+        contract_count=len(contracts),
+        fetched_at=fetched_at or datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=23),
+    )
+    async with session_factory() as session:
+        repository = ChainRepository(session)
+        if chain_pass is ChainPass.EVENING:
+            await repository.store(record, contracts)
+        else:
+            await repository.store_open_interest(record, [OpenInterest.of(c) for c in contracts])
+        await session.commit()
+
+
+def chain_of_the_session() -> list[OptionContract]:
+    return [
+        contract(EXPIRY, 25.0, "C", volume=4_200, open_interest=610, bid=0.80, ask=0.90),
+        contract(EXPIRY, 25.0, "P", volume=2_000, open_interest=300, bid=0.70, ask=0.75),
+        contract(EXPIRY, 30.0, "C", volume=8_200, open_interest=83_000, bid=0.05, ask=0.10),
+        contract(EXPIRY, 20.0, "P", volume=1_100, open_interest=40_000, bid=0.05, ask=0.10),
+        # Expires within 7 days, so its quotes are not the priced-in move's.
+        contract(date(2026, 12, 24), 25.0, "C", volume=0, open_interest=90, bid=9.0, ask=9.1),
+    ]
+
+
+async def store_history(session_factory, totals: list[int | None]) -> None:
+    """One evening chain per earlier session; None is a Tombstone."""
+    for day, total in zip(sessions(len(totals), date(2026, 12, 17)), totals, strict=True):
+        if total is None:
+            await store_chain(session_factory, day, status=FetchStatus.FAILED)
+        else:
+            await store_chain(session_factory, day, [contract(EXPIRY, 25.0, "C", volume=total)] if total else [])
+
+
+async def options(session_factory, ticker: str = "ABCD", now: datetime = NOW) -> tuple[str, str]:
+    return section(await report(session_factory, ticker, now=now), "Options")
+
+
+async def test_the_options_section_shows_the_latest_evening_chain(universe):
+    await spy_bars(universe)
+    # The oldest session is past the 60 the normal is taken over.
+    await store_history(universe, [10**9] + [5_500] * 60)
+    await store_chain(universe, SESSION, chain_of_the_session())
+
+    sent = await report(universe, "ABCD")
+
+    names = [f.name for f in sent["embed"].fields]
+    assert names[names.index("Options (session of Fri Dec 18)") - 1].startswith("Volume")
+    assert fields(sent)["Options (session of Fri Dec 18)"].split("\n") == [
+        "Calls 12,400 · Puts 3,100 (80% calls)",
+        "15,500 contracts, 2.8x its normal 5,500",
+        "Open interest (Thu Dec 17): 83,700 calls, 40,300 puts",
+        "Priced-in move: ±6.3% by Fri Jan 15",
+        "Most traded",
+        "Jan 15 $30 call   8,200 (open interest 83,000)",
+        "Jan 15 $25 call   4,200 (open interest 610)",
+        "Jan 15 $25 put   2,000 (open interest 300)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("totals", "line"),
+    [
+        ([100] * 19, "300 contracts; too little history to say what's normal"),
+        ([100] * 19 + [None] * 30, "300 contracts; too little history to say what's normal"),
+        # Tombstones counted as zero would make the normal 0.
+        ([100] * 20 + [None] * 30, "300 contracts, 3.0x its normal 100"),
+        # An observed empty chain is a session with no contracts traded.
+        ([100] * 10 + [0] * 11, "300 contracts; its normal is no contracts at all, so there is no multiple"),
+    ],
+)
+async def test_normal_contracts_come_from_the_observed_sessions_before(universe, totals, line):
+    await store_history(universe, totals)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)])
+
+    assert (await options(universe))[1].split("\n")[1] == line
+
+
+async def test_the_settled_open_interest_replaces_the_chains_total_once_the_morning_has_it(universe):
+    chain = chain_of_the_session()
+    await spy_bars(universe)
+    # The stock's own stored chains stop well before: the session named is the market's.
+    await store_chain(universe, date(2026, 11, 3), status=FetchStatus.EMPTY)
+    await store_chain(universe, SESSION, chain)
+    settled = [c.model_copy(update={"open_interest": 1_000}) for c in chain[:4]]
+    listed_overnight = contract(EXPIRY, 35.0, "C", open_interest=0)
+    morning = datetime(2026, 12, 21, 12, 30, tzinfo=UTC)
+    await store_chain(
+        universe, SESSION, [*settled, listed_overnight], chain_pass=ChainPass.MORNING, fetched_at=morning
+    )
+
+    before = (await options(universe, now=morning - timedelta(minutes=1)))[1].split("\n")
+    after = (await options(universe))[1].split("\n")
+
+    assert before[2] == "Open interest (Thu Dec 17): 83,700 calls, 40,300 puts"
+    assert after[2] == "Open interest (Fri Dec 18): 2,000 calls, 2,000 puts"
+    # Each contract is still compared with what its own chain carried.
+    assert after[5] == "Jan 15 $30 call   8,200 (open interest 83,000)"
+
+
+async def test_with_no_spy_bars_and_a_failed_morning_the_session_is_not_dated(universe):
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", open_interest=5)])
+    await store_chain(universe, SESSION, status=FetchStatus.FAILED, chain_pass=ChainPass.MORNING)
+
+    lines = (await options(universe))[1].split("\n")
+
+    assert lines[0] == "Calls 0 · Puts 0"
+    assert lines[2] == "Open interest (the session before): 5 calls, 0 puts"
+    assert "Most traded" not in lines
+
+
+@pytest.mark.parametrize(
+    ("contracts", "line"),
+    [
+        (
+            [contract(EXPIRY, 25.0, "C", bid=0.0), contract(EXPIRY, 25.0, "P")],
+            "Priced-in move by Fri Jan 15: n/a, an at-the-money quote is missing",
+        ),
+        (
+            [contract(EXPIRY, 25.0, "C", bid=0.1, ask=1.0), contract(EXPIRY, 25.0, "P", bid=0.1, ask=1.0)],
+            "Priced-in move by Fri Jan 15: n/a, the at-the-money quotes are too wide",
+        ),
+        (
+            [contract(date(2026, 12, 24), 25.0, "C"), contract(date(2026, 12, 24), 25.0, "P")],
+            "Priced-in move: n/a, no expiry at least 7 days out",
+        ),
+    ],
+)
+async def test_a_priced_in_move_that_cannot_be_read_says_why(universe, contracts, line):
+    await store_chain(universe, SESSION, contracts)
+
+    assert (await options(universe))[1].split("\n")[3] == line
+
+
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [
+        (FetchStatus.FAILED, "The options chain could not be fetched."),
+        (FetchStatus.REJECTED, "The options chain could not be fetched."),
+        (FetchStatus.EMPTY, "The options chain had no contracts."),
+    ],
+)
+async def test_a_latest_chain_with_nothing_in_it_says_so_and_shows_no_zero(universe, status, text):
+    # An earlier good chain is not shown in place of the latest session's.
+    await store_history(universe, [100])
+    await store_chain(universe, SESSION, status=status)
+
+    name, value = await options(universe)
+
+    assert (name, value) == ("Options (session of Fri Dec 18)", text)
+
+
+async def test_a_stock_with_no_listed_options_says_that(universe):
+    await store_universe(universe, {"ABCD": "Example Corp"}, day=date(2026, 12, 19), unoptionable=("ABCD",))
+    await store_chain(universe, SESSION, chain_of_the_session())
+
+    assert await options(universe) == ("Options", "No listed options.")
+
+
+async def test_no_chain_fetched_after_the_as_of_time_is_read(universe):
+    await store_history(universe, [100] * 20)
+    later = NOW + timedelta(hours=8)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)], fetched_at=later)
+
+    before = await options(universe)
+    after = await options(universe, now=later)
+
+    assert before[0] == "Options (session of Thu Dec 17)"
+    assert after[0] == "Options (session of Fri Dec 18)"
+    assert "3.0x its normal 100" in after[1]
+
+
+async def test_a_session_fetched_after_the_as_of_time_does_not_count_towards_normal(universe):
+    await store_history(universe, [100] * 19)
+    late = sessions(20, date(2026, 12, 17))[0]
+    await store_chain(universe, late, [contract(EXPIRY, 25.0, "C", volume=100)], fetched_at=NOW + timedelta(hours=1))
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)])
+
+    assert "too little history" in (await options(universe))[1]
+
+
+@pytest.mark.parametrize(("totals", "line"), [([0, 1] * 10, "600.0x its normal 0.5"), ([99, 100] * 10, "3.0x its normal 99.5")])
+async def test_a_normal_of_half_a_contract_is_shown_as_it_is(universe, totals, line):
+    await store_history(universe, totals)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)])
+
+    assert (await options(universe))[1].split("\n")[1] == f"300 contracts, {line}"
+
+
+async def test_an_adjusted_contract_is_marked_among_the_most_traded(universe):
+    await store_chain(universe, SESSION, [
+        contract(EXPIRY, 25.0, "C", volume=3),
+        contract(EXPIRY, 25.0, "C", volume=2, non_standard=True, option_symbol="ABCD1"),
+    ])
+
+    assert (await options(universe))[1].split("\n")[-2:] == [
+        "Jan 15 $25 call   3 (open interest 0)",
+        "Jan 15 $25 call (adjusted)   2 (open interest 0)",
+    ]
+
+
+async def test_a_thread_report_has_the_options_section(universe):
+    await store_chain(universe, SESSION, chain_of_the_session())
+
+    built = await rs_bot.report.build_report(
+        universe, "ABCD", NOW, counters=new_counters(), at_alert=("Price at the Alert", "$25.00")
+    )
+
+    assert [f.name.split(" (")[0] for f in built.embed.fields] == [
+        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past surges",
+    ]
+
+
+async def test_an_options_section_that_fails_says_so(universe, monkeypatch, caplog):
+    await store_chain(universe, SESSION, chain_of_the_session())
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.report, "options_activity", broken)
+
+    assert await options(universe) == ("Options", "This section could not be read.")
+    assert "Options section of the Report on ABCD" in caplog.text

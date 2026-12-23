@@ -357,6 +357,7 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
         "Popularity": "No Popularity is stored for this stock.",
         "Price": "No daily bars are stored for this stock.",
         "Volume": "No daily bars are stored for this stock.",
+        "Options": "No options chain is stored for this stock.",
         "Past surges": "No past surge is stored.",
     }
 
@@ -554,7 +555,7 @@ async def test_a_thread_report_has_every_section_its_footer_and_the_chart(sessio
 
     (report,) = fake.reports
     assert [f.name for f in report.embed.fields] == [
-        "Price at the Alert", "Popularity", "Price", "Volume", "Past surges"
+        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past surges"
     ]
     assert report.embed.description is None
     assert _is_png(report.image)
