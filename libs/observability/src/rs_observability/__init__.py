@@ -9,7 +9,7 @@ from rs_observability.health import (
     SweepVerdict,
 )
 from rs_observability.hooks import install_excepthooks
-from rs_observability.logs import configure_logging, unit_of_work
+from rs_observability.logs import configure_logging, log_version, unit_of_work
 from rs_observability.metrics import (
     CallableGaugeCollector,
     DictCounterCollector,
@@ -32,6 +32,7 @@ __all__ = [
     "configure_logging",
     "configure_ops",
     "install_excepthooks",
+    "log_version",
     "notify_ops",
     "start_metrics_server",
     "unit_of_work",

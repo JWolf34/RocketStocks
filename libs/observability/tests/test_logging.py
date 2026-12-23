@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 import pytest
 import structlog
 
-from rs_observability import configure_logging
+from rs_observability import configure_logging, log_version
 
 
 @pytest.fixture(autouse=True)
@@ -158,3 +158,23 @@ def test_invalid_format_and_level_are_loud(monkeypatch):
     monkeypatch.setenv("RS_LOG_LEVEL", "CHATTY")
     with pytest.raises(ValueError, match="RS_LOG_LEVEL"):
         configure_logging("ingest")
+
+
+@pytest.mark.parametrize(
+    ("environment", "event"),
+    [
+        ({"RS_VERSION": "2.1.0", "RS_REVISION": "abc123"}, "version 2.1.0, commit abc123"),
+        ({}, "version dev, commit unknown"),
+    ],
+)
+def test_log_version_says_which_release_is_running(monkeypatch, capsys, environment, event):
+    monkeypatch.setenv("RS_LOG_FORMAT", "json")
+    for name in ("RS_VERSION", "RS_REVISION"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    configure_logging("serve")
+    log_version()
+    (record,) = json_lines(capsys)
+    assert record["event"] == event
+    assert record["service"] == "serve"
