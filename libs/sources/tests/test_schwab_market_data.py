@@ -178,6 +178,15 @@ class TestQuoteBatch:
         assert [quote.symbol for quote in batch.quotes] == ["OK"]
         assert batch.unusable == ("NOQUOTE", "NULLQUOTE", "TEXTQUOTE", "ZERO", "STAMPLESS", "SILENT")
 
+    async def test_the_last_trades_time_is_read_when_given(self, calendar):
+        traded = datetime(2026, 7, 6, 15, 29, 58, tzinfo=UTC)
+        payload = {"SPY": self.entry(tradeTime=int(traded.timestamp() * 1000)), "OLD": self.entry(tradeTime=0)}
+        data, _ = market(FakeResponse(payload | {"NONE": self.entry()}), calendar)
+
+        batch = await data.quotes(["SPY", "OLD", "NONE"])
+
+        assert [quote.trade_time for quote in batch.quotes] == [traded, None, None]
+
     @pytest.mark.parametrize("close", [0, None])
     async def test_a_missing_previous_close_keeps_the_quote(self, calendar, close):
         data, _ = market(FakeResponse({"SPY": self.entry(closePrice=close)}), calendar)

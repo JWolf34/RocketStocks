@@ -43,7 +43,8 @@ class Quote(BaseModel):
 
 
 class BatchQuote(BaseModel):
-    """One stock's entry of a batch quote; `previous_close` is None when Schwab gave none."""
+    """One stock's entry of a batch quote; `previous_close` is None when Schwab gave none,
+    and `trade_time`, when `last_price` was traded, likewise."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -52,6 +53,7 @@ class BatchQuote(BaseModel):
     previous_close: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     quote_time: UtcDatetime
     volume: NonNegativeInt
+    trade_time: UtcDatetime | None = None
 
 
 class QuoteBatch(BaseModel):
@@ -214,7 +216,11 @@ class SchwabMarketData:
                 raw = entry["quote"]
                 fields = _quote_fields(raw)  # first: a block that is no object is a TypeError here
                 previous_close = raw.get("closePrice") or None
-                quotes.append(BatchQuote(symbol=symbol, previous_close=previous_close, **fields))
+                traded = raw.get("tradeTime") or 0
+                trade_time = _utc_from_millis(traded) if traded > 0 else None
+                quotes.append(
+                    BatchQuote(symbol=symbol, previous_close=previous_close, trade_time=trade_time, **fields)
+                )
             except (KeyError, TypeError, ValueError, OverflowError, OSError):
                 unusable.append(symbol)
         return QuoteBatch(quotes=tuple(quotes), unusable=tuple(unusable))
