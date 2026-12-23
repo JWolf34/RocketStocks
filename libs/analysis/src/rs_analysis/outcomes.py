@@ -131,6 +131,19 @@ def usable(price: float) -> bool:
     return math.isfinite(price) and price > 0
 
 
+def split_factor(before: float, after: float) -> float | None:
+    """The split ratio (or its inverse) that takes `before` to about `after`, or None when
+    the change between them does not look like a split."""
+    if not (usable(before) and usable(after)):
+        return None
+    ratio = after / before
+    size = max(ratio, 1.0 / ratio)  # as `unadjusted_split` measures it
+    for split in SPLIT_RATIOS:
+        if abs(size / split - 1.0) <= SPLIT_TOLERANCE:
+            return split if ratio > 1.0 else 1.0 / split
+    return None
+
+
 def unadjusted_split(bars: AlignedBars, window: slice) -> bool:
     """Whether the bars in `window` are not all known to be split-adjusted and hold a
     close-to-close jump that looks like a split."""

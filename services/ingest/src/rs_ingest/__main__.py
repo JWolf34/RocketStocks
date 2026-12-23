@@ -33,6 +33,7 @@ from rs_observability import (
     start_metrics_server,
 )
 from rs_persistence import (
+    SchwabBudget,
     SchwabTokenStore,
     build_engine,
     build_session_factory,
@@ -69,7 +70,9 @@ async def run_daemon(settings: IngestSettings) -> int:
                 db_url=settings.rs_db_url,
                 clock=clock,
                 schwab=schwab,
-                schwab_limiter=RateLimiter(settings.schwab_calls_per_minute),
+                schwab_limiter=RateLimiter(
+                    settings.schwab_calls_per_minute, shared=SchwabBudget(session_factory)
+                ),
                 calendar=ExchangeCalendar(),
                 http=http,
                 edgar_user_agent=settings.rs_edgar_user_agent,

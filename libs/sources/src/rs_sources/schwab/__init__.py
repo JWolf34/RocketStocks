@@ -1,4 +1,4 @@
-"""Every Schwab call: client factory, quotes, daily history and option chains, and how one failed.
+"""Every Schwab call: client factory, quotes, price history and option chains, and how one failed.
 
 The REST adapters keep schwab-py and authlib inside this package.
 """
@@ -15,6 +15,8 @@ from rs_sources.schwab.market_data import (
     BatchQuote,
     DailyBar,
     DailyHistory,
+    FiveMinuteBar,
+    FiveMinuteHistory,
     Quote,
     QuoteBatch,
     RejectedBar,
@@ -37,6 +39,8 @@ __all__ = [
     "DailyBar",
     "DailyHistory",
     "ExchangeFailed",
+    "FiveMinuteBar",
+    "FiveMinuteHistory",
     "OptionChain",
     "Quote",
     "QuoteBatch",
