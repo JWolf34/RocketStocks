@@ -20,6 +20,7 @@ import json
 import logging
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from rs_ingest.settings import IngestSettings
@@ -37,27 +38,11 @@ async def _store_token(settings: IngestSettings, token: dict) -> None:
         await engine.dispose()
 
 
-def _token_from_browser_flow(settings: IngestSettings) -> dict:
-    from schwab.auth import client_from_login_flow
-
+def _token_from_flow(settings: IngestSettings, flow: Callable[..., object]) -> dict:
+    """The token one of schwab-py's login flows writes."""
     with tempfile.TemporaryDirectory() as tmp:
         token_path = Path(tmp) / "token.json"
-        client_from_login_flow(
-            settings.schwab_api_key,
-            settings.schwab_api_secret.get_secret_value(),
-            settings.schwab_callback_url,
-            str(token_path),
-        )
-        return json.loads(token_path.read_text())
-
-
-def _token_from_manual_flow(settings: IngestSettings) -> dict:
-    from schwab.auth import client_from_manual_flow
-
-    with tempfile.TemporaryDirectory() as tmp:
-        token_path = Path(tmp) / "token.json"
-        # Reads the pasted redirect URL from the terminal: no callback server, no browser.
-        client_from_manual_flow(
+        flow(
             settings.schwab_api_key,
             settings.schwab_api_secret.get_secret_value(),
             settings.schwab_callback_url,
@@ -79,10 +64,15 @@ def main() -> int:
         token = json.loads(args.from_file.read_text())
         source = str(args.from_file)
     elif args.manual:
-        token = _token_from_manual_flow(settings)
+        from schwab.auth import client_from_manual_flow
+
+        # Reads the pasted redirect URL from the terminal: no callback server, no browser.
+        token = _token_from_flow(settings, client_from_manual_flow)
         source = "manual login flow"
     else:
-        token = _token_from_browser_flow(settings)
+        from schwab.auth import client_from_login_flow
+
+        token = _token_from_flow(settings, client_from_login_flow)
         source = "browser login flow"
 
     if "token" not in token:

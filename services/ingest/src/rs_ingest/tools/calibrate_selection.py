@@ -16,7 +16,7 @@ for several bar targets and reply margins.
 
 The rule, the raw score, the percentile, the bar and the verdicts are copies of
 rs_analysis.popularity_surge, rs_analysis.popularity_score, rs_analysis.strength and
-rs_ingest.selector; services/ingest/tests/test_calibration_script.py keeps them equal.
+rs_ingest.selector; services/ingest/tests/test_calibrate_selection.py keeps them equal.
 
 Output, in order: the window; score percentiles of the hits (overall and by month);
 a summary per (bar target, reply margin) setting over every day that has a reference

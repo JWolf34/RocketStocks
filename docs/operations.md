@@ -166,6 +166,7 @@ Do not upgrade from 18:05 ET until the evening's daily bars finish (a `daily_bar
 Read the new release's notes, and those of every release you skip, for a schema change.
 
 1. Back up (see "How to back up"), even without a schema change: migrations change stored rows.
+   Then fetch the new image while the services still run, to keep the stop short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
 2. Stop ingest, the bot and serve, so that none uses a schema it does not know:
    ```
    docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
