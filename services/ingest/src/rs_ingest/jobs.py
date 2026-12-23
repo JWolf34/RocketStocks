@@ -7,7 +7,7 @@ never at registration, so a job picks up the client rebuilt after a re-login.
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time, timedelta
 
 import httpx
@@ -44,6 +44,7 @@ from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_ingest.sweep import run_sweep
 from rs_ingest.track_record import run_outcomes as run_outcomes_subprocess
 from rs_ingest.universe import MAX_WAIT, UniverseSnapshotter
+from rs_ingest.volume_surge import VolumeSurgeJob, VolumeSurgeSettings
 from rs_observability import (
     HealthTracker,
     QuietFailure,
@@ -80,6 +81,7 @@ class Dependencies:
     daily_bars_stop_at: time = BARS_STOP_AT
     # The Outcomes and Track record run, given the database URL; tests replace it.
     run_outcomes: Callable[[str], Awaitable[None]] = run_outcomes_subprocess
+    volume_surge: VolumeSurgeSettings = field(default_factory=VolumeSurgeSettings)
 
 
 def register_jobs(cron: CronTable, deps: Dependencies) -> None:
@@ -227,6 +229,25 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
             Every(INTRADAY_POLL_MINUTES),
             intraday_poll,
             needs_schwab=True,
+            timeout=timedelta(minutes=10),
+        )
+    )
+
+    volume_surge = VolumeSurgeJob(
+        session_factory=deps.session_factory,
+        calendar=deps.calendar,
+        clock=deps.clock,
+        health=deps.health,
+        settings=deps.volume_surge,
+    )
+    cron.register(
+        Job(
+            "volume_surge",
+            # Its own job, so judging never holds up the poll that fills the next mark: each
+            # minute finds the polls stored since the last run, or nothing to do.
+            Every(1),
+            volume_surge.run,
+            # The first run of a process reads the stored readings of the 30 days before.
             timeout=timedelta(minutes=10),
         )
     )

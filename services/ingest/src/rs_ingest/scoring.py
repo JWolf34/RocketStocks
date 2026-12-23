@@ -37,7 +37,13 @@ from rs_analysis.popularity_score import (
     readings_over,
 )
 from rs_analysis.popularity_surge import MIN_MENTIONS, SurgeEvent, evaluate_latest
-from rs_analysis.strength import REFERENCE_DAYS, Reference, ScoredHit, build_reference
+from rs_analysis.strength import (
+    REFERENCE_DAYS,
+    Reference,
+    ReferenceUnavailable,
+    ScoredHit,
+    build_reference,
+)
 from rs_domain import eastern_day, eastern_day_start
 from rs_ingest.selector import Hit
 from rs_persistence import PopularityRepository
@@ -88,22 +94,30 @@ class ReferenceScorer[H: Hit]:
     """Scores one Trigger's hits against references replayed from its history, caching
     each Eastern day's replay and reference."""
 
-    def __init__(self, history: TriggerHistory[H], *, bar_target: int) -> None:
+    def __init__(
+        self, history: TriggerHistory[H], *, bar_target: int, keep_raw_scores: bool = False
+    ) -> None:
         self._history = history
         self._bar_target = bar_target
+        self._keep_raw_scores = keep_raw_scores
         self._lock = asyncio.Lock()
         self._replayed: dict[date, tuple[bool, list[ScoredHit]]] = {}
         self._references: dict[date, Reference] = {}
 
     async def score(self, events: Sequence[H]) -> list[Scored]:
         """One Scored per event, in order. Raises ReferenceUnavailable when the stored
-        history is too thin to rank against."""
+        history is too thin to rank against, with the raw scores on it if they are kept."""
         async with self._lock:
             days = [eastern_day(event.polled_at) for event in events]
             raw_scores = await self._history.raw_scores(events)
             scored = []
             for day, score in zip(days, raw_scores, strict=True):
-                reference = await self._reference(day)
+                try:
+                    reference = await self._reference(day)
+                except ReferenceUnavailable as exc:
+                    if self._keep_raw_scores:
+                        exc.raw_scores = raw_scores
+                    raise
                 strength = None if score is None else reference.strength(score)
                 scored.append(Scored(raw_score=score, strength=strength, bar=reference.bar))
             if days:

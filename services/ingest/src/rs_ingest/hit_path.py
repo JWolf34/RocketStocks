@@ -4,6 +4,8 @@ what escalated. A Trigger supplies only its hits, its `Scorer` and its `AlertPar
 
 A candidate and its Alert commit in one transaction, and a hit that already has a
 candidate is skipped, so a rerun finishes the work and never duplicates it.
+
+A Trigger that is not posting has its hits scored and stored the same way, each withheld.
 """
 
 import asyncio
@@ -84,11 +86,13 @@ class HitPath[H: Hit]:
         clock: Clock,
         writer: AlertWriter,
         scorer: Scorer[H],
+        posting: bool = True,
     ) -> None:
         self._session_factory = session_factory
         self._clock = clock
         self._writer = writer
         self._scorer = scorer
+        self._posting = posting
 
     async def decide(self, events: Sequence[H]) -> tuple[list[Decision[H]], ReferenceUnavailable | None]:
         """The selector's verdict for each hit. Hits go oldest boundary first and, within
@@ -103,11 +107,15 @@ class HitPath[H: Hit]:
             scored = await self._scorer.score(events)
         except ReferenceUnavailable as exc:
             unranked = exc
-            scored = [Scored(raw_score=None, strength=None, bar=None)] * len(events)
+            raw_scores = exc.raw_scores or [None] * len(events)
+            scored = [Scored(raw_score=raw, strength=None, bar=None) for raw in raw_scores]
         ranked = sorted(
             zip(events, scored, strict=True),
             key=lambda pair: (pair[0].polled_at, -(pair[1].strength or 0.0), pair[0].ticker),
         )
+        if not self._posting:
+            now = self._clock.now()
+            return [Decision(event, score, Verdict.WITHHELD, now) for event, score in ranked], unranked
         budget_used: dict[date, int] = {}
         stocks: dict[tuple[date, str], StockDay] = {}
         async with self._session_factory() as session:
