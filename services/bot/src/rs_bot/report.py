@@ -14,7 +14,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -128,6 +128,13 @@ async def _volume(session: AsyncSession, symbol: str, as_of: datetime) -> _Field
     return volume_field(volume_reading(*await _bars(session, symbol, as_of)))
 
 
+async def _session_before(session: AsyncSession, day: date, as_of: datetime) -> date | None:
+    """The session before `day`, by SPY's bars as known at `as_of`; None with no recent one."""
+    # Ten days hold any weekend and market closure.
+    bars = await daily_bars_as_of(session, BENCHMARK, as_of, since=day - timedelta(days=10))
+    return max((bar.session_date for bar in bars if bar.session_date < day), default=None)
+
+
 async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
     """The latest evening chain stored by `as_of`, against the sessions before it."""
     if await optionable(session, symbol, as_of) is False:
@@ -144,7 +151,7 @@ async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Fiel
         day,
         stored.contracts,
         settled=await settled_open_interest_as_of(session, symbol, day, as_of),
-        previous_session=earlier[0].session_date if earlier else None,
+        previous_session=await _session_before(session, day, as_of),
         earlier_totals=[s.contracts_traded for s in earlier if s.contracts_traded is not None],
     )
     return options_field(day, activity)

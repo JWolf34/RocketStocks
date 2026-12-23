@@ -55,7 +55,7 @@ class OptionsActivity:
     normal: float | None
     open_interest: CallsAndPuts
     # The session the open interest settled for; None when the chain's own is shown and
-    # no earlier session is stored to name.
+    # the session before the chain's is not known.
     open_interest_session: date | None
     priced_in: PricedIn
     # At most MOST_TRADED contracts that traded, most first.

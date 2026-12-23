@@ -1212,6 +1212,7 @@ async def options(session_factory, ticker: str = "ABCD", now: datetime = NOW) ->
 
 
 async def test_the_options_section_shows_the_latest_evening_chain(universe):
+    await spy_bars(universe)
     # The oldest session is past the 60 the normal is taken over.
     await store_history(universe, [10**9] + [5_500] * 60)
     await store_chain(universe, SESSION, chain_of_the_session())
@@ -1252,7 +1253,9 @@ async def test_normal_contracts_come_from_the_observed_sessions_before(universe,
 
 async def test_the_settled_open_interest_replaces_the_chains_total_once_the_morning_has_it(universe):
     chain = chain_of_the_session()
-    await store_history(universe, [100])
+    await spy_bars(universe)
+    # The stock's own stored chains stop well before: the session named is the market's.
+    await store_chain(universe, date(2026, 11, 3), status=FetchStatus.EMPTY)
     await store_chain(universe, SESSION, chain)
     settled = [c.model_copy(update={"open_interest": 1_000}) for c in chain[:4]]
     listed_overnight = contract(EXPIRY, 35.0, "C", open_interest=0)
@@ -1270,7 +1273,7 @@ async def test_the_settled_open_interest_replaces_the_chains_total_once_the_morn
     assert after[5] == "Jan 15 $30 call   8,200 (open interest 83,000)"
 
 
-async def test_the_first_stored_chain_and_a_failed_morning_name_no_later_session(universe):
+async def test_with_no_spy_bars_and_a_failed_morning_the_session_is_not_dated(universe):
     await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", open_interest=5)])
     await store_chain(universe, SESSION, status=FetchStatus.FAILED, chain_pass=ChainPass.MORNING)
 
@@ -1349,6 +1352,26 @@ async def test_a_session_fetched_after_the_as_of_time_does_not_count_towards_nor
     await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)])
 
     assert "too little history" in (await options(universe))[1]
+
+
+@pytest.mark.parametrize(("totals", "line"), [([0, 1] * 10, "600.0x its normal 0.5"), ([99, 100] * 10, "3.0x its normal 99.5")])
+async def test_a_normal_of_half_a_contract_is_shown_as_it_is(universe, totals, line):
+    await store_history(universe, totals)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)])
+
+    assert (await options(universe))[1].split("\n")[1] == f"300 contracts, {line}"
+
+
+async def test_an_adjusted_contract_is_marked_among_the_most_traded(universe):
+    await store_chain(universe, SESSION, [
+        contract(EXPIRY, 25.0, "C", volume=3),
+        contract(EXPIRY, 25.0, "C", volume=2, non_standard=True, option_symbol="ABCD1"),
+    ])
+
+    assert (await options(universe))[1].split("\n")[-2:] == [
+        "Jan 15 $25 call   3 (open interest 0)",
+        "Jan 15 $25 call (adjusted)   2 (open interest 0)",
+    ]
 
 
 async def test_a_thread_report_has_the_options_section(universe):

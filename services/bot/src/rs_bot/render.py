@@ -508,7 +508,9 @@ def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
     elif activity.normal == 0:
         lines.append(f"{traded}; its normal is no contracts at all, so there is no multiple")
     else:
-        lines.append(f"{traded}, {total / activity.normal:.1f}x its normal {activity.normal:,.0f}")
+        # A median of counts is whole or a half, and a half is shown.
+        normal = f"{activity.normal:,.1f}".removesuffix(".0")
+        lines.append(f"{traded}, {total / activity.normal:.1f}x its normal {normal}")
     settled = activity.open_interest_session
     when = "the session before" if settled is None else _day(settled)
     interest = activity.open_interest
@@ -546,6 +548,8 @@ def _contract_text(contract: OptionContract, session: date) -> str:
         expiry += f" {contract.expiry.year}"
     strike = f"{contract.strike:,.2f}".removesuffix(".00")
     side = "call" if contract.put_call == "C" else "put"
+    if contract.non_standard:  # or it would read as the standard contract at that strike
+        side += " (adjusted)"
     return f"{expiry} ${strike} {side}   {contract.volume:,} (open interest {contract.open_interest:,})"
 
 
