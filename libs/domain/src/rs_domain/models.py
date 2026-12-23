@@ -65,8 +65,8 @@ class Delivery(StrEnum):
 
 
 class Candidate(BaseModel):
-    """One Trigger hit and what the selector made of it. `hit_at` is the Popularity
-    boundary the hit was judged on; `inputs` is what the Trigger decided on,
+    """One Trigger hit and what the selector made of it. `hit_at` is the poll the
+    hit was judged on; `inputs` is what the Trigger decided on,
     including the sub-rules that fired. `alert_id` is the Alert (or reply) the
     candidate produced, None when it produced none. `raw_score` is the hit's distance
     from the stock's own Baseline and `strength` its percentile among the Trigger's

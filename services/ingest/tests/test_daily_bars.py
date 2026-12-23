@@ -692,7 +692,7 @@ async def test_the_run_says_it_started_before_the_trigger_replay_that_can_take_m
         await _run(session_factory, schwab, FakeClock(NOW))
 
     messages = [r.getMessage() for r in caplog.records]
-    assert messages[0] == "daily_bars: replaying the Popularity Trigger to find the stocks to fetch first"
+    assert messages[0] == "daily_bars: replaying the Triggers to find the stocks to fetch first"
 
 
 # --- failures ------------------------------------------------------------------------------------
