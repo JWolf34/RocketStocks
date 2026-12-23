@@ -12,6 +12,10 @@ _Avoid_: attention, buzz
 **Popularity snapshot**:
 One poll's reading of Popularity for one stock at one time.
 
+**Intraday reading**:
+One stock's price and volume so far that day, taken every 15 minutes while the market is open.
+_Avoid_: tick, intraday quote, bar
+
 **Universe**:
 Every listed stock RocketStocks tracks on a given date, each marked **optionable** or not.
 _Avoid_: symbol master, market
@@ -28,6 +32,14 @@ _Avoid_: high, big
 A named, versioned rule that decides a stock is worth attention now.
 _Avoid_: signal, alert type, detector
 
+**Popularity surge**:
+The Trigger for a stock discussed far more than its normal.
+_Avoid_: attention surge
+
+**Volume surge**:
+The Trigger for a stock trading far more than its normal volume for the time of day, whether or not its price has moved; price alone never fires it.
+_Avoid_: volume accumulation, price and volume Trigger, breakout
+
 **Alert**:
 A short Discord post that one stock is worth attention now, with its Triggers as the reasons, a talking point, the Track record and the next Catalyst.
 _Avoid_: notification, signal
@@ -41,15 +53,15 @@ A candidate's percentile among its Trigger's hits of the 30 days before its day,
 _Avoid_: score, confidence
 
 **Bar**:
-The strength a candidate must reach to post, set so a typical day yields about the budget.
+The strength a candidate must reach to post, set for each Trigger so a typical day yields about its share of the budget.
 _Avoid_: threshold, cutoff
 
 **Budget**:
-The most Alerts posted in one US Eastern day, across all stocks; replies do not count.
+The most Alerts posted in one US Eastern day, across all stocks and Triggers, with a most for any one Trigger; replies do not count.
 _Avoid_: limit, quota
 
 **Reply**:
-A message in an Alert's thread when a later candidate on the same stock that day escalates (a new sub-rule, or a clear rise in strength); it never pings.
+A message in an Alert's thread when a later candidate on the same stock that day escalates (a new sub-rule, a clear rise in strength, or another Trigger's candidate that clears its own bar); it never pings.
 _Avoid_: update, follow-up
 
 **Report**:
@@ -61,7 +73,7 @@ What a stock did after a Trigger hit, posted or not, at 1, 5 and 20 trading days
 _Avoid_: result, return
 
 **Track record**:
-Outcomes summarised for one Trigger (and later common Trigger combinations), saying "too few cases" when that is true.
+Outcomes summarised for one Trigger, or one kind of its hits (and later common Trigger combinations), saying "too few cases" when that is true.
 _Avoid_: base rate, confidence
 
 **Catalyst**:

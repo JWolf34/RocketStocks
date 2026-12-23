@@ -42,7 +42,7 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 | **Alert** | A short Discord post that one stock is worth attention now, with its Triggers as the reasons, a talking point, the Track record and the next Catalyst | notification, signal |
 | **Report** | The one per-stock view of RocketStocks' own data, attached to Alerts and available on demand | dossier, stock report, data card |
 | **Outcome** | What a stock did after a Trigger hit, posted or not, at 1, 5 and 20 trading days | result, return |
-| **Track record** | Outcomes summarised for one Trigger (and later common Trigger combinations), saying "too few cases" when that is true | base rate, confidence |
+| **Track record** | Outcomes summarised for one Trigger, or one kind of its hits (and later common Trigger combinations), saying "too few cases" when that is true | base rate, confidence |
 | **Catalyst** | A scheduled event that could move a stock; today only the earnings date | event, news |
 | **Earnings preview** | The weekly post ranking the week's earnings reporters by RocketStocks' data | digest, screener |
 | **Paper trade / Leaderboard** | Pretend-money buys and sells, and the ranking of players | portfolio sim |
@@ -54,12 +54,12 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 
 **In:**
 
-- Triggers on Popularity, options activity, and Unusual price and volume.
-- Alerts: at most one per stock per day; later Triggers on the same stock become replies in the Alert's thread; a hard daily budget (about 5 to start, tuned in dev); the strongest candidates win, ranked by how Unusual they are; every candidate is recorded, posted or not.
+- Triggers on Popularity, Unusual volume (with or without a price move), and options activity.
+- Alerts: at most one per stock per day; later Triggers on the same stock become replies in the Alert's thread; a hard daily budget shared by all Triggers (6, at most 4 from one Trigger); the strongest candidates win, ranked by how Unusual they are; every candidate is recorded, posted or not.
 - Role pings by Trigger, so people opt in to what pings them.
 - The Report, attached to every Alert and on demand with `/report TICKER` (private, with a button to share it), including a Popularity-plus-price chart.
 - Track records and the rule for cutting Triggers.
-- Export of all collected data (Popularity, the Universe, daily bars, options chains), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
+- Export of all collected data (Popularity, the Universe, daily bars, intraday readings, options chains), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
 - The daily Universe snapshot, daily bars for every in-scope listing seeded back to 1990, the nightly full options chain sweep, and intraday polling.
 - `/setup` (channels, roles, Schwab sign-in) and Ops pings.
 - Paper trading, kept small (buy, sell, positions, Leaderboard), built after the core loop and treated as an experiment: it stays only if people use it.
@@ -79,8 +79,9 @@ It must also answer: who uses it, how often, which decision it changes, and what
 - **Wrong is worse than missing, and missing is worse than labelled.** Every number carries its As-of time; a fact that cannot be computed is shown as missing with the reason; a Trigger never fires on missing inputs; an Alert with missing supporting facts posts with them labelled and pings the operator.
 - **Outcomes** follow a Trigger hit, posted or not, and start at the next tradable price after the Alert is posted (or after the hit, when it was not posted).
   Each records excess return over SPY (direction) and move size against the stock's own typical move (was it worth attention), at 1, 5 and 20 trading days.
+  A Trigger that fires in market hours also records the rest of that day, from the next intraday reading to the close.
   A Track record shows "too few cases" below about 30 Outcomes at a horizon.
-- **Cutting Triggers.** A Trigger is a candidate for cutting when its stocks do not move unusually more often than the same stocks do on ordinary days.
+- **Cutting Triggers.** A Trigger, or one kind of its hits, is a candidate for cutting when its stocks do not move unusually more often than the same stocks do on ordinary days.
 - **Discord display.** Anything may be shown, raw Schwab data included; everything passes through one rendering layer so a stricter posture is one switch.
   Raw vendor data is never committed to git.
 
@@ -93,10 +94,10 @@ It must also answer: who uses it, how often, which decision it changes, and what
 
 ## Architecture
 
-- **Storage:** one Postgres with Timescale; compressed hypertables for options snapshots, Popularity and daily bars; plain tables for the rest; no Redis.
+- **Storage:** one Postgres with Timescale; compressed hypertables for options snapshots, Popularity, intraday readings and daily bars; plain tables for the rest; no Redis.
 - **ingest** (long-running): the only Schwab caller and token holder, with an in-process schedule and one shared Schwab rate budget.
   - Every 30 minutes: Popularity snapshot.
-  - Every 15 minutes in market hours: a batch quote of the whole Universe for Unusual price and volume, and chains for the stocks that currently stand out.
+  - Every 15 minutes in market hours: a stored batch quote of the whole Universe for the Volume surge Trigger, and (milestone 6) chains for the stocks that currently stand out.
   - Nightly: the Universe snapshot, daily bars, the full chain sweep, Baselines, Outcomes and Track records.
   - Trigger hits become candidates; a selector applies one-per-stock-per-day, the daily budget, ranking and the stale rule, then writes Alerts.
   - Open-interest Triggers fire in a morning post, because open interest settles once a day.
@@ -117,7 +118,7 @@ It must also answer: who uses it, how often, which decision it changes, and what
 | Options chain snapshots | No | Gaps tolerated as Tombstones a backtester can see |
 | User state (paper trades, settings, roles) | No | Must survive; the operator backs it up |
 | Daily bars | Yes | Repaired automatically; split check by overlap with stored bars |
-| Intraday quotes | Not kept | Only the inputs that fired a Trigger are kept, with the Alert |
+| Intraday readings (every 15 minutes) | For about 207 days | Kept, so a Trigger can be replayed; gaps labelled, and refilled from five-minute bars when needed |
 | Alerts | Re-derivable | At most one polling interval late; after an outage, Alerts older than about an hour are recorded but not posted |
 | Baselines, Track records, Reports | Recomputable | Rebuilt at will |
 
@@ -145,7 +146,7 @@ Evidence paths below refer to tag `v2-foundation-archive-2026-10`.
 | Track record measure | Direction only, hit rate and median excess, 1/5/10 days | Change | Add move size against the stock's own typical move; horizons 1/5/20 | `architecture.md` "Base rate" |
 | Options alerts | After 250 sessions and a passed event study | Change | That gate was for a directional signal; an informational Trigger ships once Baselines exist and is held to account by the cut rule | `charter.md` follow-ups; `research/signal-evidence.md` |
 | Popularity surge | Attention surge, the first alert | Keep, rename | Core Trigger; its Track record must be able to show the measured mild negative drift | `research/signal-evidence.md` results table |
-| Earnings reaction, large move alert types | In at launch | Out as types | Widely visible; large move survives as the Unusual price and volume Trigger | `charter.md` scope |
+| Earnings reaction, large move alert types | In at launch | Out as types | Widely visible; large move survives as a reason on the Volume surge Trigger | `charter.md` scope |
 | Reports | Stock, Options, Watchlist | Replace | One Report of RocketStocks' own data | `charter.md` scope |
 | Watchlists, daily digest | In | Out | Yahoo covers stocks already followed; one personal watchlist exists in v1 prod | v1 `watchlists` |
 | Earnings preview | Monday digest | Keep, reshape | Ranked by implied move, Popularity and past reactions | `roadmap.md` slice 5 |
@@ -224,13 +225,14 @@ Each ends in something used; there are no dates.
    `/report TICKER` and a Report in every Alert's thread: Popularity-plus-price chart, price and volume against Baseline and against the market, and the stock's past Trigger hits with what followed.
    `/report` adds the Track record of the Triggers that have fired on the stock; in a thread the Alert already shows it.
    Done when friends open Reports from Alerts and on demand.
-5. **Intraday Triggers and options.**
-   15-minute Universe quotes with the Unusual price and volume Trigger; the options activity Trigger (intraday volume against open interest on stand-out chains, and a morning open-interest change Trigger once the settle time is probed); the options section of the Report; ranking by how Unusual a candidate is.
-   Done when Alerts with price, volume or options reasons post within the budget and get discussed.
-6. **Earnings preview: moved.**
-   It is a follow-up after the rewrite, below.
+5. **Volume surge.**
+   Stored 15-minute readings of the whole Universe, back-filled about 140 sessions; the Volume surge Trigger, on volume Unusual for the time of day, with a price move as a second reason; one budget shared by two Triggers; today's price and volume and an options section in the Report.
+   Done when Volume surge Alerts have posted within the budget for 10 trading days.
+6. **Options Triggers.**
+   The options activity Trigger (intraday volume against open interest on stand-out chains) and the morning open-interest change Trigger, specified once enough nights of chains are stored to give stocks a Baseline.
+   Done when Alerts with options reasons post within the budget.
 7. **Paper trading experiment.**
-   `/trade buy|sell`, positions and a Leaderboard, priced from the 15-minute Universe quotes.
+   `/trade buy|sell`, positions and a Leaderboard, priced from the 15-minute intraday readings.
    Done when friends place trades; removed at a later kill-test review if they stop.
 
 Follow-ups after milestone 7:
