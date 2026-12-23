@@ -126,6 +126,15 @@ async def test_a_session_the_stock_was_never_read_in_is_all_gaps(client, auth_he
     assert body["meta"]["as_of"] == "2026-07-07T20:00:40Z"
 
 
+async def test_a_start_after_the_latest_reading_runs_to_the_latest_poll(client, auth_headers, store):
+    await store([_reading("AAA", MONDAY[-1])], [_poll(mark) for mark in TUESDAY])
+
+    body = (await client.get(PATH + "AAA", params={"start": "2026-07-07"}, headers=auth_headers)).json()
+
+    assert (body["meta"]["start"], body["meta"]["end"]) == ("2026-07-07", "2026-07-07")
+    assert _marks(body["data"]["gaps"]) == TUESDAY
+
+
 async def test_days_without_a_session_and_the_afternoon_of_a_half_day_are_not_gaps(client, auth_headers, store):
     await store([_reading("AAA", mark) for mark in HALF_DAY])
 

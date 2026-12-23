@@ -44,8 +44,9 @@ async def get_intraday_readings(
     """Stored 15-minute readings of the sessions from `start` through `end`, oldest first.
 
     Both are Eastern session dates. An omitted `end` is the session of the symbol's latest
-    reading; an omitted `start` is the session of its latest reading up to `end`, so with
-    neither it returns that one session.
+    reading, or of the latest poll when `start` is after that reading. An omitted `start` is
+    the session of its latest reading up to `end`, so with neither it returns that one
+    session.
 
     `polled_at` is the 15-minute mark, `volume` the shares traded so far that day and
     `quote_time` when the price was true. `origin` says whether a reading was polled `live`

@@ -64,8 +64,9 @@ async def intraday_readings(
     for every other mark of those sessions; None when no reading of `symbol` is stored at
     all, or the range holds neither a reading nor a gap.
 
-    An omitted end is the session of the symbol's latest reading. An omitted start is the
-    session of its latest reading up to the end. No mark before the first stored reading or
+    An omitted end is the session of the symbol's latest reading, or of the latest poll when
+    the start is after that reading, so a stock not read since shows its gaps. An omitted
+    start is the session of its latest reading up to the end. No mark before the first stored reading or
     poll of any stock is a gap, and none that is not yet due at `now`.
     """
     reading, poll = IntradayReadingRow, IntradayPollRow
@@ -74,7 +75,10 @@ async def intraday_readings(
     newest = await session.scalar(latest)
     if newest is None:
         return None
-    end = end or eastern_day(newest)
+    if end is None:
+        end = eastern_day(newest)
+        if start is not None and start > end:
+            end = eastern_day(await session.scalar(select(func.max(poll.polled_at))) or newest)
     # Nothing is stored or due after today, and a later bound could overflow.
     last = min(end, today)
     before = eastern_day_start(last + timedelta(days=1))
