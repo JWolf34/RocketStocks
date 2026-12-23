@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from rs_bot.render import Report, suggestion_label
 from rs_bot.report import build_report, send_with_fallback
 from rs_bot.report_share import ReportUses, ShareView
-from rs_domain import Clock
+from rs_domain import Clock, TradingCalendar
 from rs_query import search_universe, universe_header, universe_listing
 
 logger = logging.getLogger(__name__)
@@ -33,11 +33,17 @@ class ReportCommand:
     """`/report` without the command tree, from a typed ticker to the reply."""
 
     def __init__(
-        self, session_factory: async_sessionmaker[AsyncSession], clock: Clock, counters: dict[str, int]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        clock: Clock,
+        counters: dict[str, int],
+        *,
+        calendar: TradingCalendar | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._clock = clock
         self._counters = counters
+        self._calendar = calendar
         self._uses = ReportUses(session_factory)
 
     async def suggest(self, typed: str) -> list[app_commands.Choice[str]]:
@@ -66,7 +72,9 @@ class ReportCommand:
                 await interaction.followup.send(NOT_TRACKED, ephemeral=True)
             else:
                 now = self._clock.now()
-                report = await build_report(self._session_factory, symbol, now, counters=self._counters)
+                report = await build_report(
+                    self._session_factory, symbol, now, counters=self._counters, calendar=self._calendar
+                )
                 view = await self._answer(interaction, symbol, report)
                 view.use_id.set_result(await self._uses.record(interaction.user.id, now))
         except Exception:

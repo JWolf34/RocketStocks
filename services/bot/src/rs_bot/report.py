@@ -6,6 +6,10 @@ one that fails is logged, counted and says so while the others still show. The c
 read and drawn the same way: without it the text says it is unavailable. The past surges
 are read once for their section, the chart's marks and the Track record.
 
+Price and Volume each add a line on the session under way, from the latest intraday reading
+at or before the as-of time: from the first mark of a session until that session's daily bar
+is stored, and never on another day. Without a trading calendar there are no such lines.
+
 Every way of sending one goes through `send_with_fallback`, so a refused chart never costs
 the text.
 """
@@ -15,10 +19,18 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import partial
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from rs_analysis.intraday import (
+    STALE_AFTER,
+    VOLUME_CURVE,
+    price_today,
+    session_elapsed,
+    volume_today,
+)
 from rs_analysis.options import options_activity
 from rs_analysis.popularity import (
     ChartData,
@@ -38,22 +50,29 @@ from rs_bot.render import (
     NoOptions,
     Report,
     no_options_field,
+    no_reading_line,
     options_field,
     past_surges_field,
     popularity_field,
     price_field,
+    price_today_line,
     render_report,
     track_record_field,
     unreadable_field,
     volume_field,
+    volume_today_line,
 )
 from rs_domain import (
     BENCHMARK,
     POPULARITY_SURGE,
     FetchStatus,
+    IntradayReading,
     StoredDailyBar,
     TrackRecord,
+    TradingCalendar,
     eastern_day,
+    previous_session,
+    session_marks,
 )
 from rs_query import (
     chain,
@@ -61,8 +80,10 @@ from rs_query import (
     daily_mentions,
     evening_sessions,
     latest_popularity,
+    latest_reading,
     latest_track_records,
     optionable,
+    polled_on_day,
     popularity_begins,
     popularity_window,
     posted_alerts,
@@ -119,13 +140,84 @@ async def _popularity(session: AsyncSession, symbol: str, as_of: datetime) -> _F
     return popularity_field(latest, normal_popularity(*window))
 
 
-async def _price(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
+@dataclass(frozen=True)
+class _Today:
+    """The stock's latest reading of the session under way at a Report's as-of time, or closed
+    with its daily bar not yet stored, and where in that session it stands."""
+
+    reading: IntradayReading
+    day: date
+    previous_session: date
+    # The share of the session that had passed at the reading.
+    elapsed: float
+    # The reading is old and the market still open.
+    stale: bool
+
+
+async def _today(
+    session: AsyncSession,
+    symbol: str,
+    as_of: datetime,
+    calendar: TradingCalendar | None,
+    stock: tuple[StoredDailyBar, ...],
+) -> _Today | str | None:
+    """The reading to show, or the line saying why a due one is missing. None when a Report has
+    nothing to say: not a session day, before its first reading, or its daily bar (among
+    `stock`'s) is stored."""
+    day = eastern_day(as_of)
+    marks = () if calendar is None else session_marks(calendar, day)
+    if calendar is None or not marks or as_of < marks[0] or any(bar.session_date == day for bar in stock):
+        return None
+    reading = await latest_reading(session, symbol, as_of)
+    if reading is None:
+        polled = await polled_on_day(session, as_of)
+        # The first poll may still be running until the second mark.
+        return None if not polled and as_of < marks[1] else no_reading_line(day, polled=polled)
+    opens, closes = calendar.session_open(day), calendar.session_close(day)
+    return _Today(
+        reading=reading,
+        day=day,
+        previous_session=previous_session(calendar, day),
+        elapsed=session_elapsed(reading.polled_at, opens, closes),
+        stale=as_of <= closes and as_of - reading.polled_at > STALE_AFTER,
+    )
+
+
+async def _price(
+    session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar | None
+) -> _Field:
     stock, benchmark = await _bars(session, symbol, as_of)
-    return price_field(price_reading(stock, benchmark, is_benchmark=symbol == BENCHMARK))
+    is_benchmark = symbol == BENCHMARK
+    today = await _today(session, symbol, as_of, calendar, stock)
+    line = today if isinstance(today, str) else None
+    if isinstance(today, _Today):
+        mark = today.reading.polled_at
+        against = None if is_benchmark else await latest_reading(session, BENCHMARK, mark)
+        if against is not None and against.polled_at != mark:
+            against = None
+        moved = price_today(today.reading, against, is_benchmark=is_benchmark)
+        line = price_today_line(today.day, today.reading, moved, stale=today.stale)
+    return price_field(price_reading(stock, benchmark, is_benchmark=is_benchmark), line)
 
 
-async def _volume(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
-    return volume_field(volume_reading(*await _bars(session, symbol, as_of)))
+async def _volume(
+    session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar | None
+) -> _Field:
+    stock, benchmark = await _bars(session, symbol, as_of)
+    today = await _today(session, symbol, as_of, calendar, stock)
+    line = today if isinstance(today, str) else None
+    if isinstance(today, _Today):
+        traded = volume_today(
+            today.reading,
+            stock,
+            benchmark,
+            day=today.day,
+            previous_session=today.previous_session,
+            elapsed=today.elapsed,
+            curve=VOLUME_CURVE,
+        )
+        line = volume_today_line(today.day, today.reading, traded, stale=today.stale)
+    return volume_field(volume_reading(stock, benchmark), line)
 
 
 async def _session_before(session: AsyncSession, day: date, as_of: datetime) -> date | None:
@@ -155,15 +247,6 @@ async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Fiel
         earlier_totals=[s.contracts_traded for s in earlier if s.contracts_traded is not None],
     )
     return options_field(day, activity)
-
-
-# In the order a Report shows them.
-_SECTIONS: tuple[tuple[str, Callable[[AsyncSession, str, datetime], Awaitable[_Field]]], ...] = (
-    ("Popularity", _popularity),
-    ("Price", _price),
-    ("Volume", _volume),
-    ("Options", _options),
-)
 
 
 @dataclass(frozen=True)
@@ -210,6 +293,7 @@ async def build_report(
     as_of: datetime,
     *,
     counters: dict[str, int],
+    calendar: TradingCalendar | None = None,
     at_alert: tuple[str, str] | None = None,
     footer: str | None = None,
 ) -> Report:
@@ -230,7 +314,14 @@ async def build_report(
         name = None
 
     fields = [] if at_alert is None else [at_alert]
-    for title, section in _SECTIONS:
+    # In the order a Report shows them.
+    in_order: tuple[tuple[str, Callable[[AsyncSession, str, datetime], Awaitable[_Field]]], ...] = (
+        ("Popularity", _popularity),
+        ("Price", partial(_price, calendar=calendar)),
+        ("Volume", partial(_volume, calendar=calendar)),
+        ("Options", _options),
+    )
+    for title, section in in_order:
         try:
             async with session_factory() as session:
                 fields.append(await section(session, symbol, as_of))

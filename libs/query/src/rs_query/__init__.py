@@ -16,7 +16,14 @@ from rs_query.chains import (
 )
 from rs_query.daily_bars import DailyBars, daily_bars, daily_bars_as_of
 from rs_query.earnings import TickerEarnings, ticker_earnings
-from rs_query.intraday import GapReason, IntradayReadings, ReadingGap, intraday_readings
+from rs_query.intraday import (
+    GapReason,
+    IntradayReadings,
+    ReadingGap,
+    intraday_readings,
+    latest_reading,
+    polled_on_day,
+)
 from rs_query.popularity import (
     LatestPopularity,
     PopularityHistory,
@@ -55,8 +62,10 @@ __all__ = [
     "evening_sessions",
     "intraday_readings",
     "latest_popularity",
+    "latest_reading",
     "latest_track_records",
     "optionable",
+    "polled_on_day",
     "popularity_begins",
     "popularity_history",
     "popularity_window",

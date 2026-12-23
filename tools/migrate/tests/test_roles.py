@@ -61,7 +61,9 @@ from rs_query import (
     daily_bars,
     daily_bars_as_of,
     evening_sessions,
+    latest_reading,
     latest_track_records,
+    polled_on_day,
     popularity_begins,
     posted_alerts,
     search_universe,
@@ -604,6 +606,8 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         assert await stock_outcomes(s, "surge", "1", "AAA") == []
         assert await posted_alerts(s, "surge", "AAA") != []
         assert await popularity_begins(s, NOW) == NOW
+        assert await latest_reading(s, "AAA", NOW) == reading
+        assert await polled_on_day(s, NOW)
 
     # serve: its read, over a hypertable chunk created after the grants.
     bar = StoredDailyBar(

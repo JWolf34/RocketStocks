@@ -36,11 +36,14 @@ from rs_domain import (
     ChainPass,
     FactUnavailable,
     FetchStatus,
+    IntradayPoll,
+    IntradayReading,
     OpenInterest,
     OptionContract,
     Outcome,
     PopularityOrigin,
     PopularitySnapshot,
+    ReadingOrigin,
     StoredDailyBar,
     SurgeFacts,
     TrackRecord,
@@ -53,6 +56,7 @@ from rs_persistence import (
     AlertRepository,
     ChainRepository,
     DailyBarRepository,
+    IntradayRepository,
     PendingAlert,
     PopularityRepository,
     ReportUseRepository,
@@ -61,6 +65,7 @@ from rs_persistence import (
     UniverseRepository,
 )
 from rs_query import latest_track_records
+from rs_sources.calendar import ExchangeCalendar
 
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)  # Monday, 10:00 Eastern
 LAST = date(2026, 12, 18)  # the Friday before
@@ -1396,3 +1401,233 @@ async def test_an_options_section_that_fails_says_so(universe, monkeypatch, capl
 
     assert await options(universe) == ("Options", "This section could not be read.")
     assert "Options section of the Report on ABCD" in caplog.text
+
+
+# -- the lines on the session under way -----------------------------------------------------
+
+CALENDAR = ExchangeCalendar()
+# Made up for the arithmetic; not a measurement of any market.
+SYNTHETIC_CURVE = ((0.5, 0.6), (1.0, 1.0))
+HALF_DAY = date(2026, 12, 24)  # closes at 13:00 Eastern
+
+
+def eastern(day: date, hour: int, minute: int = 0) -> datetime:
+    """A December time of day in New York."""
+    return datetime(day.year, day.month, day.day, hour + 5, minute, tzinfo=UTC)
+
+
+def clock_time(at: datetime) -> str:
+    return f"<t:{int(at.timestamp())}:t>"
+
+
+def reading(symbol: str, at: datetime, price: float, volume: int, previous_close: float | None) -> IntradayReading:
+    return IntradayReading(
+        polled_at=at,
+        symbol=symbol,
+        price=price,
+        previous_close=previous_close,
+        volume=volume,
+        quote_time=at,
+        origin=ReadingOrigin.LIVE,
+    )
+
+
+async def store_polls(session_factory, *found: IntradayReading, also: tuple[datetime, ...] = ()) -> None:
+    """Readings, each mark's poll record, and the records of the marks in `also`."""
+    async with session_factory() as session:
+        repository = IntradayRepository(session)
+        await repository.insert_readings(found)
+        for mark in {*(item.polled_at for item in found), *also}:
+            await repository.record_poll(IntradayPoll(polled_at=mark, asked=2, read=2, failed=0, completed_at=mark))
+        await session.commit()
+
+
+async def store_day_history(session_factory, *, end: date = LAST) -> None:
+    """A normal full day of 2.0M shares, and SPY."""
+    await store_bars(
+        session_factory,
+        series("ABCD", [20.0] * 30, end=end, volumes=[2_000_000] * 30),
+        series("SPY", [600.0] * 30, end=end),
+    )
+
+
+def both(at: datetime, *, volume: int = 7_440_000) -> tuple[IntradayReading, ...]:
+    return reading("ABCD", at, 20.14, volume, 20.06), reading("SPY", at, 601.2, 1, 600.0)
+
+
+async def day_answer(session_factory, now: datetime, ticker: str = "ABCD") -> dict:
+    """What `/report` answered at `now`, with the trading calendar in place."""
+    command = ReportCommand(session_factory, FixedClock(now), new_counters(), calendar=CALENDAR)
+    interaction = Interaction()
+    await command.run(interaction, ticker)
+    return interaction.calls[1][1]
+
+
+async def day_report(session_factory, now: datetime, ticker: str = "ABCD") -> dict[str, str]:
+    """The Price and Volume fields' `Today` lines of that answer."""
+    sent = await day_answer(session_factory, now, ticker)
+    return {
+        title: line
+        for title in ("Price", "Volume")
+        for line in section(sent, title)[1].split("\n")
+        if line.startswith("Today")
+    }
+
+
+@pytest.fixture
+def synthetic_curve(monkeypatch):
+    monkeypatch.setattr(rs_bot.report, "VOLUME_CURVE", SYNTHETIC_CURVE)
+
+
+async def test_mid_session_price_and_volume_each_gain_a_line(universe, synthetic_curve):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 12, 45)  # half the session
+    await store_polls(universe, *both(mark))
+
+    sent = await day_answer(universe, mark + timedelta(minutes=5))
+
+    price, volume = section(sent, "Price")[1].split("\n"), section(sent, "Volume")[1].split("\n")
+    assert price[-1] == f"Today (Mon Dec 21): $20.14, +0.4% (SPY +0.2%), as of {clock_time(mark)}"
+    assert volume == [
+        "2.0M shares, 1.0x its normal 2.0M",
+        f"Today (Mon Dec 21): 7.4M shares by {clock_time(mark)}, 6.2x its normal 1.2M by then",
+    ]
+    # The daily table is as it was.
+    assert section(sent, "Price")[0] == "Price (closed Fri Dec 18 at $20.00)"
+    assert [row.split()[0] for row in price[2:5]] == ["1d", "5d", "20d"]
+    assert "Unusual" not in str(sent["embed"].to_dict())
+
+
+async def test_without_a_measured_curve_the_volume_line_has_no_multiple(universe, monkeypatch):
+    monkeypatch.setattr(rs_bot.report, "VOLUME_CURVE", ())
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 12, 45)
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"].endswith(f"shares by {clock_time(mark)}; there is no normal for this time of day yet")
+    assert "x its normal" not in lines["Volume"]
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        eastern(NOW.date(), 8),  # before the open
+        eastern(NOW.date(), 9, 44),  # before the first mark
+        eastern(NOW.date(), 9, 50),  # the first poll may still be running
+        eastern(date(2026, 12, 20), 12),  # a Sunday
+        eastern(date(2026, 12, 22), 1),  # overnight
+    ],
+)
+async def test_there_are_no_lines_outside_a_session_or_before_its_first_reading(universe, now):
+    await store_day_history(universe)
+    await store_polls(universe, *both(eastern(NOW.date(), 16)))
+
+    assert await day_report(universe, now) == {}
+
+
+async def test_the_lines_stay_after_the_close_until_the_daily_bar_is_stored(universe, synthetic_curve):
+    await store_day_history(universe)
+    close = eastern(NOW.date(), 16)
+    await store_polls(universe, *both(close, volume=4_000_000))
+    stored = eastern(NOW.date(), 18)
+    await store_bars(universe, [bar("ABCD", NOW.date(), 20.5, 4_100_000, fetched_at=stored)])
+
+    before = await day_report(universe, eastern(NOW.date(), 17))
+
+    # Hours old, but the market is shut, so it is not labelled so.
+    assert before["Volume"].endswith(f"4.0M shares by {clock_time(close)}, 2.0x its normal 2.0M by then")
+    assert before["Price"].endswith(f"as of {clock_time(close)}")
+    assert await day_report(universe, stored) == {}
+
+
+async def test_on_a_half_day_the_curve_is_read_at_the_share_of_the_shorter_session(universe, synthetic_curve):
+    await store_day_history(universe, end=date(2026, 12, 23))
+    await store_universe(universe, {"ABCD": "Example Corp", "SPY": "Index Fund"}, day=date(2026, 12, 23))
+    mark = eastern(HALF_DAY, 11, 15)  # half of 9:30 to 13:00
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"].endswith("6.2x its normal 1.2M by then")
+    after = await day_report(universe, eastern(HALF_DAY, 14))
+    assert "over 30 minutes old" not in after["Volume"]
+
+
+@pytest.mark.parametrize(("minutes", "old"), [(30, False), (31, True)])
+async def test_a_reading_over_30_minutes_old_in_market_hours_is_labelled(universe, minutes, old):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark + timedelta(minutes=minutes))
+
+    assert [("over 30 minutes old" in line) for line in lines.values()] == [old, old]
+
+
+async def test_the_latest_reading_by_the_as_of_time_is_shown(universe):
+    await store_day_history(universe)
+    first, later = eastern(NOW.date(), 11), eastern(NOW.date(), 11, 15)
+    await store_polls(universe, *both(first, volume=1_000), *both(later, volume=9_000))
+
+    lines = await day_report(universe, later - timedelta(minutes=1))
+
+    assert f"1.0K shares by {clock_time(first)}" in lines["Volume"]
+
+
+async def test_a_stock_no_poll_read_says_so(universe):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, reading("SPY", mark, 601.2, 1, 600.0))
+
+    lines = await day_report(universe, mark)
+
+    assert lines == {
+        "Price": "Today (Mon Dec 21): no reading, this stock was not read",
+        "Volume": "Today (Mon Dec 21): no reading, this stock was not read",
+    }
+
+
+async def test_a_session_with_no_poll_at_all_says_so(universe):
+    await store_day_history(universe)
+
+    lines = await day_report(universe, eastern(NOW.date(), 11))
+
+    assert lines["Price"] == "Today (Mon Dec 21): no reading, no poll has run"
+
+
+async def test_a_missing_spy_reading_short_history_and_a_suspected_split_are_named(universe, synthetic_curve):
+    await store_bars(universe, series("NEWC", [10.0, 10.0]), series("SPY", [600.0] * 30))
+    mark = eastern(NOW.date(), 11)
+    split = reading("NEWC", mark, 5.0, 100, 10.0).model_copy(update={"suspected_split": True})
+    await store_polls(universe, split)
+
+    lines = await day_report(universe, mark, "NEWC")
+
+    assert lines == {
+        "Price": "Today (Mon Dec 21): $5.00, change n/a: suspected unadjusted split "
+        f"(SPY n/a: no SPY reading at that time), as of {clock_time(mark)}",
+        "Volume": f"Today (Mon Dec 21): 100 shares by {clock_time(mark)}; its normal is n/a: suspected unadjusted split",
+    }
+
+
+async def test_too_little_history_and_no_previous_close_are_named(universe, synthetic_curve):
+    await store_bars(universe, series("NEWC", [10.0, 10.0]), series("SPY", [600.0] * 30))
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, reading("NEWC", mark, 11.0, 100, None), reading("SPY", mark, 601.2, 1, 600.0))
+
+    lines = await day_report(universe, mark, "NEWC")
+
+    assert "change n/a: the reading has no previous close (SPY +0.2%)" in lines["Price"]
+    assert lines["Volume"].endswith("; too little history to say what's normal")
+
+
+async def test_spys_own_line_has_no_benchmark(universe):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark, "SPY")
+
+    assert lines["Price"] == f"Today (Mon Dec 21): $601.20, +0.2%, as of {clock_time(mark)}"

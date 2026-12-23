@@ -19,12 +19,13 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
 import discord
 
+from rs_analysis.intraday import STALE_AFTER, PriceToday, VolumeToday
 from rs_analysis.options import NoPricedIn, OptionsActivity, PricedIn
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
 from rs_analysis.popularity import ChartData, Normal
@@ -39,6 +40,7 @@ from rs_domain import (
     Alert,
     EscalationPayload,
     FactUnavailable,
+    IntradayReading,
     OptionContract,
     PopularitySurgePayload,
     TrackRecord,
@@ -430,9 +432,54 @@ def _mentions(count: int) -> str:
     return f"{count:,} mention{'' if count == 1 else 's'}"
 
 
-def price_field(reading: PriceReading | None) -> tuple[str, str]:
+def _today_head(day: date) -> str:
+    # The date, not only "today": a thread Report is read on later days.
+    return f"Today ({_day(day)}): "
+
+
+def _clock_time(moment: datetime) -> str:
+    """A time of day as Discord timestamp markup."""
+    return f"<t:{int(moment.timestamp())}:t>"
+
+
+def _old(stale: bool) -> str:
+    return f", over {STALE_AFTER // timedelta(minutes=1)} minutes old" if stale else ""
+
+
+def price_today_line(day: date, reading: IntradayReading, today: PriceToday, *, stale: bool) -> str:
+    change = today.change
+    moved = f"change n/a: {_why(change)}" if isinstance(change, Gap) else _percent(change)
+    against = today.benchmark_change
+    if isinstance(against, Gap):
+        moved += f" ({BENCHMARK} n/a: {_why(against)})"
+    elif against is not None:
+        moved += f" ({BENCHMARK} {_percent(against)})"
+    when = _clock_time(reading.quote_time)
+    return f"{_today_head(day)}{_dollars(reading.price)}, {moved}, as of {when}{_old(stale)}"
+
+
+def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *, stale: bool) -> str:
+    text = f"{_today_head(day)}{_shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
+    normal = today.normal
+    if isinstance(normal, Gap):
+        if normal.why is Missing.SUSPECTED_SPLIT:
+            return f"{text}; its normal is n/a: {_why(normal)}"
+        return f"{text}; {_why(normal)}"
+    if normal == 0:
+        return f"{text}; its normal by then is no shares at all, so there is no multiple"
+    return f"{text}, {today.volume / normal:.1f}x its normal {_shares(normal)} by then"
+
+
+def no_reading_line(day: date, *, polled: bool) -> str:
+    """Why a session that should have a reading of the stock shows none."""
+    why = "this stock was not read" if polled else "no poll has run"
+    return f"{_today_head(day)}no reading, {why}"
+
+
+def price_field(reading: PriceReading | None, today: str | None = None) -> tuple[str, str]:
+    """`today` is the line on the session under way, when there is one to show."""
     if reading is None:
-        return "Price", _NO_BARS
+        return "Price", _lines(_NO_BARS, today)
     head = ["", "move"] if reading.is_benchmark else ["", "move", f"vs {BENCHMARK}", "x typical"]
     rows = [head]
     # reason -> the horizons it applies to, in the order first seen
@@ -463,12 +510,17 @@ def price_field(reading: PriceReading | None) -> tuple[str, str]:
     if reading.sessions_behind:
         plural = "" if reading.sessions_behind == 1 else "s"
         lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
-    return f"Price (closed {_day(reading.session)} at {_dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
+    name = f"Price (closed {_day(reading.session)} at {_dollars(reading.close)})"
+    return name, _clip(_lines(*lines, today), MAX_VALUE)
 
 
-def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
+def _lines(*lines: str | None) -> str:
+    return "\n".join(line for line in lines if line is not None)
+
+
+def volume_field(reading: VolumeReading | None, today: str | None = None) -> tuple[str, str]:
     if reading is None:
-        return "Volume", _NO_BARS
+        return "Volume", _lines(_NO_BARS, today)
     text = f"{_shares(reading.volume)} shares"
     normal = reading.normal
     if isinstance(normal, Gap):
@@ -480,7 +532,7 @@ def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
         text += "; its normal is no shares at all, so there is no multiple"
     else:
         text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
-    return f"Volume ({_day(reading.session)})", text
+    return f"Volume ({_day(reading.session)})", _lines(text, today)
 
 
 class NoOptions(StrEnum):
@@ -617,6 +669,12 @@ def _why(gap: Gap) -> str:
             return _NO_NORMAL
         case Missing.NO_DEVIATION:
             return f"it had no typical move against {BENCHMARK}"
+        case Missing.NO_PREVIOUS_CLOSE:
+            return "the reading has no previous close"
+        case Missing.NO_BENCHMARK_READING:
+            return f"no {BENCHMARK} reading at that time"
+        case Missing.NO_VOLUME_CURVE:
+            return "there is no normal for this time of day yet"
 
 
 def _day(day: date | None) -> str:

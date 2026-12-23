@@ -26,9 +26,12 @@ from rs_domain import (
     Alert,
     Delivery,
     FactUnavailable,
+    IntradayPoll,
+    IntradayReading,
     PopularityOrigin,
     PopularitySnapshot,
     PriceMoveFact,
+    ReadingOrigin,
     StoredDailyBar,
     SurgeFacts,
 )
@@ -36,10 +39,12 @@ from rs_observability import HealthTracker, Source
 from rs_persistence import (
     AlertRepository,
     DailyBarRepository,
+    IntradayRepository,
     PopularityRepository,
     ReportDeliveryRepository,
     ReportDeliveryRow,
 )
+from rs_sources.calendar import ExchangeCalendar
 
 SOON = HIT + timedelta(minutes=5)
 
@@ -700,3 +705,48 @@ async def test_a_new_alert_does_not_wait_for_a_chart_being_drawn(session_factory
         row = await _row(session_factory, alert_id)
         assert (row.delivery, row.post_attempts) == (Delivery.POSTED, 0)
     assert notices == []
+
+
+@pytest.mark.parametrize(
+    ("hit", "mark", "shown"),
+    [
+        # HIT's own session, Mon Jul 6: before the open, mid-session and after the close.
+        (datetime(2026, 7, 6, 12, 0, tzinfo=UTC), None, None),
+        (datetime(2026, 7, 6, 15, 0, tzinfo=UTC), datetime(2026, 7, 6, 15, 0, tzinfo=UTC), "Mon Jul 6"),
+        (datetime(2026, 7, 6, 20, 30, tzinfo=UTC), datetime(2026, 7, 6, 20, 0, tzinfo=UTC), "Mon Jul 6"),
+        # A half day, closed at 13:00 Eastern.
+        (datetime(2026, 11, 27, 16, 0, tzinfo=UTC), datetime(2026, 11, 27, 16, 0, tzinfo=UTC), "Fri Nov 27"),
+    ],
+)
+async def test_a_thread_report_shows_the_reading_at_its_alerts_time(session_factory, hit, mark, shown):
+    later = hit + timedelta(minutes=15)
+    async with session_factory() as s:
+        repository = IntradayRepository(s)
+        for at, volume in ((mark, 1_000_000), (later, 9_000_000)):
+            if at is None:
+                continue
+            await repository.insert_readings(
+                [
+                    IntradayReading(
+                        polled_at=at, symbol="GME", price=12.0, previous_close=10.0, volume=volume,
+                        quote_time=at, origin=ReadingOrigin.LIVE,
+                    )
+                ]
+            )
+            await repository.record_poll(IntradayPoll(polled_at=at, asked=1, read=1, failed=0, completed_at=at))
+        await s.commit()
+    await _insert(session_factory, _surge_alert().model_copy(update={"triggered_at": hit}))
+    fake = FakeDiscord()
+
+    worker = _worker(session_factory, fake, clock=FixedClock(later + timedelta(minutes=5)), calendar=ExchangeCalendar())
+    await worker.sweep()
+
+    (report,) = fake.reports
+    lines = [
+        line for f in report.embed.fields for line in f.value.split("\n") if line.startswith("Today")
+    ]
+    if shown is None:
+        assert lines == []
+    else:
+        assert lines[0].startswith(f"Today ({shown}): $12.00, +20.0%")
+        assert lines[1].startswith(f"Today ({shown}): 1.0M shares by <t:{int(mark.timestamp())}:t>")

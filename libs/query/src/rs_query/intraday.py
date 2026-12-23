@@ -121,5 +121,28 @@ async def intraday_readings(
     return IntradayReadings(start=start, end=end, readings=readings, gaps=gaps)
 
 
+async def latest_reading(session: AsyncSession, symbol: str, as_of: datetime) -> IntradayReading | None:
+    """`symbol`'s latest reading at or before `as_of`, of `as_of`'s Eastern day; None with none."""
+    reading = IntradayReadingRow
+    found = await session.scalar(
+        select(reading)
+        .where(
+            reading.symbol == symbol,
+            reading.polled_at >= eastern_day_start(eastern_day(as_of)),
+            reading.polled_at <= as_of,
+        )
+        .order_by(reading.polled_at.desc())
+        .limit(1)
+    )
+    return None if found is None else IntradayReading.model_validate(found, from_attributes=True)
+
+
+async def polled_on_day(session: AsyncSession, as_of: datetime) -> bool:
+    """Whether a poll of `as_of`'s Eastern day, at or before `as_of`, is recorded."""
+    poll = IntradayPollRow
+    start = eastern_day_start(eastern_day(as_of))
+    return bool(await session.scalar(select(exists().where(poll.polled_at >= start, poll.polled_at <= as_of))))
+
+
 def _sessions(calendar: TradingCalendar, first: date, last: date) -> tuple[date, ...]:
     return tuple(calendar.sessions_in_range(first, last)) if first <= last else ()
