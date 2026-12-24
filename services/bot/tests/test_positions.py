@@ -326,7 +326,7 @@ async def test_failing_to_record_the_opening_changes_nothing_the_player_sees(ses
     (answer,) = await positions(reading_only)
 
     assert answer["embed"].title == "Positions"
-    assert "could not record that the positions were opened" in caplog.text
+    assert "could not record an opening of the positions" in caplog.text
 
 
 async def shared(session_factory) -> tuple[list[dict], discord.ui.View]:

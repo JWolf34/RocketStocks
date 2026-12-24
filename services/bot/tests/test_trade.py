@@ -331,7 +331,7 @@ async def test_trade_is_a_server_command_with_the_ticker_search_of_report(sessio
 
     group = tree.get_command("trade")
     assert group.guild_only and group.default_permissions is None  # every member
-    assert sorted(c.name for c in group.commands) == ["buy", "positions", "sell"]
+    assert sorted(c.name for c in group.commands) == ["buy", "leaderboard", "positions", "sell"]
     for name in ("buy", "sell"):
         sub = group.get_command(name)
         assert [p.name for p in sub.parameters] == ["ticker", "shares"]

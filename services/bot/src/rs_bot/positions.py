@@ -74,7 +74,7 @@ async def record_view(
             await PaperViewRepository(session).record(player_id, view, now)
             await session.commit()
     except Exception:
-        logger.exception("could not record that the %s were opened", view.value)
+        logger.exception("could not record an opening of the %s", view.value)
 
 
 def _signed_cents(amount: Decimal) -> str:

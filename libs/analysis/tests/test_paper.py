@@ -11,6 +11,7 @@ from rs_analysis.paper import (
     PriceSource,
     account_return,
     account_value,
+    against_spy,
     cash_set_aside,
     held_price,
     market_price,
@@ -100,10 +101,10 @@ def test_value_and_return_at_given_prices():
 TODAY, YESTERDAY = date(2026, 7, 6), date(2026, 7, 2)
 
 
-def reading(price: float, at: datetime) -> IntradayReading:
+def reading(price: float, at: datetime, symbol: str = "AAA") -> IntradayReading:
     return IntradayReading(
         polled_at=at,
-        symbol="AAA",
+        symbol=symbol,
         price=price,
         previous_close=None,
         volume=1,
@@ -164,6 +165,50 @@ def test_an_account_is_valued_with_its_largest_holding_first():
     ]
     assert account.holdings[0].gain_share == Decimal("-0.1")
     assert account.value == account.cash + Decimal("940")
+
+
+@pytest.mark.parametrize(
+    ("minutes", "spy", "excess"),
+    [
+        (15, "630", "-0.05"),  # SPY's reading since the fill: up 5% against an account that is flat
+        (-15, "600", "0"),  # the fill is newer than it, so SPY has not moved yet
+    ],
+)
+def test_an_account_is_compared_with_spy_from_its_first_fill(minutes, spy, excess):
+    first = buy("NVDA", 10, "100").model_copy(update={"spy_price": Decimal("600")})
+    account = value_account([first], {}, {}, None)
+
+    against = against_spy(account, first, {"SPY": reading(630.0, AT + timedelta(minutes=minutes), "SPY")}, {}, None)
+
+    assert against is not None
+    assert (against.price.amount, against.excess) == (Decimal(spy), Decimal(excess))
+
+
+def test_spys_price_at_the_opening_is_dated_when_the_account_filled():
+    # The stock last traded well before the fill; SPY was quoted as the account filled.
+    first = buy("NVDA", 10, "100").model_copy(
+        update={"spy_price": Decimal("600"), "filled_at": AT + timedelta(minutes=30)}
+    )
+    account = value_account([first], {}, {}, None)
+    between = {"SPY": reading(630.0, AT + timedelta(minutes=15), "SPY")}
+
+    against = against_spy(account, first, between, {}, None)
+
+    assert against is not None
+    assert (against.price.amount, against.excess) == (Decimal("600"), 0)
+
+
+@pytest.mark.parametrize(
+    ("start", "readings"),
+    [
+        (None, {"SPY": reading(630.0, AT, "SPY")}),  # the first fill stored no price of SPY
+        (Decimal("600"), {}),  # no price of SPY is stored since
+    ],
+)
+def test_an_account_is_not_compared_when_a_price_of_spy_is_missing(start, readings):
+    first = buy("NVDA", 10, "100").model_copy(update={"spy_price": start})
+
+    assert against_spy(value_account([first], {}, {}, None), first, readings, {}, None) is None
 
 
 def test_the_last_stored_price_is_the_newest_of_reading_and_close():
