@@ -73,7 +73,7 @@ The resolution is the sampling interval, so a time below means "between the two 
 ## Price history
 
 - One-minute history depth is about 47 calendar days (about 33 trading days), identical for every symbol tested from SPY to illiquid names, so it is a server-side global window.
-- Five-minute depth is about 207 days and daily depth is about 30 years.
+- Five-minute depth was about 207 days in August 2026 and about 260 days on 2026-12-23 (see "Intraday volume"); daily depth is about 30 years.
 - Daily history from 1990-01-01 answers in one call of about 1 MB in under a second and goes back to 1990-01-02 for AAPL, IBM, KO and GE (about 9,300 candles); SPY starts at its 1993-01-29 listing and `BRK/B` at 1996-05-09 (sweep probe, 2026-11-09 and 2026-11-17).
 - Price history for `BRK.B` returns 200 with no candles, so the dotted spelling fails silently; only `BRK/B` answers.
 - Bounds are floored to Eastern calendar days and intra-day bounds do not sub-select, so a midnight-UTC to +24h window returns two sessions (780 one-minute candles instead of 390), and the extra session silently upserts.
@@ -91,6 +91,26 @@ The resolution is the sampling interval, so a time below means "between the two 
 - The probe took the ratio of the split-day close to the previous session's close on four known splits: NVDA 10-for-1 on 2024-06-10 gave 1.0075, AVGO 10-for-1 on 2024-07-15 gave 1.0080, CMG 50-for-1 on 2024-06-26 gave 1.0030 and WMT 3-for-1 on 2024-02-26 gave 1.0185; an unadjusted series would have shown about 0.1, 0.1, 0.02 and 0.33.
 - Adjustment holds as of the fetch: bars stored before a later split stay at the old scale, so a stored series has to be compared with a fresh fetch (see "Daily bars" in `docs/operations.md`).
 - Dividend adjustment was not measured.
+
+## Intraday volume
+
+Measured by the volume probe on session 2026-12-23: a seeded sample of 400 company shares, 100 in each of four size groups by normal dollar volume a day, with a live comparison of 60 of them in 7 rounds from 12:21 to 15:21 ET.
+"$1M and over" below is the three groups a Volume surge can be about.
+
+- A quote call takes 500 symbols; 750 is refused with a 400.
+- One call returns a stock's whole five-minute history: about 260 calendar days, a median of 191 sessions (at most 221), median 1.4 MB and 0.7 seconds. 0 of 5 older windows held earlier bars.
+- **Live quotes agree with daily bars:** a quote one minute after the close is 0.997 of the session's daily bar volume (median), and 1.000 after extended hours.
+- **Five-minute bars hold less.** Over the probed day, extended hours included, they held 79% of the daily bar (median); in session a live quote was 1.33 times their sum at the same moment (p10 1.06, p90 1.66).
+- Over the history's stock-days, pre-market, regular hours and the bar at the close hold 73 to 76% of the daily bar (median; it depends on which stock sizes and which extended-hours bars are counted).
+- **Scaling works.** Each day's five-minute volume scaled by daily bar over five-minute total, the live quote over it is 1.02 (median, $1M and over), within 10% in 68% of cases and within 25% in 91%. Unscaled: 1.39, 16% and 27%.
+- What the bars miss is mostly a property of the stock: within a stock it varies about 10% from day to day, and it did not drift from April to December.
+- **Coverage falls as the share price rises.** Median share of the daily bar in regular hours and the bar at the close, all sizes: under $5, 84%; $5 to $20, 81%; $20 to $100, 70%; $100 to $300, 66%; over $300, 70%.
+  Heavily traded stocks under $5 reach about 95%.
+  Bars leaving out odd lots is the likely cause; it is not proven, since the bars carry no trade sizes.
+- **The closing auction** is printed at the close: a quote one minute after it already holds it (0.998 of the day), while bars summed to 16:00 hold 80% of the day's five-minute total. The bar that starts at 16:00 carries the rest.
+- **Sizes differ in shape.** By the middle of the session, stocks of $1M to $10M have usually traded 42% of their day, those of $10M and over 31 to 33%, and those under $1M 55%.
+- The history held one half day; volume then ran a few points ahead of the full-day curve at the same share of the session elapsed.
+- Limits: the live comparison is one afternoon and no morning.
 
 ## Symbol files (Nasdaq Trader and Cboe, captured 2026-07-17)
 
