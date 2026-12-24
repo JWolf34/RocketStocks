@@ -236,6 +236,24 @@ async def test_an_account_is_valued_as_positions_values_it(session_factory):
     assert "$10,132  +1.3%" in row
 
 
+async def test_cash_set_aside_for_a_waiting_buy_stays_in_the_account_value(session_factory):
+    await two_players(session_factory)
+    async with session_factory() as session:
+        repo = PaperTradeRepository(session)
+        request_id = await repo.request(SAM, "AAPL", TradeSide.BUY, 5, NOW)
+        assert await repo.accept_waiting(request_id, NOW + timedelta(days=1), 5, Decimal("1100"))
+        await session.commit()
+    interaction = Interaction(user=SAM)
+    await PositionsCommand(session_factory, FixedClock(NOW)).run(interaction)
+    summary = next(message["embed"] for _, message in interaction.calls if "embed" in message).description
+
+    row = (await board(session_factory))[2]
+
+    assert summary.startswith("Account value **$11,840.00** (+18.4%)\n")
+    assert "Set aside for waiting buys $1,100.00" in summary
+    assert row == "1  Sam   $11,840  +18.4%  vs SPY +6.1"
+
+
 async def test_after_the_bars_the_close_is_used_and_an_older_price_says_so(session_factory):
     await filled(session_factory, SAM, "NVDA", 10, "100", spy="600", at=datetime(2026, 7, 1, 14, 30, tzinfo=UTC))
     await filled(session_factory, ALEX, "HALT", 10, "100", spy="600", at=datetime(2026, 7, 1, 14, 30, tzinfo=UTC))
