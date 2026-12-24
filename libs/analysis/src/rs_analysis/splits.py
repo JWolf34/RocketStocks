@@ -39,8 +39,8 @@ def split_ratio(shares_per_share: float, tolerance: float) -> SplitRatio | None:
 
 
 class SplitSign(StrEnum):
-    PREVIOUS_CLOSE = "previous_close"  # the vendor's previous close is no longer the stored one
-    PRICE_RATIO = "price_ratio"  # the price is about a split ratio away from the stored close
+    PREVIOUS_CLOSE = "previous_close"  # the vendor's previous close is a split ratio off the stored one
+    PRICE_RATIO = "price_ratio"  # the price is about a whole-number ratio off the stored close
 
 
 def split_signs(price: float, previous_close: float | None, stored_close: float) -> frozenset[SplitSign]:
