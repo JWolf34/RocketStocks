@@ -1085,6 +1085,7 @@ On a new host, first make the stack as in "First deploy" with the release the du
    Read the `pg_restore` output: a clean restore prints nothing and exits 0.
    `extversion` must equal the version in the `timescaledb` image tag.
    A notice that the version is already installed means there was nothing to update.
+   Now verify the restore (see "Verify a restore"), before step 4 runs `migrate`.
 4. Run the deployed version's migrate step again, then check the schema.
    The dump leaves out role grants (`--no-privileges`), so the step reapplies them and the per-service roles' passwords from the stack's variables.
    If the dump is from an older release, it also upgrades the schema to head.
@@ -1094,7 +1095,6 @@ On a new host, first make the stack as in "First deploy" with the release the du
    rs_run migrate "$(rs_image)" python -m rs_migrate check
    ```
    `current` must print the head revision and `check` must report no drift.
-   Verify the restore now (see "Verify a restore"), before anything writes new rows.
 5. Start the services and watch them come up healthy on the restored data:
    ```
    docker start rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
@@ -1122,8 +1122,7 @@ On a new host, first make the stack as in "First deploy" with the release the du
 ### Verify a restore
 
 Compare per-table row counts against counts recorded when the backup was taken, with the `counts` function of "Conventions".
-Restore first and run the migrate gate, except when rolling back ("Roll back" says not to run it).
-Count before ingest and the bot start (they write new rows).
+Count the restored rows straight after the load, before `migrate` runs and before the services start: `migrate` can add, drop or rename tables, and the services write new rows.
 
 For a backup taken with ingest and the bot stopped, record the counts once, at backup time:
 ```
@@ -1132,30 +1131,19 @@ counts > counts-backup.txt
 After the restore, each count must be the same:
 ```
 counts > counts-restored.txt
-diff counts-backup.txt counts-restored.txt
+diff counts-backup.txt counts-restored.txt; wc -l < counts-restored.txt
 ```
-An empty diff passes.
-So does one with `>` lines and no `<` line: each is a table that a newer release's migrations added.
+It passes when it prints only a number, the tables counted, and that number is not 0.
 
 For a backup taken while they run, as in "Upgrade to a new version", record the counts just before and just after it, as `counts-before.txt` and `counts-after.txt`.
 After the restore, each count must fall between those two:
 ```
 counts > counts-restored.txt
-awk -F'|' '
-  FILENAME ~ /before/   { b[$1] = $2; t[$1] }
-  FILENAME ~ /restored/ { r[$1] = $2 }
-  FILENAME ~ /after/    { a[$1] = $2; t[$1] }
-  END { for (x in t)
-    if (!(x in b) || !(x in r) || !(x in a) || (r[x] < b[x] && r[x] < a[x]) || (r[x] > b[x] && r[x] > a[x]))
-      print x "|" b[x] "|" r[x] "|" a[x] }
-' counts-before.txt counts-restored.txt counts-after.txt
+paste -d'|' counts-before.txt counts-restored.txt counts-after.txt | awk -F'|' '$1 != $3 || $1 != $5 || ($4 < $2 && $4 < $6) || ($4 > $2 && $4 > $6)'; wc -l < counts-restored.txt
 ```
-No output passes.
-A line it prints reads `table|before|restored|after`, with a count left empty where that file lacks the table.
-The tables are matched by name.
-One that only `counts-restored.txt` has was added by a newer release's migrations; it is no fault of the restore and is not printed.
-One that `counts-restored.txt` lacks is printed: the restore lost it, unless the newer release's notes say that its migrations drop or rename it.
-One that only one of `counts-before.txt` and `counts-after.txt` has was created or dropped while the backup ran, and is printed too.
+It passes when it prints only a number, the tables counted, and that number is not 0.
+A line above the number reads `table|before|table|restored|table|after`: that count is outside the two, or the three files do not list the same table there.
+A table that one file lacks puts the lines after it out of step, so they are printed too.
 
 Also check the newest data is where it should be:
 ```
