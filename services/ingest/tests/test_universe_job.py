@@ -17,7 +17,11 @@ from rs_ingest.cron import CronTable, Daily
 from rs_ingest.jobs import Dependencies, register_jobs
 from rs_ingest.rate_limit import RateLimiter
 from rs_observability import HealthTracker, QuietFailure
-from rs_persistence import PaperTradeRepository, UniverseRepository
+from rs_persistence import (
+    PaperNoticeRepository,
+    PaperTradeRepository,
+    UniverseRepository,
+)
 from rs_sources import ExchangeCalendar
 from rs_sources.testing import (
     NASDAQ_LISTED_HEADER,
@@ -103,17 +107,24 @@ async def test_a_fresh_snapshot_ends_the_run_normally_and_stores_it(session_fact
     assert notices == []
 
 
-async def test_the_nightly_job_closes_positions_in_stocks_that_left_the_listings(session_factory, notices):
+async def _holding_of_a_stock_missing_four_nights(session_factory, *players: int) -> None:
     bought = datetime(2026, 10, 9, 14, 0, tzinfo=UTC)
     async with session_factory() as s:
         repo = PaperTradeRepository(s)
-        request_id = await repo.request(7, "GONE", TradeSide.BUY, 10, bought)
-        await repo.fill(
-            PaperFill(
-                request_id=request_id, player_id=7, symbol="GONE", side=TradeSide.BUY, shares=10,
-                price=Decimal(20), traded_at=bought, filled_at=bought,
+        for player in players:
+            request_id = await repo.request(player, "GONE", TradeSide.BUY, 10, bought)
+            await repo.fill(
+                PaperFill(
+                    request_id=request_id,
+                    player_id=player,
+                    symbol="GONE",
+                    side=TradeSide.BUY,
+                    shares=10,
+                    price=Decimal(20),
+                    traded_at=bought,
+                    filled_at=bought,
+                )
             )
-        )
         for day in (13, 14, 15, 16):
             await UniverseRepository(s).save(
                 UniverseSnapshot(
@@ -125,24 +136,46 @@ async def test_the_nightly_job_closes_positions_in_stocks_that_left_the_listings
                 )
             )
         await s.commit()
-    # Tonight's files fail, so the night has no snapshot of its own: a fifth is still missing.
+
+
+def _tonights_files() -> FakeDirectoryHost:
+    """Files that make tonight's snapshot, without GONE."""
+    host = FakeDirectoryHost()
+    stamp = datetime(2026, 10, 19, 22, 1, tzinfo=UTC)
+    host.bodies["nasdaqlisted.txt"] = listing_file(NASDAQ_LISTED_HEADER, [nasdaq_row("AAA")], stamp)
+    host.bodies["otherlisted.txt"] = listing_file(OTHER_LISTED_HEADER, [other_row("BBB")], stamp)
+    host.bodies["options.txt"] = options_file(["AAA"], stamp)
+    host.bodies["cboe"] = cboe_file(["BBB"])
+    return host
+
+
+async def _records(session_factory) -> dict:
     async with session_factory() as s:
-        await UniverseRepository(s).save(
-            UniverseSnapshot(
-                snapshot_date=date(2026, 10, 12),
-                as_of=datetime(2026, 10, 12, 22, 1, tzinfo=UTC),
-                counts=UniverseCounts(nasdaq_listed=1, other_listed=1, options_symbols=1, cboe_symbols=1),
-                optionable_carried=False,
-                listings=(),
-            )
-        )
-        await s.commit()
+        return await PaperTradeRepository(s).records_by_player()
+
+
+async def test_the_nightly_job_closes_a_stock_on_its_fifth_missing_snapshot_once(session_factory, notices):
+    await _holding_of_a_stock_missing_four_nights(session_factory, 7, 8)
+
+    await _job(session_factory, _tonights_files()).run()
+    await _job(session_factory, _tonights_files()).run()  # a rerun
+
+    records = await _records(session_factory)
+    for player in (7, 8):
+        bought, closed = records[player]
+        assert isinstance(closed, ClosedPosition)
+        assert (closed.symbol, closed.shares, closed.price) == ("GONE", 10, Decimal(20))
+    async with session_factory() as s:
+        for player in (7, 8):
+            assert len(await PaperNoticeRepository(s).since(player, datetime(2026, 1, 1, tzinfo=UTC))) == 1
+
+
+async def test_a_night_with_no_snapshot_of_its_own_adds_no_missing_one(session_factory, notices):
+    await _holding_of_a_stock_missing_four_nights(session_factory, 7)
     host = FakeDirectoryHost()
     host.statuses["nasdaqlisted.txt"] = 503
 
     with pytest.raises(QuietFailure):
         await _job(session_factory, host).run()
 
-    async with session_factory() as s:
-        closed = (await PaperTradeRepository(s).record(7))[-1]
-    assert isinstance(closed, ClosedPosition) and (closed.symbol, closed.shares) == ("GONE", 10)
+    assert len((await _records(session_factory))[7]) == 1

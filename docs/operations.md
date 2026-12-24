@@ -177,7 +177,7 @@ There the bot needs View Channel, Send Messages and Read Message History, the la
 
 A trade placed while the market is closed waits, and ingest fills it from the next open, which needs ingest running and Schwab signed in; one with no price by that session's close is cancelled.
 The player gets a direct message when a waiting trade fills or is cancelled (`paper_notice`); if they block those, `/trade positions` still shows it.
-The nightly Universe job closes a held stock that five stored Universe snapshots in a row do not list, at its last stored price (`paper_close`), and tells its players the same way; it posts nothing in the channel.
+The nightly Universe job closes a held stock that five stored Universe snapshots in a row do not list, at its last stored price (`paper_close`), cancels the trades waiting on it, and tells its players the same way; it posts nothing in the channel.
 
 Without a channel, trading works and nothing is posted.
 A fill made before the channel was chosen, or one over an hour old, is never posted (`paper_fill.delivery` of `stale`).

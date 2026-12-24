@@ -643,6 +643,6 @@ async def test_a_closed_position_is_cash_and_is_listed_among_the_changes(session
     assert "$10,055.00" in sent[0]["embed"].description and "You hold no stocks." in sent[0]["embed"].description
     assert sent[-1]["embed"].title == "Last 7 days"
     assert (
-        "Your 10 shares of GONE were closed at $25.50, the last stored price (close of Thu Jul 2), and "
-        "$255.00 was added to your cash. GONE was missing from the stock listings 5 days in a row."
+        "GONE is no longer listed, so your 10 shares were closed at $25.50, its last stored price "
+        "(close of Thu Jul 2). You received $255.00 in cash."
     ) in sent[-1]["embed"].description

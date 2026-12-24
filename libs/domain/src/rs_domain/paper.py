@@ -15,7 +15,7 @@ from rs_domain._types import UtcDatetime
 
 # A stock that last traded longer ago than this cannot be traded (most halts).
 MAX_TRADE_AGE = timedelta(minutes=15)
-# A held stock that this many stored Universe snapshots in a row do not list is closed.
+# A stock that this many stored Universe snapshots in a row do not list is closed to its holders.
 SNAPSHOTS_MISSING_TO_CLOSE = 5
 
 
@@ -128,7 +128,8 @@ class NoticeKind(StrEnum):
     WAITING_NOT_ENOUGH_CASH = "waiting_not_enough_cash"
     WAITING_NOT_ENOUGH_SHARES = "waiting_not_enough_shares"
     WAITING_NO_PRICE = "waiting_no_price"  # none before the close
-    POSITION_CLOSED = "position_closed"  # the stock left the listings
+    WAITING_NOT_LISTED = "waiting_not_listed"  # the stock left the listings
+    POSITION_CLOSED = "position_closed"  # for the same reason
 
 
 class NoticeFacts(BaseModel):
@@ -143,6 +144,7 @@ class NoticeFacts(BaseModel):
     short_by: Decimal | None = None
     price_day: date | None = None  # a closed position's price: its session,
     price_at: UtcDatetime | None = None  # and its moment, unless a daily close
+    waiting_cancelled: bool | None = None  # waiting trades in the stock went with it
 
 
 class PaperNotice(BaseModel):
