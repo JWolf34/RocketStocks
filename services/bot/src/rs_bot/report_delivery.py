@@ -19,7 +19,7 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS
-from rs_bot.render import Report, alert_price_field, report_marker
+from rs_bot.render import Post, alert_price_field, report_marker
 from rs_bot.report import build_report, report_unless_refused, send_with_fallback
 from rs_bot.retry_gate import RetryGate
 from rs_domain import ALERT_STALE_AFTER, Clock, Delivery, TradingCalendar
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 class ReportSender(Protocol):
     """The Discord seam for Reports; `find_report` is as the Alert finds are."""
 
-    async def send_report(self, thread_id: int, report: Report, *, alert_id: int) -> int: ...
+    async def send_report(self, thread_id: int, post: Post, *, alert_id: int) -> int: ...
 
     async def find_report(self, thread_id: int, alert_id: int, since: datetime) -> int | None: ...
 
@@ -171,9 +171,9 @@ class ReportDelivery:
         async with asyncio.timeout(DISCORD_TIMEOUT_SECONDS):
             return await self._sender.find_report(thread_id, alert_id, since)
 
-    async def _send_once(self, thread_id: int, report: Report, alert_id: int) -> int:
+    async def _send_once(self, thread_id: int, post: Post, alert_id: int) -> int:
         async with asyncio.timeout(DISCORD_TIMEOUT_SECONDS):
-            return await self._sender.send_report(thread_id, report, alert_id=alert_id)
+            return await self._sender.send_report(thread_id, post, alert_id=alert_id)
 
     async def _record(self, item: PendingReport, message_id: int, sent_at: datetime | None = None) -> None:
         try:

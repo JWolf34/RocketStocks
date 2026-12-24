@@ -1,5 +1,5 @@
-"""Alert -> Embed, from the alert row plus the current Track record, and Report -> finished
-message (text and chart), from the readings of stored data. The bot never calls a vendor:
+"""Alert -> finished post, from the alert row plus the current Track record, and Report ->
+finished post (text and chart), from the readings of stored data. The bot never calls a vendor:
 every fact of an Alert was written into its payload at alert time.
 
 An Alert is a templated talking point, the reasons, the price, the Track record and the
@@ -19,12 +19,12 @@ from the end, so the same alert always renders the same embed.
 import io
 import logging
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
 import discord
 
@@ -87,6 +87,80 @@ MAX_TOTAL = 6000
 MAX_CHOICE = 100  # an autocomplete suggestion
 ELLIPSIS = "..."
 
+PAPER_TRADE_PREFIX = "paper-trade:"
+
+
+def paper_trade_button(symbol: str) -> discord.ui.Button:
+    """A Report's Paper trade button, naming its stock (`trade_button` answers a press)."""
+    return discord.ui.Button(
+        label="Paper trade", style=discord.ButtonStyle.secondary, custom_id=f"{PAPER_TRADE_PREFIX}{symbol}"
+    )
+
+
+def paper_trade_view(symbol: str) -> discord.ui.View:
+    """The button on its own, to send or edit a message with."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(paper_trade_button(symbol))
+    view.stop()  # only drawn: a view still listening would be kept for every message sent
+    return view
+
+
+@dataclass(frozen=True)
+class PostImage:
+    """One image of a post. `description` is its text description; None sends none."""
+
+    filename: str
+    data: bytes
+    description: str | None
+
+
+@dataclass(frozen=True)
+class Post:
+    """A finished post: what delivery sends, looks for and records without knowing its shape."""
+
+    embed: discord.Embed
+    images: tuple[PostImage, ...] = ()
+    paper_trade: str | None = None  # the stock its Paper trade button names, when it has one
+
+    @property
+    def embeds(self) -> tuple[discord.Embed, ...]:
+        """As a sent message has them, so a post is asked for its marker as a message is."""
+        return (self.embed,)
+
+    def message(self, view: discord.ui.View | None = None, *, role_ids: Sequence[int] = ()) -> dict[str, Any]:
+        """The arguments that send it, pinging `role_ids`, under `view` or else its Paper trade
+        button alone. A file is read once when sent, so each call makes new ones."""
+        message: dict[str, Any] = {"embed": self.embed}
+        if role_ids:
+            message["content"] = " ".join(f"<@&{role_id}>" for role_id in role_ids)
+        if view is None and self.paper_trade is not None:
+            view = paper_trade_view(self.paper_trade)
+        if view is not None:
+            message["view"] = view
+        if self.images:
+            message["files"] = [
+                discord.File(io.BytesIO(image.data), filename=image.filename, description=image.description)
+                for image in self.images
+            ]
+        return message
+
+    def without_images(self) -> "Post":
+        """The same text saying the chart is unavailable, with no image."""
+        # A new embed: `Embed.copy` shares its list of fields with the original.
+        embed = discord.Embed(title=self.embed.title, description=CHART_UNAVAILABLE)
+        if self.embed.footer.text is not None:
+            embed.set_footer(text=self.embed.footer.text)
+        _add_fields(embed, [(field.name or "", field.value or "") for field in self.embed.fields])
+        return replace(self, embed=embed, images=())
+
+
+class Posted(Protocol):
+    """What a marker is read from: a finished post, or a message Discord holds."""
+
+    @property
+    def embeds(self) -> Sequence[discord.Embed]: ...
+
+
 # Every embed opens its footer with the row id; delivery finds the bot's own message for a row in
 # channel history by it, because history reads do not reliably carry a send's nonce.
 _FOOTER_ID = re.compile(r"alert #(\d+)(?: \||\Z)")
@@ -96,10 +170,18 @@ def footer_marker(row_id: int) -> str:
     return f"alert #{row_id}"
 
 
-def marked_row_id(embed: discord.Embed) -> int | None:
-    """The row id an embed's footer names, or None when it carries none."""
-    match = _FOOTER_ID.match(embed.footer.text or "")
-    return None if match is None else int(match.group(1))
+def _marker_texts(posted: Posted) -> Iterator[str]:
+    """Every place in a post where a marker can be."""
+    for embed in posted.embeds:
+        yield embed.footer.text or ""
+
+
+def marked_row_id(posted: Posted) -> int | None:
+    """The row id a post's marker names, or None when it carries none."""
+    for text in _marker_texts(posted):
+        if match := _FOOTER_ID.match(text):
+            return int(match.group(1))
+    return None
 
 
 # A thread Report's footer. It does not open with an Alert's marker, so neither is taken for the other.
@@ -110,19 +192,21 @@ def report_marker(alert_id: int) -> str:
     return f"report for alert #{alert_id}"
 
 
-def marked_report_id(embed: discord.Embed) -> int | None:
-    """The Alert whose thread Report this embed is, or None when it is not one."""
-    match = _REPORT_FOOTER_ID.fullmatch(embed.footer.text or "")
-    return None if match is None else int(match.group(1))
+def marked_report_id(posted: Posted) -> int | None:
+    """The Alert whose thread Report this post is, or None when it is not one."""
+    for text in _marker_texts(posted):
+        if match := _REPORT_FOOTER_ID.fullmatch(text):
+            return int(match.group(1))
+    return None
 
 
 def render(
     pending: PendingAlert, track_record: Sequence[TrackRecord] = (), *, track_record_failed: bool = False
-) -> discord.Embed:
+) -> Post:
     """`track_record` is the Trigger version's rows of the Alert's kind, one per horizon.
     `track_record_failed` says the read errored, so "none measured yet" is not claimed."""
     try:
-        return _render_full(pending, track_record, track_record_failed)
+        return Post(_render_full(pending, track_record, track_record_failed))
     except Exception:
         logger.exception(
             "render failed for alert id=%d - posting the generic fallback embed", pending.id
@@ -135,7 +219,7 @@ def _render_full(
 ) -> discord.Embed:
     alert = pending.alert
     if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
-        return render_generic(pending)
+        return render_generic(pending).embed
     if alert.reply_to is not None:
         return _render_reply(pending, EscalationPayload.model_validate(alert.payload))
     if alert.trigger == VOLUME_SURGE:
@@ -306,7 +390,8 @@ def _volume_price_text(figures: VolumeSurgeFigures) -> str:
     return f"{_volume_price_line(figures)}\nAs of {when(figures.polled_at)}"
 
 
-def render_generic(pending: PendingAlert) -> discord.Embed:
+def render_generic(pending: PendingAlert) -> Post:
+    """The plain embed, for an Alert that cannot be rendered typed and for its last attempt."""
     # Deliberately dumb: no per-field iteration, payload as one text blob -
     # nothing here depends on the payload's shape.
     alert = pending.alert
@@ -316,7 +401,7 @@ def render_generic(pending: PendingAlert) -> discord.Embed:
         timestamp=alert.triggered_at,
     )
     embed.set_footer(text=footer_marker(pending.id))
-    return embed
+    return Post(embed)
 
 
 def clip(text: str, limit: int) -> str:
@@ -477,52 +562,6 @@ CHART_UNAVAILABLE = "The chart is unavailable."
 MAX_PAST_HITS = 5  # past hits a Report lists
 
 
-PAPER_TRADE_PREFIX = "paper-trade:"
-
-
-def paper_trade_button(symbol: str) -> discord.ui.Button:
-    """A Report's Paper trade button, naming its stock (`trade_button` answers a press)."""
-    return discord.ui.Button(
-        label="Paper trade", style=discord.ButtonStyle.secondary, custom_id=f"{PAPER_TRADE_PREFIX}{symbol}"
-    )
-
-
-def paper_trade_view(symbol: str) -> discord.ui.View:
-    """The button on its own, to send or edit a message with."""
-    view = discord.ui.View(timeout=None)
-    view.add_item(paper_trade_button(symbol))
-    view.stop()  # only drawn: a view still listening would be kept for every message sent
-    return view
-
-
-@dataclass(frozen=True)
-class Report:
-    """A finished Report: its stock, its text and, when it has one, the image shown above it."""
-
-    embed: discord.Embed
-    symbol: str
-    image: bytes | None = None
-
-    def message(self, view: discord.ui.View | None = None) -> dict[str, Any]:
-        """The arguments that send it, under `view` or else its Paper trade button alone. A
-        file is read once when sent, so each call makes one."""
-        if view is None:
-            view = paper_trade_view(self.symbol)
-        message: dict[str, Any] = {"embed": self.embed, "view": view}
-        if self.image is not None:
-            message["file"] = discord.File(io.BytesIO(self.image), filename="report.png")
-        return message
-
-    def without_chart(self) -> "Report":
-        """The same text saying the chart is unavailable, with no image."""
-        # A new embed: `Embed.copy` shares its list of fields with the original.
-        embed = discord.Embed(title=self.embed.title, description=CHART_UNAVAILABLE)
-        if self.embed.footer.text is not None:
-            embed.set_footer(text=self.embed.footer.text)
-        _add_fields(embed, [(field.name or "", field.value or "") for field in self.embed.fields])
-        return Report(embed, self.symbol)
-
-
 def render_report(
     symbol: str,
     name: str | None,
@@ -530,20 +569,20 @@ def render_report(
     *,
     chart: ChartData | None,
     footer: str | None = None,
-) -> Report:
+) -> Post:
     """The stock, one field per section and the chart drawn from `chart`; with none, the
     text says the chart is unavailable. Drawing blocks, so a caller with a chart runs this
     off the event loop."""
     embed = discord.Embed(title=clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
     if footer is not None:
         embed.set_footer(text=clip(footer, MAX_FOOTER))
-    image = None
+    images: tuple[PostImage, ...] = ()
     if chart is None:
         embed.description = CHART_UNAVAILABLE
     else:
-        image = draw_chart(symbol, chart)
+        images = (PostImage("report.png", draw_chart(symbol, chart), description=None),)
     _add_fields(embed, fields)
-    return Report(embed, symbol, image)
+    return Post(embed, images, paper_trade=symbol)
 
 
 def _add_fields(embed: discord.Embed, fields: list[tuple[str, str]]) -> None:

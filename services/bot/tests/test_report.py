@@ -25,7 +25,7 @@ from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
-from rs_bot.render import Report, render
+from rs_bot.render import Post, PostImage, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
@@ -226,7 +226,7 @@ class Channel:
         await asyncio.sleep(0)  # so a second tap can arrive while the first is posting
         if self.fails:
             raise discord.DiscordServerError(SimpleNamespace(status=502, reason="Bad Gateway"), "")
-        if self.refuses or (self.refuses_files and "file" in kwargs):
+        if self.refuses or (self.refuses_files and "files" in kwargs):
             raise missing_permissions()
         self.posts.append(kwargs)
 
@@ -289,7 +289,7 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
     assert section(sent, "Volume")[1] == "18.4M shares, 3.1x its normal 5.9M" + NO_POLL
     text = str(sent["embed"].to_dict())
     assert "Unusual" not in text
-    assert sent["file"].fp.read().startswith(b"\x89PNG") and sent["embed"].image.url is None
+    assert sent["files"][0].fp.read().startswith(b"\x89PNG") and sent["embed"].image.url is None
 
 
 @pytest.mark.parametrize("typed", ["brk.b", " $BRK.B ", "BRK/B", "brk-b", "$brk/b"])
@@ -595,7 +595,7 @@ async def test_the_chart_draws_three_months_of_mentions_above_the_closes(univers
     assert (closes[date(2026, 12, 16)], closes[date(2026, 12, 17)]) == (10.0, 11.0)
     assert math.isnan(closes[LAST])  # SPY traded and the stock has no bar
 
-    image = sent["file"].fp.read()
+    image = sent["files"][0].fp.read()
     assert image.startswith(b"\x89PNG")
     assert sent["embed"].description is None
 
@@ -608,21 +608,21 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatc
 
     sent = await report(universe, "ABCD")
 
-    assert "file" not in sent
+    assert "files" not in sent
     assert sent["embed"].description == "The chart is unavailable."
     assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
     assert "chart of the Report on ABCD" in caplog.text
 
 
 def test_a_report_with_an_image_sends_it_as_a_fresh_file_each_time():
-    finished = Report(discord.Embed(title="ABCD"), "ABCD", image=b"png bytes")
+    finished = Post(discord.Embed(title="ABCD"), (PostImage("report.png", b"png bytes", None),), paper_trade="ABCD")
 
     first, second = finished.message(), finished.message()
 
     assert first["embed"] is finished.embed
-    assert first["file"] is not second["file"]
-    assert first["file"].fp.read() == second["file"].fp.read() == b"png bytes"
-    assert Report(discord.Embed(), "ABCD").message().keys() == {"embed", "view"}
+    assert first["files"][0] is not second["files"][0]
+    assert first["files"][0].fp.read() == second["files"][0].fp.read() == b"png bytes"
+    assert Post(discord.Embed(), paper_trade="ABCD").message().keys() == {"embed", "view"}
 
 
 async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
@@ -655,8 +655,8 @@ async def tap(view: ShareView, interaction: Interaction) -> None:
 async def test_share_posts_the_same_report_where_the_command_was_run(universe, figures):
     await store_bars(universe, series("ABCD", [10.0] * 30), series("SPY", [100.0] * 30))
     sent = await report(universe, "ABCD")
-    image = sent["file"].fp.read()
-    sent["file"].close()  # as sending it does
+    image = sent["files"][0].fp.read()
+    sent["files"][0].close()  # as sending it does
     await store_bars(universe, [bar("ABCD", NOW.date(), 99.0, 1)])  # a rebuild would show this
     thread = Channel()
     tapped = Interaction(channel=thread)
@@ -665,7 +665,7 @@ async def test_share_posts_the_same_report_where_the_command_was_run(universe, f
 
     (post,) = thread.posts
     assert post["embed"] is sent["embed"]
-    assert image.startswith(b"\x89PNG") and post["file"].fp.read() == image
+    assert image.startswith(b"\x89PNG") and post["files"][0].fp.read() == image
     assert len(figures) == 1  # the chart is not drawn again
     assert await uses(universe) == [(7, NOW, True)]
     assert post["content"] == "Shared by <@7>"
@@ -678,20 +678,20 @@ async def test_share_posts_the_same_report_where_the_command_was_run(universe, f
 
 
 async def test_share_posts_the_same_image(universe):
-    finished = Report(discord.Embed(title="ABCD"), "ABCD", image=b"png bytes")
+    finished = Post(discord.Embed(title="ABCD"), (PostImage("report.png", b"png bytes", None),), paper_trade="ABCD")
     view = ShareView(finished, ReportUses(universe))
     view.use_id.set_result(None)
     tapped = Interaction()
 
     await tap(view, tapped)
 
-    assert tapped.channel.posts[0]["file"].fp.read() == b"png bytes"
+    assert tapped.channel.posts[0]["files"][0].fp.read() == b"png bytes"
 
 
 async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(universe, caplog):
     class Refusing(Interaction):
         async def _send(self, content: str | None = None, **kwargs) -> Message:
-            if "file" in kwargs:
+            if "files" in kwargs:
                 raise missing_permissions()
             return await super()._send(content, **kwargs)
 
@@ -700,7 +700,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
     await ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).run(interaction, "ABCD")
 
     _, (_, sent) = interaction.calls  # the defer and one answer
-    assert "file" not in sent and sent["ephemeral"] is True
+    assert "files" not in sent and sent["ephemeral"] is True
     assert buttons(sent["view"]) == [("Share", ""), PAPER_TRADE]
     assert sent["embed"].description == "The chart is unavailable."
     assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
@@ -711,7 +711,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
     await tap(sent["view"], tapped)
 
     (post,) = tapped.channel.attempts  # the chart is not tried again
-    assert post["embed"] is sent["embed"] and "file" not in post
+    assert post["embed"] is sent["embed"] and "files" not in post
     assert buttons(post["view"]) == [PAPER_TRADE]
     assert await uses(universe) == [(7, NOW, True)]
 
@@ -725,7 +725,7 @@ async def test_share_without_attach_files_posts_the_text_once(universe, caplog):
     await asyncio.gather(tap(sent["view"], first), tap(sent["view"], second))
 
     (post,) = channel.posts
-    assert "file" not in post
+    assert "files" not in post
     assert post["embed"].description == "The chart is unavailable."
     assert post["embed"].to_dict()["fields"] == sent["embed"].to_dict()["fields"]
     assert post["content"] == "Shared by <@7>" and post["silent"] is True
@@ -1173,7 +1173,7 @@ async def test_report_ends_with_the_track_record_the_alert_shows(universe):
             price_move=FactUnavailable(reason="x"), next_earnings=FactUnavailable(reason="x")
         ).model_dump(mode="json"),
     })
-    shown = render(PendingAlert(id=1, alert=alert), records)
+    shown = render(PendingAlert(id=1, alert=alert), records).embed
     assert sent["embed"].fields[-1].name == "Track record: Popularity surge"
     assert sent["embed"].fields[-1].value == next(f.value for f in shown.fields if f.name == "Track record")
 
@@ -1240,7 +1240,7 @@ async def test_past_hits_that_cannot_be_read_say_so(universe, monkeypatch, caplo
     sent = await report(universe, "ABCD")
 
     assert fields(sent)["Past hits"] == fields(sent)["Track record"] == "This section could not be read."
-    assert "file" in sent
+    assert "files" in sent
     assert "Past hits section of the Report on ABCD" in caplog.text
 
 

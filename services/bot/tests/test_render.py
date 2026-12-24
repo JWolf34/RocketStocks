@@ -15,13 +15,14 @@ from rs_analysis.price import Move, PriceReading
 from rs_bot.render import (
     CHART_UNAVAILABLE,
     MAX_TOTAL,
+    Post,
     marked_row_id,
     past_hits_field,
     price_field,
-    render,
-    render_generic,
     render_report,
 )
+from rs_bot.render import render as render_post
+from rs_bot.render import render_generic as render_generic_post
 from rs_bot.testing import HIT, volume_alert, volume_figures
 from rs_domain import (
     POPULARITY_SURGE,
@@ -122,6 +123,19 @@ def _track_record(outcomes=45) -> list[TrackRecord]:
         )
         for horizon in (1, 5, 20)
     ]
+
+
+def render(pending, track_record=(), **kwargs) -> discord.Embed:
+    """The embed of the finished post, which is what most of these tests read."""
+    return render_post(pending, track_record, **kwargs).embed
+
+
+def render_generic(pending) -> discord.Embed:
+    return render_generic_post(pending).embed
+
+
+def _row_id(embed) -> int | None:
+    return marked_row_id(Post(embed))
 
 
 def _fields(embed) -> dict[str, str]:
@@ -417,7 +431,7 @@ def test_a_reply_says_what_escalated_and_when():
 def test_a_reply_footer_names_its_own_row_and_the_alert_it_continues():
     embed = render(_reply(new_rules=("mention_surge",)))
 
-    assert marked_row_id(embed) == 43
+    assert _row_id(embed) == 43
     assert "reply to #42" in embed.footer.text
 
 
@@ -440,7 +454,7 @@ def test_a_reply_that_is_not_an_escalation_payload_falls_back():
 
     embed = render(pending)
 
-    assert marked_row_id(embed) == 44
+    assert _row_id(embed) == 44
     assert not embed.fields
 
 
@@ -521,7 +535,7 @@ def test_every_embed_names_its_row_so_history_can_identify_it():
         ),
     }
 
-    assert {name: marked_row_id(embed) for name, embed in embeds.items()} == {
+    assert {name: _row_id(embed) for name, embed in embeds.items()} == {
         "typed": 42,
         "generic trigger": 7,
         "last-attempt plain": 42,
@@ -534,11 +548,11 @@ def test_a_marker_is_matched_as_a_whole_id_and_only_at_the_start_of_the_footer()
         made = discord.Embed(title="x")
         return made if footer is None else made.set_footer(text=footer)
 
-    assert marked_row_id(embed("alert #12")) == 12
-    assert marked_row_id(embed("alert #12 | rule v1 | quote 2026-07-06 14:30 UTC")) == 12
-    assert marked_row_id(embed("alert #12x")) is None
-    assert marked_row_id(embed("see alert #12")) is None
-    assert marked_row_id(embed(None)) is None
+    assert _row_id(embed("alert #12")) == 12
+    assert _row_id(embed("alert #12 | rule v1 | quote 2026-07-06 14:30 UTC")) == 12
+    assert _row_id(embed("alert #12x")) is None
+    assert _row_id(embed("see alert #12")) is None
+    assert _row_id(embed(None)) is None
 
 
 def test_the_marker_survives_a_footer_that_has_to_be_clipped():
@@ -550,7 +564,7 @@ def test_the_marker_survives_a_footer_that_has_to_be_clipped():
     embed = render(PendingAlert(id=42, alert=long_rule), _track_record())
 
     assert len(embed.footer.text) <= 2048
-    assert marked_row_id(embed) == 42
+    assert _row_id(embed) == 42
 
 
 def test_the_line_saying_the_chart_is_unavailable_counts_towards_discords_limit():
@@ -559,7 +573,7 @@ def test_the_line_saying_the_chart_is_unavailable_counts_towards_discords_limit(
 
     bare = render_report("ABCD", None, fields, chart=None)
 
-    assert bare.embed.description == CHART_UNAVAILABLE and bare.image is None
+    assert bare.embed.description == CHART_UNAVAILABLE and not bare.images
     assert len(bare.embed.fields) == 5 and len(bare.embed) <= MAX_TOTAL
 
 
@@ -568,9 +582,9 @@ def test_taking_the_chart_off_a_full_report_keeps_it_inside_discords_limit(monke
     fields = [("n", "v" * 999)] * 5 + [("n", "v" * (MAX_TOTAL - 5 * 1000 - len("ABCD") - 1))]
     full = render_report("ABCD", None, fields, chart=object())
 
-    bare = full.without_chart()
+    bare = full.without_images()
 
-    assert (full.image, len(full.embed)) == (b"png", MAX_TOTAL)
+    assert ([image.data for image in full.images], len(full.embed)) == ([b"png"], MAX_TOTAL)
     assert bare.embed.description == CHART_UNAVAILABLE and len(bare.embed) <= MAX_TOTAL
     assert len(full.embed.fields) == 6  # the original is untouched
 

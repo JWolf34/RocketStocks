@@ -9,7 +9,7 @@ import discord
 from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.render import Report
+from rs_bot.render import Post
 from rs_bot.report import build_report, send_with_fallback
 from rs_bot.report_share import ReportUses, ShareView
 from rs_bot.tickers import NOT_TRACKED, normalise_ticker, suggest_tickers
@@ -65,10 +65,10 @@ class ReportCommand:
             logger.exception("/report failed for %s", symbol)
             await interaction.followup.send(FAILED, ephemeral=True)
 
-    async def _answer(self, interaction: discord.Interaction, symbol: str, report: Report) -> ShareView:
+    async def _answer(self, interaction: discord.Interaction, symbol: str, report: Post) -> ShareView:
         """Sends the private answer; its buttons hold the Report that was shown."""
 
-        async def send(shown: Report) -> ShareView:
+        async def send(shown: Post) -> ShareView:
             view = ShareView(shown, self._uses)
             view.message = await interaction.followup.send(
                 **shown.message(view), ephemeral=True, wait=True

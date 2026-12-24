@@ -9,7 +9,7 @@ import discord
 import pytest
 
 from rs_bot.discord_sender import HISTORY_MARGIN, ChannelSender
-from rs_bot.render import Report, footer_marker, report_marker
+from rs_bot.render import Post, PostImage, footer_marker, report_marker
 
 BOT_ID = 42
 SINCE = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)
@@ -93,11 +93,11 @@ async def test_an_alert_is_sent_to_the_channel_with_the_row_id_as_its_nonce():
     channel = _Channel()
     embed = _embed(7)
 
-    message_id = await _sender(channel).send_alert(embed, nonce=7)
+    message_id = await _sender(channel).send_alert(Post(embed), nonce=7)
 
     assert message_id == 901
     (sent,) = channel.sent
-    assert (sent["embed"], sent["nonce"], sent["content"]) == (embed, 7, None)
+    assert (sent["embed"], sent["nonce"], sent.get("content")) == (embed, 7, None)
     allowed = sent["allowed_mentions"]
     assert (allowed.everyone, allowed.users, allowed.roles) == (False, False, [])
     assert "view" not in sent  # an Alert has no button
@@ -106,7 +106,7 @@ async def test_an_alert_is_sent_to_the_channel_with_the_row_id_as_its_nonce():
 async def test_an_alert_names_its_roles_and_allows_exactly_those_mentions():
     channel = _Channel()
 
-    await _sender(channel).send_alert(_embed(7), nonce=7, role_ids=[111, 222])
+    await _sender(channel).send_alert(Post(_embed(7)), nonce=7, role_ids=[111, 222])
 
     (sent,) = channel.sent
     assert sent["content"] == "<@&111> <@&222>"
@@ -119,7 +119,7 @@ async def test_a_reply_is_sent_to_the_thread_with_the_nonce_and_no_mentions_allo
     thread = _Thread(555)
     embed = _embed(8)
 
-    await _sender(_Channel(), thread).send_reply(555, embed, nonce=8)
+    await _sender(_Channel(), thread).send_reply(555, Post(embed), nonce=8)
 
     (sent,) = thread.sent
     assert (sent["embed"], sent["nonce"]) == (embed, 8)
@@ -193,11 +193,14 @@ async def test_a_report_is_sent_to_the_thread_with_its_image_a_text_nonce_and_no
     thread = _Thread(555)
     embed = discord.Embed(title="x")
 
-    await _sender(_Channel(), thread).send_report(555, Report(embed, "GME", image=b"png"), alert_id=8)
+    await _sender(_Channel(), thread).send_report(
+        555, Post(embed, (PostImage("report.png", b"png", None),), paper_trade="GME"), alert_id=8
+    )
 
     (sent,) = thread.sent
     assert (sent["embed"], sent["nonce"]) == (embed, "report-8")  # never equal to a row id
-    assert sent["file"].fp.read() == b"png"
+    (file,) = sent["files"]
+    assert file.fp.read() == b"png"
     (button,) = sent["view"].children
     assert (button.label, button.custom_id) == ("Paper trade", "paper-trade:GME")
     assert sent["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()

@@ -14,7 +14,7 @@ from typing import Any, cast
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.render import Report, paper_trade_button, paper_trade_view
+from rs_bot.render import Post, paper_trade_button, paper_trade_view
 from rs_bot.report import send_with_fallback
 from rs_persistence import ReportUseRepository
 
@@ -117,14 +117,16 @@ async def post_shared(channel: discord.abc.Messageable, content: str | None, **m
 class ShareView(ShareButton):
     """One private Report's buttons: Share, and Paper trade, which stays when Share goes."""
 
-    def __init__(self, report: Report, uses: ReportUses) -> None:
+    def __init__(self, report: Post, uses: ReportUses) -> None:
         super().__init__(SHARE_FAILED)
         self._report = report
         self._uses = uses
         # Set by the sender: the row recording the Report. It is written after the Report
         # is shown, so a quick tap waits for it.
         self.use_id: asyncio.Future[int | None] = asyncio.get_running_loop().create_future()
-        self._paper_trade = paper_trade_button(report.symbol)
+        assert report.paper_trade is not None  # a Report names its stock
+        self._symbol = report.paper_trade
+        self._paper_trade = paper_trade_button(self._symbol)
         self.add_item(self._paper_trade)  # after Share, which the base class declares
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -134,12 +136,12 @@ class ShareView(ShareButton):
         return pressed["custom_id"] != self._paper_trade.custom_id
 
     def _left(self) -> discord.ui.View:
-        return paper_trade_view(self._report.symbol)
+        return paper_trade_view(self._symbol)
 
     async def _post(self, channel: discord.abc.Messageable, content: str) -> None:
         """Posts the Report once, as text alone when Discord refuses its chart."""
 
-        async def send(report: Report) -> None:
+        async def send(report: Post) -> None:
             await post_shared(channel, content, **report.message())
 
         # No ticker in the log: the Report was built.

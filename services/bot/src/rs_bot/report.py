@@ -1,7 +1,7 @@
 """The Report: one stock as of one time, built from RocketStocks' own data.
 
 `build_report` reads nothing newer than its as-of time and answers with a finished
-`Report`, which every way of sending takes as it is. Each section reads for itself, so
+`Post`, which every way of sending takes as it is. Each section reads for itself, so
 one that fails is logged, counted and says so while the others still show. The chart is
 read and drawn the same way: without it the text says it is unavailable. The past hits of
 both Triggers are read once for their section, the chart's marks and the Track records.
@@ -55,7 +55,7 @@ from rs_analysis.price import (
 from rs_bot.discord_sender import report_discord_health
 from rs_bot.render import (
     NoOptions,
-    Report,
+    Post,
     no_options_field,
     no_reading_line,
     options_field,
@@ -122,23 +122,23 @@ async def report_unless_refused(health: HealthTracker, exc: Exception) -> None:
 
 
 async def send_with_fallback[T](
-    report: Report,
-    send: Callable[[Report], Awaitable[T]],
+    post: Post,
+    send: Callable[[Post], Awaitable[T]],
     *,
     refusal_log: str,
     retry_on: Callable[[discord.HTTPException], bool] = refused,
 ) -> tuple[T, discord.HTTPException | None]:
-    """Send `report`; if Discord fails one with an image in a way `retry_on` accepts, log
+    """Send `post`; if Discord fails one with an image in a way `retry_on` accepts, log
     `refusal_log` and send its text alone. Returns what `send` answered and that failure.
     By default only a refusal is retried: after any other failure the post may exist."""
     try:
-        return await send(report), None
+        return await send(post), None
     except discord.HTTPException as exc:
-        if report.image is None or not retry_on(exc):
+        if not post.images or not retry_on(exc):
             raise
         failure = exc
     logger.warning("%s: sending the text alone", refusal_log, exc_info=failure)
-    return await send(report.without_chart()), failure
+    return await send(post.without_images()), failure
 
 
 async def _bars(
@@ -357,7 +357,7 @@ async def build_report(
     calendar: TradingCalendar,
     at_alert: tuple[str, str] | None = None,
     footer: str | None = None,
-) -> Report:
+) -> Post:
     """`at_alert` (the price saved with an Alert) and `footer` are a thread Report's own.
     One with `at_alert` also leaves out the Track records, as the Alert shows its own, and the
     Alert's own day from the past hits."""

@@ -4,7 +4,7 @@ Every send carries the row id as its nonce. discord.py 2.7.1 sends a given nonce
 `enforce_nonce` set, so Discord returns the message already created by the same author
 with that nonce (inside a window of a few minutes) instead of making a second one. That
 covers a resend soon after a crash only. A later check reads the channel's or thread's
-history for the bot's own message whose footer names the row (`render.marked_row_id`, or
+history for the bot's own message whose marker names the row (`render.marked_row_id`, or
 `render.marked_report_id` for a thread Report): the nonce is not relied on there, since
 history reads do not reliably carry it. A Report's nonce is text, so it never equals a row id.
 """
@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 import aiohttp
 import discord
 
-from rs_bot.render import Report, marked_report_id, marked_row_id
+from rs_bot.render import Post, Posted, marked_report_id, marked_row_id
 from rs_observability import HealthTracker, Source
 
 logger = logging.getLogger(__name__)
@@ -74,14 +74,11 @@ class ChannelSender:
         self._channel = channel
         self._bot_user_id = bot_user_id
 
-    async def send_alert(
-        self, embed: discord.Embed, *, nonce: int, role_ids: Sequence[int] = ()
-    ) -> int:
+    async def send_alert(self, post: Post, *, nonce: int, role_ids: Sequence[int] = ()) -> int:
         # An Alert pings exactly the roles of its Triggers, and nobody else.
         roles = [discord.Object(role_id) for role_id in role_ids]
         message = await self._channel.send(
-            content=" ".join(f"<@&{role_id}>" for role_id in role_ids) or None,
-            embed=embed,
+            **post.message(role_ids=role_ids),
             nonce=nonce,
             allowed_mentions=discord.AllowedMentions(
                 everyone=False, users=False, roles=roles, replied_user=False
@@ -89,18 +86,18 @@ class ChannelSender:
         )
         return message.id
 
-    async def send_reply(self, thread_id: int, embed: discord.Embed, *, nonce: int) -> int:
+    async def send_reply(self, thread_id: int, post: Post, *, nonce: int) -> int:
         thread = await self._thread(thread_id)
         # A reply never pings anyone: roles are pinged by an Alert, once.
         message = await thread.send(
-            embed=embed, nonce=nonce, allowed_mentions=discord.AllowedMentions.none()
+            **post.message(), nonce=nonce, allowed_mentions=discord.AllowedMentions.none()
         )
         return message.id
 
-    async def send_report(self, thread_id: int, report: Report, *, alert_id: int) -> int:
+    async def send_report(self, thread_id: int, post: Post, *, alert_id: int) -> int:
         thread = await self._thread(thread_id)
         message = await thread.send(
-            **report.message(), nonce=report_nonce(alert_id), allowed_mentions=discord.AllowedMentions.none()
+            **post.message(), nonce=report_nonce(alert_id), allowed_mentions=discord.AllowedMentions.none()
         )
         return message.id
 
@@ -134,7 +131,7 @@ class ChannelSender:
     async def _find(
         self,
         where: discord.abc.Messageable,
-        marked: Callable[[discord.Embed], int | None],
+        marked: Callable[[Posted], int | None],
         row_id: int,
         since: datetime,
     ) -> int | None:
@@ -142,6 +139,6 @@ class ChannelSender:
         async for message in where.history(limit=None, after=since - HISTORY_MARGIN):
             if message.author.id != self._bot_user_id:
                 continue
-            if any(marked(embed) == row_id for embed in message.embeds):
+            if marked(message) == row_id:
                 return message.id
         return None
