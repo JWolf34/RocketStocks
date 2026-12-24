@@ -19,6 +19,8 @@ from rs_bot.positions import (
     NO_ACCOUNT,
     READ_FAILED,
     SHARE_FAILED,
+    SHARED_IN_PART,
+    SHOW_FAILED,
     PositionsCommand,
 )
 from rs_bot.report_command import ReportCommand
@@ -138,10 +140,11 @@ class Channel:
     def __init__(self) -> None:
         self.posts: list[dict] = []
         self.fails = False
+        self.takes = None  # how many posts it accepts before failing
 
     async def send(self, **kwargs) -> None:
         await asyncio.sleep(0)  # so a second tap can arrive while the first is posting
-        if self.fails:
+        if self.fails or len(self.posts) == self.takes:
             raise discord.DiscordServerError(SimpleNamespace(status=502, reason="Bad Gateway"), "")
         self.posts.append(kwargs)
 
@@ -376,6 +379,45 @@ async def test_a_share_that_fails_says_so(session_factory):
     await tap(view, tapped)
 
     assert tapped.calls[-1] == ("send", {"content": SHARE_FAILED, "ephemeral": True})
+
+
+async def test_a_later_message_that_cannot_be_sent_is_not_called_a_read_failure(session_factory):
+    for number in range(21):
+        await filled(session_factory, f"A{number:02}", 1, "10")
+
+    class OneEmbed(Interaction):
+        async def _send(self, content: str | None = None, **kwargs) -> Message:
+            if "view" in kwargs:
+                raise discord.DiscordServerError(SimpleNamespace(status=502, reason="Bad Gateway"), "")
+            return await super()._send(content, **kwargs)
+
+    interaction = OneEmbed()
+    await PositionsCommand(session_factory, FixedClock(NOW)).run(interaction)
+
+    assert interaction.calls[-1] == ("send", {"content": SHOW_FAILED, "ephemeral": True})
+    assert await views(session_factory) == [(PLAYER, NOW, "positions")]
+
+
+async def test_a_share_that_stops_partway_says_only_part_was_shared(session_factory):
+    for number in range(21):
+        await filled(session_factory, f"A{number:02}", 1, "10")
+    _, view = await shared(session_factory)
+    tapped = Interaction()
+    tapped.channel.takes = 1
+
+    await tap(view, tapped)
+
+    assert len(tapped.channel.posts) == 1
+    assert tapped.calls[-1] == ("send", {"content": SHARED_IN_PART, "ephemeral": True})
+
+
+async def test_an_account_value_never_reads_as_less_than_its_cash(session_factory):
+    await filled(session_factory, "SUB", 1, "0.1234")
+    await filled(session_factory, "SUB", 1, "0.1284", side=TradeSide.SELL)
+
+    (answer,) = await positions(session_factory)
+
+    assert answer["embed"].description.split("\n")[:2] == ["Account value **$10,000.00** (+0.0%)", "Cash $10,000.00"]
 
 
 async def test_positions_is_a_trade_subcommand_for_every_member(session_factory):

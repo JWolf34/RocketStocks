@@ -32,7 +32,9 @@ NO_ACCOUNT = (
     f"${STARTING_CASH:,} of pretend money: try `/trade buy`."
 )
 READ_FAILED = "Your positions could not be read. Try again later."
+SHOW_FAILED = "I could not show all of your positions. Run /trade positions again to retry."
 SHARE_FAILED = "I could not share your positions here. Run /trade positions again to retry."
+SHARED_IN_PART = "Only part of your positions could be shared here."
 # A message takes 25 fields and 6,000 characters; this many holdings stay well inside both.
 HOLDINGS_PER_MESSAGE = 20
 
@@ -86,9 +88,9 @@ def _holding_field(holding: ValuedHolding) -> tuple[str, str]:
 
 
 def _summary(account: ValuedAccount) -> str:
+    # Both rounded down: cash never reads as more than there is to spend, nor as more than the value.
     lines = [
-        f"Account value **{cents(account.value)}** ({_percent(account_return(account.value))})",
-        # Rounded down, so it never reads as more than there is to spend.
+        f"Account value **{cents(account.value, ROUND_FLOOR)}** ({_percent(account_return(account.value))})",
         f"Cash {cents(account.cash, ROUND_FLOOR)}",
     ]
     oldest = account.oldest_price
@@ -121,6 +123,7 @@ class PositionsShareView(ShareButton):
     async def _post(self, channel: discord.abc.Messageable, content: str) -> None:
         for number, embed in enumerate(self._embeds):
             await post_shared(channel, None if number else content, embed=embed)
+            self._failed = SHARED_IN_PART  # what a failure from here on leaves behind
 
 
 class PositionsCommand:
@@ -136,14 +139,18 @@ class PositionsCommand:
         player_id = interaction.user.id
         try:
             account = await self._account(player_id)
+        except Exception:
+            logger.exception("could not read a player's positions")
+            await interaction.followup.send(READ_FAILED, ephemeral=True)
+            return
+        try:
             if account is None:
                 await interaction.followup.send(NO_ACCOUNT, ephemeral=True)
             else:
                 await self._show(interaction, positions_embeds(account))
         except Exception:
-            logger.exception("/trade positions failed")
-            await interaction.followup.send(READ_FAILED, ephemeral=True)
-            return
+            logger.exception("could not show a player's positions")
+            await interaction.followup.send(SHOW_FAILED, ephemeral=True)
         await record_view(self._session_factory, player_id, PaperView.POSITIONS, self._clock.now())
 
     async def _account(self, player_id: int) -> ValuedAccount | None:
