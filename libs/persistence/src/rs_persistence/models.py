@@ -191,6 +191,7 @@ class IntradayReadingRow(Base):
         ENUM(*(m.value for m in ReadingOrigin), name="reading_origin", create_type=False)
     )
     suspected_split: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    volume_scale: Mapped[float | None] = mapped_column(Double)
 
 
 class IntradayBackfillRow(Base):

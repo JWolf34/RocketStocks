@@ -40,22 +40,22 @@ async def test_it_prints_the_curve_in_code_form_by_share_of_the_session(harness)
     text = await summarise(harness)
 
     code = text.split("Curves in code form")[1]
-    every, floored = code.split("# Volume probe, ")[1:]
-    assert every.startswith("all sizes (every sampled stock, those under $1M included):")
-    assert "of 4 stocks" in every
-    assert floored.startswith("$1M and over (the Trigger's floor; stocks under $1M left out):")
-    assert "of 3 stocks" in floored
-    assert code.count("VOLUME_CURVE: tuple[tuple[float, float], ...] = (") == 2
-    # Half way: 300 before the open and 3,900 of a day's 9,100; the close's print comes after.
-    assert "(0.5000, 0.4615)," in code
-    assert "(1.0000, 0.8901)," in code
-    assert every.count("    (") == floored.count("    (") == 26
-    assert code.count("with extended hours.") == 2
-    table = text.split("Share of the daily bar's volume")[1].split("Half days")[0]
-    header = "| all sizes | under $1M | $1M to $10M | $10M to $100M | $100M and over"
-    assert header in table
+    floored, small = code.split("# Volume probe, ")[1:]
+    assert floored.startswith("$1M and over (every hit is judged on it):")
+    assert "of 3 stocks" in floored and "\nVOLUME_CURVE: tuple[tuple[float, float], ...] = (" in floored
+    assert small.startswith("under $1M (shown on a stock under $1M; nothing is judged on it):")
+    assert "of 1 stocks" in small and "\nSMALL_STOCK_VOLUME_CURVE: tuple[tuple[float, float], ...] = (" in small
+    # Half way: 300 before the open and 3,900 of the day's 9,100, the bar at the close among them.
+    assert "(0.5000, 0.4615)," in floored
+    # The mark at the close holds that bar, so it is the whole day.
+    assert "(1.0000, 1.0000)," in floored and "(1.0000, 1.0000)," in small
+    assert floored.count("    (") == small.count("    (") == 26
+    assert code.count("scaled five-minute volume.") == 2
+    table = text.split("Share of the day's volume")[1].split("Half days")[0]
+    assert "elapsed | $1M and over | under $1M | $1M to $10M | $10M to $100M | $100M and over" in table
+    assert "all sizes" not in table
     half_way = next(line for line in table.splitlines() if line.strip().startswith("0.500"))
-    assert half_way.count("46.2% (46.2%-46.2%)") == 6 and "42.9% (42.9%-42.9%)" in half_way
+    assert half_way.count("46.2% (46.2%-46.2%)") == 5
 
 
 async def summarise_pool(harness, *pool: str) -> str:
@@ -68,34 +68,30 @@ async def test_the_two_curves_differ_when_the_small_stocks_trade_another_shape(h
 
     text = await summarise_pool(harness, "TINY", "SMALL")
 
-    every, floored = text.split("Curves in code form")[1].split("# Volume probe, ")[1:]
-    # Half way: 3,900 of the small stock's 8,800 and 4,200 of the other's 9,100.
-    assert "(0.5000, 0.4524)," in every
+    floored, small = text.split("Curves in code form")[1].split("# Volume probe, ")[1:]
+    # Half way: the small stock's 3,900 of 8,800, and 4,200 of the other's 9,100.
+    assert "(0.5000, 0.4432)," in small
     assert "(0.5000, 0.4615)," in floored
 
 
-async def test_it_says_when_only_the_all_sizes_curve_can_be_built(harness):
-    text = await summarise_pool(harness, "TINY")
+@pytest.mark.parametrize(
+    ("stock", "missing", "built"),
+    [("TINY", "$1M and over", "under $1M"), ("SMALL", "under $1M", "$1M and over")],
+)
+async def test_it_says_when_only_one_curve_can_be_built(harness, stock, missing, built):
+    text = await summarise_pool(harness, stock)
 
     code = text.split("Curves in code form")[1]
-    assert "Only one can be built: no stock-days captured for the $1M and over curve." in code
-    assert code.count("VOLUME_CURVE") == 1
-    assert "# Volume probe, all sizes" in code
-
-
-async def test_it_says_when_the_two_curves_are_the_same_for_want_of_small_stocks(harness):
-    text = await summarise_pool(harness, "SMALL")
-
-    code = text.split("Curves in code form")[1]
-    assert "No stock-days under $1M were captured, so the two curves are the same." in code
-    assert code.count("VOLUME_CURVE") == 2
+    assert f"Only one can be built: no stock-days captured for the {missing} curve." in code
+    assert code.count("VOLUME_CURVE: ") == 1
+    assert f"# Volume probe, {built}" in code
 
 
 async def test_half_days_are_reported_apart_from_the_full_day_curve(harness):
     text = await summarise(harness)
 
-    every, half = text.split("Curves in code form")[0].split("Half days, ")[1:]
-    assert every.startswith("all sizes") and "1 sessions, 4 stock-days" in every
+    half, small = text.split("Curves in code form")[0].split("Half days, ")[1:]
+    assert small.startswith("under $1M") and "1 sessions, 1 stock-days" in small
     assert half.startswith("$1M and over") and "1 sessions, 3 stock-days" in half
     # Half a half day: 2,400 of its 5,500; the full-day curve there is 46.2%.
     assert "0.500 | 43.6% (43.6%-43.6%), 46.2%" in half
@@ -113,7 +109,8 @@ async def test_it_reports_the_quote_call_and_the_history(harness):
 
 
 async def test_it_holds_no_symbols_or_prices(harness):
-    text = await summarise(harness)
+    # The small-stock curve's own name holds a synthetic symbol.
+    text = (await summarise(harness)).replace("SMALL_STOCK_VOLUME_CURVE", "")
 
     for leak in ("TINY", "SMALL", "MID", "BIG", "SPY", "10.0 ", "$10.00"):
         assert leak not in text
@@ -155,7 +152,7 @@ async def test_a_day_with_a_bad_bar_is_left_out_of_the_curve(harness, bad):
     text = build_summary(harness.directory, CALENDAR)
 
     def stock_days(summary: str) -> int:
-        return int(re.search(r"Full days, all sizes: .*?; (\d+) stock-days", summary)[1])
+        return int(re.search(r"Full days, \$1M and over: .*?; (\d+) stock-days", summary)[1])
 
     assert stock_days(text) == stock_days(whole) - 1
     # Schwab did return the session, so the history is not said to be missing it.

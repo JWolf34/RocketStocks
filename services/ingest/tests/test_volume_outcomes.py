@@ -75,6 +75,7 @@ def reading(symbol: str, mark: datetime, price: float, volume: int) -> IntradayR
         volume=volume,
         quote_time=mark,
         origin=ReadingOrigin.BACKFILLED,
+        volume_scale=1.0,
     )
 
 

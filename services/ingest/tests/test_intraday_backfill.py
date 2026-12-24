@@ -3,12 +3,15 @@ over a fake schwab-py client serving synthetic five-minute bars: the readings st
 half days, previous closes and splits, empty and failed stocks, a stopped run and a rerun."""
 
 import asyncio
+import re
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from authlib.integrations.base_client import OAuthError
 from sqlalchemy import func, select, text
 
+from rs_analysis.intraday import VOLUME_CURVE, session_elapsed, volume_today
 from rs_domain import (
     EASTERN,
     BackfillStatus,
@@ -41,6 +44,7 @@ from rs_sources import ExchangeCalendar
 from rs_sources.schwab import FiveMinuteBar, SchwabAuthError, SchwabMarketData
 
 CALENDAR = ExchangeCalendar()
+OPERATIONS = Path(__file__).resolve().parents[3] / "docs" / "operations.md"
 
 WEDNESDAY = date(2026, 11, 25)
 HALF_DAY = date(2026, 11, 27)  # closes 13:00 ET; Thanksgiving is between the two
@@ -139,7 +143,9 @@ def market(candles: dict[str, list[dict]] | None = None, **kwargs) -> FakeSchwab
 
 @pytest.fixture
 def seed(session_factory):
-    async def seed(*symbols: str, closes: dict[str, dict[date, float]] | None = None) -> None:
+    async def seed(
+        *symbols: str, closes: dict[str, dict[date, float]] | None = None, volume: int = 1000
+    ) -> None:
         listings = tuple(
             UniverseListing(
                 symbol=symbol,
@@ -172,7 +178,7 @@ def seed(session_factory):
                         high=close,
                         low=close,
                         close=close,
-                        volume=1000,
+                        volume=volume,
                         fetched_at=NOW,
                         adjusted=True,
                     )
@@ -226,7 +232,8 @@ async def test_each_mark_gets_the_last_price_and_the_volume_so_far(session_facto
         candle(MONDAY, 9, 30, 20.0, 100),
         candle(MONDAY, 9, 40, 21.0, 200),
         candle(MONDAY, 9, 45, 22.0, 400),  # ends 9:50, after the 9:45 mark
-        candle(MONDAY, 16, 0, 30.0, 800),  # after the close
+        candle(MONDAY, 16, 0, 30.0, 800),  # starts at the close: the closing auction
+        candle(MONDAY, 16, 5, 31.0, 1600),  # after hours
     ]
     await seed("AAA", closes={"AAA": {HALF_DAY: 18.0}})
 
@@ -238,7 +245,9 @@ async def test_each_mark_gets_the_last_price_and_the_volume_so_far(session_facto
     assert (first.polled_at, first.price, first.volume) == (eastern(MONDAY, 9, 45), 21.0, 350)
     assert first.quote_time == eastern(MONDAY, 9, 45)
     assert (second.polled_at, second.price, second.volume) == (eastern(MONDAY, 10, 0), 22.0, 750)
-    assert (last.polled_at, last.price, last.volume) == (eastern(MONDAY, 16, 0), 22.0, 750)
+    # The closing auction counts at the close, and the price stays the session's last.
+    assert (last.polled_at, last.price, last.volume) == (eastern(MONDAY, 16, 0), 22.0, 1550)
+    assert stored[-2].volume == 750
     assert {(row.previous_close, row.origin, row.suspected_split) for row in stored} == {(18.0, "backfilled", False)}
     assert (report.stocks, report.filled, report.empty, report.failed, report.left) == (2, 2, 0, 0, 0)
 
@@ -344,6 +353,191 @@ async def test_a_daily_close_a_little_off_the_bars_is_not_a_split(session_factor
     report = await run(market({"AAA": session(HALF_DAY, 20.0) + session(MONDAY, 20.0)}))
 
     assert report.suspected_splits == 0
+
+
+async def test_each_session_is_scaled_to_its_own_daily_bar_and_the_close_holds_all_of_it(session_factory, seed, run):
+    await seed("AAA", closes={"AAA": {HALF_DAY: 20.0, MONDAY: 20.0}}, volume=10_000)
+    bars = [*session(HALF_DAY), candle(HALF_DAY, 13, 0), *session(MONDAY), candle(MONDAY, 16, 0, volume=2_100)]
+
+    await run(market({"AAA": bars}))
+
+    half, full = [await readings(session_factory, "AAA", day) for day in (HALF_DAY, MONDAY)]
+    # The volume stays the bars': pre-market, the regular candles by then and the one at the close.
+    assert (len(half), half[0].volume, half[-1].volume) == (14, 400, 4_400)
+    assert (len(full), full[0].volume, full[-1].volume) == (26, 400, 10_000)
+    assert {row.volume_scale for row in half} == {10_000 / 4_400}
+    assert {row.volume_scale for row in full} == {1.0}
+    async with session_factory() as s:
+        stored = await IntradayRepository(s).readings_of("AAA", eastern(HALF_DAY, 0, 0), eastern(MONDAY, 23, 0))
+    at_close = {eastern(HALF_DAY, 13, 0), eastern(MONDAY, 16, 0)}
+    assert [r.judged_volume for r in stored if r.polled_at in at_close] == [10_000, 10_000]
+
+
+async def test_a_normal_days_scaled_history_and_a_live_reading_of_the_same_volume_get_the_same_multiple(
+    session_factory, seed, run
+):
+    # The bars of a session hold 7,900 of the 10,000 shares its daily bar counts.
+    daily_volume = 10_000
+    await seed("AAA", closes={"AAA": {HALF_DAY: 20.0, MONDAY: 20.0}}, volume=daily_volume)
+
+    await run(market({"AAA": session(MONDAY)}))
+
+    async with session_factory() as s:
+        stored = await IntradayRepository(s).readings_of("AAA", eastern(MONDAY, 0, 0), eastern(MONDAY, 23, 0))
+    history = [
+        StoredDailyBar(
+            symbol="AAA",
+            session_date=day,
+            open=20.0,
+            high=20.0,
+            low=20.0,
+            close=20.0,
+            volume=daily_volume,
+            fetched_at=NOW,
+            adjusted=True,
+        )
+        for day in CALENDAR.sessions_in_range(date(2026, 10, 1), HALF_DAY)
+    ]
+
+    def multiple(reading: IntradayReading) -> float:
+        elapsed = session_elapsed(
+            reading.polled_at, CALENDAR.session_open(MONDAY), CALENDAR.session_close(MONDAY)
+        )
+        traded = volume_today(
+            reading, history, history, day=MONDAY, previous_session=HALF_DAY, elapsed=elapsed, curve=VOLUME_CURVE
+        )
+        return traded.volume / traded.normal
+
+    for backfilled_reading in (stored[12], stored[-1]):
+        same_volume = backfilled_reading.judged_volume
+        live = backfilled_reading.model_copy(
+            update={"origin": ReadingOrigin.LIVE, "volume_scale": None, "volume": same_volume}
+        )
+        assert multiple(backfilled_reading) == multiple(live)
+    # At the close both are the whole day, so a normal day reads as once the normal.
+    assert stored[-1].judged_volume == daily_volume
+    assert multiple(stored[-1]) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("closes", "volume"),
+    [
+        ({}, 10_000),  # no daily bar of the day
+        ({MONDAY: 20.0}, 0),  # a daily bar that says nothing traded
+        ({MONDAY: 40.0}, 10_000),  # a suspected split
+    ],
+)
+async def test_a_session_that_cannot_be_scaled_has_no_factor(session_factory, seed, run, closes, volume):
+    await seed("AAA", closes={"AAA": closes}, volume=volume)
+
+    await run(market({"AAA": session(MONDAY, 20.0)}))
+
+    stored = await readings(session_factory, "AAA")
+    assert stored and {row.volume_scale for row in stored} == {None}
+
+
+async def recompute_factors(session_factory) -> None:
+    """Run the operations doc's statement that recomputes the factor from stored rows."""
+    command = re.search(r'psql -c "(SET [^"]*UPDATE intraday_reading[^"]*)"', OPERATIONS.read_text(encoding="utf-8"))
+    assert command
+    async with session_factory() as s:
+        for statement in command[1].split(";"):
+            await s.execute(text(statement))
+        await s.commit()
+
+
+async def test_the_documented_statement_recomputes_the_factors_the_backfill_gives(session_factory, seed, run):
+    days = (WEDNESDAY, HALF_DAY, MONDAY)
+    stocks = ("AAA", "LATE", "OTHER", "NOCLOSE", "SPLIT", "SPY")
+    closes = {symbol: dict.fromkeys(days, 20.0) for symbol in stocks}
+    del closes["LATE"][MONDAY], closes["OTHER"][MONDAY]
+    closes["SPLIT"][MONDAY] = 40.0
+    await seed(*stocks[:-1], closes=closes, volume=10_000)
+    bars = [bar for day in days for bar in session(day)]
+    live = IntradayReading(
+        polled_at=eastern(MONDAY, 10, 0),
+        symbol="AAA",
+        price=20.0,
+        previous_close=20.0,
+        volume=777,
+        quote_time=eastern(MONDAY, 10, 0),
+        origin=ReadingOrigin.LIVE,
+    )
+    async with session_factory() as s:
+        await IntradayRepository(s).insert_readings([live])
+        await s.commit()
+    await run(market({symbol: bars for symbol in stocks}))
+
+    async def stored() -> dict:
+        return {
+            (symbol, row.polled_at): (row.volume, row.volume_scale)
+            for symbol in stocks
+            for row in await readings(session_factory, symbol)
+        }
+
+    def without_close(symbol: str, at: datetime) -> bool:
+        day = eastern_day(at)
+        return day == WEDNESDAY or (symbol, day) == ("NOCLOSE", MONDAY)
+
+    filled = await stored()
+    async with session_factory() as s:
+        # Every Wednesday close is gone, and one stock's of the Monday.
+        await s.execute(
+            text("DELETE FROM intraday_reading WHERE polled_at = :a OR (polled_at = :b AND symbol = 'NOCLOSE')"),
+            {"a": eastern(WEDNESDAY, 16, 0), "b": eastern(MONDAY, 16, 0)},
+        )
+        await s.execute(
+            text(
+                "UPDATE intraday_reading SET volume_scale = CASE WHEN polled_at >= :half THEN 99 END "
+                "WHERE origin = 'backfilled' AND NOT suspected_split "
+                "AND NOT (symbol = 'NOCLOSE' AND polled_at >= :monday)"
+            ),
+            {"half": eastern(HALF_DAY, 0, 0), "monday": eastern(MONDAY, 0, 0)},
+        )
+        await s.execute(
+            text("UPDATE intraday_reading SET volume_scale = NULL WHERE symbol = 'NOCLOSE' AND polled_at >= :monday"),
+            {"monday": eastern(MONDAY, 0, 0)},
+        )
+        await s.execute(text("SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('intraday_reading') c"))
+        await s.commit()
+
+    await recompute_factors(session_factory)
+
+    expected = {
+        key: (volume, None if without_close(*key) else scale)
+        for key, (volume, scale) in filled.items()
+        if key[1] != eastern(WEDNESDAY, 16, 0) and key != ("NOCLOSE", eastern(MONDAY, 16, 0))
+    }
+    assert await stored() == expected
+    assert expected["AAA", eastern(HALF_DAY, 10, 0)][1] == 10_000 / 4_300
+    assert expected["AAA", eastern(MONDAY, 10, 0)] == (777, None)
+    assert expected["AAA", eastern(MONDAY, 11, 0)][1] is not None
+    assert {expected[symbol, eastern(MONDAY, 11, 0)][1] for symbol in ("LATE", "OTHER", "SPLIT")} == {None}
+
+    # The daily bars arrive: one on the bars' basis, one not.
+    async with session_factory() as s:
+        await DailyBarRepository(s).insert_many(
+            [
+                StoredDailyBar(
+                    symbol=symbol,
+                    session_date=MONDAY,
+                    open=close,
+                    high=close,
+                    low=close,
+                    close=close,
+                    volume=10_000,
+                    fetched_at=NOW,
+                    adjusted=True,
+                )
+                for symbol, close in (("LATE", 20.0), ("OTHER", 40.0))
+            ]
+        )
+        await s.commit()
+    await recompute_factors(session_factory)
+
+    late = await readings(session_factory, "LATE", MONDAY)
+    assert {row.volume_scale for row in late} == {filled["AAA", eastern(HALF_DAY, 10, 0)][1] * 4_300 / late[-1].volume}
+    assert {row.volume_scale for row in await readings(session_factory, "OTHER", MONDAY)} == {None}
 
 
 async def test_an_empty_stock_is_not_asked_again_for_a_week(session_factory, seed, run):

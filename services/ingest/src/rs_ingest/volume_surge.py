@@ -305,18 +305,19 @@ class VolumeHistory:
         return [hit.score for hit in hits]
 
     async def replay(self, day: date) -> tuple[bool, list[ScoredHit]]:
-        """Whether the Eastern `day` has readings at half of its marks or more, and every hit
-        the rule makes on them."""
+        """Whether the Eastern `day` has readings that can be judged at half of its marks or
+        more, and every hit the rule makes on them."""
         marks = session_marks(self._calendar, day)
         if not marks:
             return False, []
         start, end = eastern_day_start(day), eastern_day_start(day + timedelta(days=1))
         async with self._session_factory() as session:
             repository = IntradayRepository(session)
-            if not await repository.has_readings(start, end):
+            if not await repository.has_judged_readings(start, end):
                 return False, []
             # SPY is read at every mark that was polled or filled, so it says how whole the day is.
-            read = await repository.readings_of(BENCHMARK, start, end)
+            # A day whose readings could not be scaled was not judged, so it is no day of no hits.
+            read = [r for r in await repository.readings_of(BENCHMARK, start, end) if r.judged_volume is not None]
         # The days of a reference are asked oldest first: build them all from one read of the bars.
         last = min(day + timedelta(days=REFERENCE_DAYS), eastern_day(self._clock.now()))
         await self._detector.build_normals(self._calendar.sessions_in_range(day, last))

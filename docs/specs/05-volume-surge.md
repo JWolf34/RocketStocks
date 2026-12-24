@@ -31,13 +31,20 @@ The Report gains today's price and volume while the market is open, and an optio
 - Every 15 minutes of the regular session, from 15 minutes after the open to the close, ingest reads batch quotes for the latest Universe and SPY, and stores price, volume so far, quote time and origin (live or backfilled) per stock.
 - Each poll leaves a record of how many stocks were asked, read and failed. A stock without a reading at a poll is unobserved, never zero. A poll failing above about 5% pings Ops; a missed poll is not caught up.
 - Readings are kept indefinitely in a compressed hypertable. Growth is measured in the first days; the estimate is 2 to 4 GB a year.
-- A backfill tool fills the past from Schwab's five-minute bars (about 207 days, roughly 140 sessions), marked as backfilled. It can be rerun to fill gaps, resumes where it stopped, and yields to the nightly passes on the shared call budget. A backfilled reading never posts an Alert.
+- A backfill tool fills the past from Schwab's five-minute bars (about 260 days, a median of 191 sessions per stock), marked as backfilled. It can be rerun to fill gaps, resumes where it stopped, and yields to the nightly passes on the shared call budget. A backfilled reading never posts an Alert.
+- Five-minute bars hold less volume than the daily bar, while live quotes agree with it (see the Schwab facts). So a backfilled reading keeps Schwab's raw volume and stores a scale factor beside it: that stock's daily bar volume for the day over its five-minute total (pre-market, regular hours and the bar that starts at the close). Judging, ranking, the replay behind the Track records and the launch test use volume times factor. Live readings, daily bars and prices are never changed.
+- The reading at the close counts the bar that starts at the close, because a live quote there already holds the closing auction. So a scaled reading at the close equals the daily bar. Half days close earlier and follow the same rule.
+- A day with no daily bar, no five-minute volume or a suspected split gets no factor, and its backfilled readings are not judged. A missing factor never means 1.
 
 ### Normal volume for the time of day
 - A stock's normal for a full day is the Report's: the median of the 60 sessions before today, at least 20.
-- Its normal by a given time is that, times the share of a day's volume the market has usually traded by then. One shared curve is used, indexed by the share of the session elapsed so that half days work.
-- A probe on portainer measures the curve over a few hundred stocks of different sizes. It also settles the batch size of a quote call, whether one call returns the whole five-minute history, and whether live quotes, five-minute bars and daily bars count volume the same way.
-- If they do not count it the same way, that is resolved before launch. If small and large stocks need separate curves, this spec is updated.
+- Its normal by a given time is that, times the share of a day's volume the market has usually traded by then. The curve is indexed by the share of the session elapsed so that half days work. One curve judges every stock; a second is only shown in Reports on small stocks.
+- The probe measured the curves on 180 sessions, 2026-04-07 to 2026-12-22, from scaled five-minute volume. They apply to live quotes and to scaled readings alike. Their last point is the whole day, so the step from the second-last mark to the close is big: the closing auction. Between two marks a curve is a straight line.
+- Judging, ranking, the replay and the launch test use the curve of stocks trading $1M a day or more (53,039 stock-days of 300 stocks), whatever the stock's size and whatever the dollar volume setting says.
+- A Report's volume line on a stock under $1M a day (normal full-day volume times the last close before the session) uses that size's own curve (15,772 stock-days of 100 stocks), since on the shared one its volume would read about 45% high.
+- One curve by size is not exact: stocks of $1M to $10M a day trade earlier than it says and larger ones later, so the 3x rule acts like about 2.5x for the first and about 3.3x above. This is looked at again when the curve is measured from live readings (#244).
+- Limits of the scaling: the live comparison covers 60 stocks on one afternoon (12:21 to 15:21 ET, 2026-12-23) and no morning. A single stock's scaled volume is an estimate: in 91% of the cases compared it was within 25% of the live quote.
+- Live readings replace the scaled ones in the 30-day ranking as they build up, and the curve is measured again from live readings (#244).
 
 ### The Trigger
 - Eligible: a company's shares (class shares and depositary shares included; ETFs, warrants, rights, units, preferreds and notes excluded, by the Universe's flag and listed name), a last price of at least $1, and a normal of at least $1M traded a day. The two amounts are settings, and each hit stores the values it was judged on.
@@ -45,7 +52,7 @@ The Report gains today's price and volume while the market is open, and an optio
 - **Price move** fires when Unusual volume does and the move since the previous close, less SPY's, is at least 2x the stock's typical daily move as Outcomes define it. Price alone never fires.
 - It judges readings from 30 minutes after the open to the close. The start is a setting.
 - 3x and 2x are starting values. They are settled after launch, on the replay, by how many stocks hit and before the launch test's result is looked at, never by Outcomes, so the test below stays honest.
-- Missing or old quotes, too little history and a suspected split never fire. With no typical move or no SPY reading, Unusual volume can still fire, and the price comparison is labelled missing.
+- Missing or old quotes, too little history, a suspected split and a backfilled reading with no scale factor never fire. With no typical move or no SPY reading, Unusual volume can still fire, and the price comparison is labelled missing.
 - A split is suspected, at any ratio, when a reading's previous close is more than 2% from the stored close of the same session, since the two are then on different bases. With that session's bar not stored, the latest stored close stands in and the two must be more than 20% apart. A reading without a previous close is not judged. The Report's line on today's volume follows the same rule.
 
 ### Selection
@@ -109,7 +116,7 @@ Options (session of Mon Dec 21)
 - `/report` shows the Track record of each Trigger and kind that has fired on the stock, Volume surge's two kinds each on their own.
 
 ### API
-- One new read serves a stock's intraday readings for a date range, following the existing reads: As-of times, origin, and gaps labelled. No hits, Alerts, Outcomes or Track records.
+- One new read serves a stock's intraday readings for a date range, following the existing reads: As-of times, origin, raw volume with its scale factor, and gaps labelled. No hits, Alerts, Outcomes or Track records.
 
 ### Database, permissions and docs
 - Migrations add the readings and poll records, the withheld verdict and what the Track record needs for kinds and the rest of the day. ingest writes them; the bot gains read access to readings and chains, and `serve` to readings only.

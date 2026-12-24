@@ -14,7 +14,15 @@ A session is filled only when Schwab answered with a candle of it. A mark before
 first trade carries zero volume at the previous close; a session without a candle is left
 unobserved. The previous close is the stored daily bar's of the session before, moved to the
 split basis of the session's five-minute bars when those and the daily bars disagree by a split
-ratio, and empty when no daily bar is stored, so fill the daily bars first. A session where the
+ratio, and empty when no daily bar is stored, so fill the daily bars first.
+
+A reading's volume is the five-minute bars' as they are. Those hold less than the daily bar, so
+each session's readings also carry `volume_scale`, its daily bar volume over its five-minute
+total, which they are judged by. The total, and the reading at the close, count the bar that
+starts at the close: it holds the closing auction, as a live quote there does. A session with
+no daily bar, no volume or a suspected split has no factor and is not judged.
+
+A session where the
 two disagree by a split ratio or by more than 20% either way, or whose price jumps from the
 previous close by a split ratio, has its readings labelled `suspected_split`.
 
@@ -30,7 +38,7 @@ import argparse
 import asyncio
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -51,6 +59,7 @@ from rs_domain import (
     IntradayBackfill,
     IntradayReading,
     ReadingOrigin,
+    StoredDailyBar,
     SystemClock,
     TradingCalendar,
     eastern_day,
@@ -94,8 +103,8 @@ class VolumeSum(StrEnum):
     EXTENDED = "extended"  # pre-market included
 
 
-# How a backfilled reading sums volume. Pre-market counts, as it is expected to in the live
-# quote's total volume; the volume probe measures which sum agrees with it.
+# How a backfilled reading sums volume. Pre-market counts. The volume curves and the scale
+# factor are measured on this sum, so another needs new curves.
 BACKFILL_VOLUME_SUM = VolumeSum.EXTENDED
 
 BAR = timedelta(minutes=5)
@@ -169,6 +178,21 @@ class BackfillReport:
         )
 
 
+def volumes_by_mark(bars: Sequence[FiveMinuteBar], marks: Sequence[datetime], closes: datetime) -> list[int]:
+    """The volume of one day's `bars` (in time order) traded by each of `marks` (in order).
+    The mark at the close also counts the bar that starts there: it holds the closing auction."""
+    volumes = []
+    taken = volume = 0
+    for mark in marks:
+        while taken < len(bars) and (
+            bars[taken].start + BAR <= mark or (mark >= closes and bars[taken].start <= closes)
+        ):
+            volume += bars[taken].volume
+            taken += 1
+        volumes.append(volume)
+    return volumes
+
+
 def session_readings(
     calendar: TradingCalendar,
     symbol: str,
@@ -177,18 +201,25 @@ def session_readings(
     previous_close: float | None,
     *,
     suspected_split: bool,
+    daily_volume: int | None = None,
     volume_sum: VolumeSum = BACKFILL_VOLUME_SUM,
 ) -> list[IntradayReading]:
     """One reading per mark of `day` from its five-minute `bars` (in time order, at least one):
     the last close and the volume summed up to the mark. A mark before the day's first trade has
-    zero volume at `previous_close`, true since that session's close, and none without it."""
-    opens = calendar.session_open(day)
+    zero volume at `previous_close`, true since that session's close, and none without it.
+    `daily_volume` is the day's daily bar's, which the readings' factor is measured from; there
+    is no factor without it or on a suspected split."""
+    opens, closes = calendar.session_open(day), calendar.session_close(day)
+    marks = session_marks(calendar, day)
+    counted = [bar for bar in bars if volume_sum is VolumeSum.EXTENDED or bar.start >= opens]
+    volumes = volumes_by_mark(counted, marks, closes)
+    # The last mark is the close, so its volume is the day's total.
+    total = volumes[-1]
+    scale = None if suspected_split or not daily_volume or not total else daily_volume / total
     readings = []
-    taken = volume = 0
-    for mark in session_marks(calendar, day):
+    taken = 0
+    for mark, volume in zip(marks, volumes, strict=True):
         while taken < len(bars) and bars[taken].start + BAR <= mark:
-            if volume_sum is VolumeSum.EXTENDED or bars[taken].start >= opens:
-                volume += bars[taken].volume
             taken += 1
         if taken:
             price, quote_time = bars[taken - 1].close, bars[taken - 1].start + BAR
@@ -206,6 +237,7 @@ def session_readings(
                 quote_time=quote_time,
                 origin=ReadingOrigin.BACKFILLED,
                 suspected_split=suspected_split,
+                volume_scale=scale,
             )
         )
     return readings
@@ -215,7 +247,7 @@ def stock_readings(
     calendar: TradingCalendar,
     symbol: str,
     history: FiveMinuteHistory,
-    daily_closes: dict[date, float],
+    daily: Mapping[date, StoredDailyBar],
 ) -> tuple[list[IntradayReading], int]:
     """The readings of every session `history` has a candle of, and how many of those sessions
     are labelled a suspected split."""
@@ -228,12 +260,13 @@ def stock_readings(
         if day in history.broken_days or not calendar.is_session(day):
             continue
         previous_day = previous_session(calendar, day)
-        previous_close = daily_closes.get(previous_day)
+        previous_bar, day_bar = daily.get(previous_day), daily.get(day)
+        previous_close = None if previous_bar is None else previous_bar.close
         previous_last = _last_regular_close(calendar, previous_day, days.get(previous_day, []))
         last = _last_regular_close(calendar, day, bars)
         # The stored daily close and the bars' own last price of one session differ widely
         # only when they are on different bases.
-        day_close = daily_closes.get(day)
+        day_close = None if day_bar is None else day_bar.close
         day_factor = None if day_close is None or last is None else split_factor(day_close, last)
         previous_factor = (
             None if previous_close is None or previous_last is None else split_factor(previous_close, previous_last)
@@ -250,7 +283,15 @@ def stock_readings(
         if reference is not None and first is not None and split_factor(reference, first) is not None:
             suspected = True
         splits += suspected
-        readings += session_readings(calendar, symbol, day, bars, previous_close, suspected_split=suspected)
+        readings += session_readings(
+            calendar,
+            symbol,
+            day,
+            bars,
+            previous_close,
+            suspected_split=suspected,
+            daily_volume=None if day_bar is None else day_bar.volume,
+        )
     return readings, splits
 
 
@@ -351,7 +392,7 @@ class _Backfill:
                     symbol, eastern_day(history.bars[0].start) - SESSION_SEARCH, self.last_session
                 )
                 readings, splits = stock_readings(
-                    self._calendar, symbol, history, {bar.session_date: bar.close for bar in daily}
+                    self._calendar, symbol, history, {bar.session_date: bar for bar in daily}
                 )
             repository = IntradayRepository(session)
             stored = await repository.insert_readings(readings)

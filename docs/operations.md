@@ -246,6 +246,7 @@ Every route needs the key, the OpenAPI schema (`/openapi.json`) and the docs pag
 A browser opening `/docs` sends no key and gets a 401, so fetch the schema with `curl` as above.
 
 `/v1/intraday-readings/{symbol}?start=2026-07-06&end=2026-07-10` serves a stock's 15-minute readings for those sessions (see "Intraday readings"): price, volume so far, quote time and origin.
+`volume` is what Schwab said; a backfilled reading also carries `volume_scale`, and `volume` times `volume_scale` is an estimate of the real count (see "Backfill the intraday readings").
 Without the dates it serves the session of the stock's latest reading.
 A mark without a reading is listed under `data.gaps` as `not_read` (polled, but the stock was not read) or `no_poll` (no poll recorded), never as zero.
 
@@ -637,11 +638,12 @@ Alerts already posted stay, later hits are stored `withheld`, and Popularity is 
 On the day itself, Alerts that Volume surge posted earlier still count against those 5.
 An Alert stored but not yet sent by the bot still posts, within an hour of its hit.
 
-It judges nothing until the measured volume curve is in the code (`VOLUME_CURVE`, see "The volume probe"), and the log says so once after each start.
+The normal volume by a time of day comes from the curve in the code (`VOLUME_CURVE` in `rs_analysis/intraday.py`, see "The volume probe").
+Every hit is judged on that one curve, whatever the stock's size and the dollar volume setting; a Report's line on a stock under $1M a day uses a second one (`SMALL_STOCK_VOLUME_CURVE`).
 
 To launch, in this order:
 
-1. Deploy the build that holds the measured volume curve, with posting off.
+1. Deploy the build that holds the measured volume curve and scales backfilled volume, with posting off.
 2. Run the backfill to the end (see "Backfill the intraday readings"), then `$COMPOSE restart ingest`.
    Hits cannot be ranked, so none posts, without readings on at least 7 of the last 30 days.
 3. Check that new hits have a strength (the query under "Count today's hits").
@@ -693,13 +695,14 @@ It reads only, and names no stock, so its output can be pasted into an issue.
 
 ### Backfill the intraday readings
 
-The backfill fills past readings from Schwab's five-minute bars, about 207 days or roughly 140 sessions, for every listing of the latest Universe and SPY.
+The backfill fills past readings from Schwab's five-minute bars, about 260 days (a median of 191 sessions a stock), for every listing of the latest Universe and SPY.
 Each reading it writes has `origin` `backfilled`, and none of them leads to an Alert.
 
 Before the first run:
 
 - Ingest runs this version, so the migrations are applied and its calls go through the shared budget.
-- The Schwab sign-in is current, a Universe is stored, and the daily bars are filled: the previous close of a backfilled reading comes from `daily_bar`, and a stock filled without them keeps an empty `previous_close`.
+- The Schwab sign-in is current, a Universe is stored, and the daily bars are filled: the previous close and the volume scale factor of a backfilled reading come from `daily_bar`, and a stock filled without them has neither.
+- No evening's daily bars pass is under way or still to come for a session that has closed: a session filled before its daily bar is stored gets no factor, and a rerun does not add it (the statement below does).
 
 1. Start it detached, on a day the token has more than a few hours left:
    ```
@@ -726,7 +729,11 @@ What it stores:
 
 - One reading per 15-minute mark of each session Schwab answered with a bar, up to the last settled session.
   A session with no bar is left unobserved; a mark before the session's first trade has zero volume at the previous close.
-- Volume is summed with pre-market included (`BACKFILL_VOLUME_SUM` in `rs_ingest/tools/intraday_backfill.py`).
+- `volume` is the five-minute bars' sum with pre-market included (`BACKFILL_VOLUME_SUM` in `rs_ingest/tools/intraday_backfill.py`), never changed afterwards.
+  The reading at the close (13:00 on a half day) also counts the bar that starts at the close, which holds the closing auction.
+- `volume_scale` is that day's daily bar volume over its five-minute total.
+  Five-minute bars hold about three quarters of the daily bar, so everything that judges a backfilled reading uses `volume` times `volume_scale`; a live reading has no factor and needs none.
+  A session with no daily bar, no volume or a suspected split has no factor, and its readings are not judged.
 - `suspected_split` is true for a session whose last five-minute price and daily close differ by a split ratio or by more than 20% either way (its own or the previous session's), or whose price jumps by a split ratio from the previous close; nothing is to fire on those readings.
   Volume surge also checks each reading's previous close against the stored daily close when it judges it, so a split after the reading was stored stops it too.
 - `intraday_backfill` holds one row per stock settled: `filled` or `empty`, and the last session asked for.
@@ -734,7 +741,56 @@ What it stores:
   It never changes a stored reading, live or backfilled.
 - It writes no `intraday_poll` rows.
 
-To rebuild the backfilled readings, for example after a change to how volume is summed, delete them and the records and run it again, within the 207 days Schwab still holds:
+Count the backfilled sessions of stocks with no factor, by month:
+```
+psql -c "SELECT date_trunc('month', day) AS month, count(*) FILTER (WHERE unscaled) AS unscaled, count(*) AS sessions FROM (SELECT symbol, (polled_at AT TIME ZONE 'America/New_York')::date AS day, bool_and(volume_scale IS NULL) AS unscaled FROM intraday_reading WHERE origin = 'backfilled' GROUP BY 1, 2) AS stock_session GROUP BY 1 ORDER BY 1"
+```
+
+A rerun never changes a stored reading, so it does not add or correct a factor.
+
+#### Recompute the factor from the stored readings
+
+The reading at the close holds the day's five-minute total as its `volume`, so the factor can be recomputed at any time from `intraday_reading` and `daily_bar`, with no call to Schwab.
+Do this after daily bars were filled or corrected, or for a session that was filled before its daily bar was stored.
+It changes `volume_scale` of backfilled readings only, never `volume`, a live reading or a session labelled suspected split.
+A session with no daily bar or a total of zero gets no factor, and so does one whose daily close and price at the close are more than 20% apart, since the two are then on different bases.
+A stock's day with no backfilled reading at the close is left as it is: no earlier mark stands in for the total.
+
+The statement may have to decompress every compressed chunk, so check the free disk first, and run it outside the nightly sweep.
+```
+psql -c "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 0;
+WITH closes AS (
+    SELECT max(polled_at) AS closed_at FROM intraday_reading WHERE origin = 'backfilled'
+    GROUP BY (polled_at AT TIME ZONE 'America/New_York')::date
+    HAVING (max(polled_at) AT TIME ZONE 'America/New_York')::time IN ('13:00', '16:00')
+), factors AS (
+    SELECT r.symbol, (r.polled_at AT TIME ZONE 'America/New_York')::date AS day,
+        CASE WHEN greatest(d.close / r.price, r.price / d.close) <= 1.2
+            THEN NULLIF(d.volume, 0)::double precision / NULLIF(r.volume, 0) END AS volume_scale
+    FROM closes AS c
+    JOIN intraday_reading AS r ON r.polled_at = c.closed_at AND r.origin = 'backfilled' AND NOT r.suspected_split
+    LEFT JOIN daily_bar AS d
+        ON d.symbol = r.symbol AND d.session_date = (r.polled_at AT TIME ZONE 'America/New_York')::date
+)
+UPDATE intraday_reading AS t SET volume_scale = f.volume_scale FROM factors AS f
+WHERE t.symbol = f.symbol AND (t.polled_at AT TIME ZONE 'America/New_York')::date = f.day
+    AND t.origin = 'backfilled' AND NOT t.suspected_split AND t.volume_scale IS DISTINCT FROM f.volume_scale"
+```
+Then restart ingest, which keeps the days it has replayed for the Track records in memory:
+```
+$COMPOSE restart ingest
+```
+
+#### Delete and fill again
+
+The statement is not enough in these cases:
+
+- the choice of bars that are summed changed;
+- the readings were stored by a build without `volume_scale` (before migration `0035`), whose reading at the close lacks the bar that starts there: do not run the statement on those;
+- a previous close left empty has to be filled, or a suspected split labelled again.
+
+For these, delete the backfilled readings and the records and run the backfill again.
+Schwab holds only about 260 days, so older sessions are gone for good:
 ```
 psql -c "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 0; DELETE FROM intraday_reading WHERE origin = 'backfilled'"
 psql -c "TRUNCATE intraday_backfill"
@@ -930,8 +986,8 @@ It needs a current Schwab sign-in and a stored Universe, not stored daily bars.
    ```
 3. Print the summary, and paste it into the operator ticket.
    It reads five-minute bars as the backfill does, so a day with a bad bar is in no curve and no comparison.
-   It holds counts, times, shares and ratios only, and ends with two curves in the form the code will take: all sizes, and $1M and over (the Trigger's floor, leaving out stocks under $1M), each labelled with what it covers.
-   The code takes one of them: say which on the operator ticket.
+   Its curves are what the code takes: each stock-day's five-minute bars scaled to its daily bar, with the bar at the close counted at the close, so the last point is the whole day.
+   It holds counts, times, shares and ratios only, and ends with the two curves the code takes: $1M and over, which every hit is judged on, and under $1M, which only a Report shows.
    When the captured data can only build one, the output says so.
    ```
    $COMPOSE run --rm --no-deps --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe ingest python -m rs_ingest.tools.volume_probe summary /probe
@@ -1108,7 +1164,7 @@ These kinds of data cannot be fetched again:
 - The `/report` usage record (`report_use`): who used it and when.
 - User state such as paper trades, settings and roles.
   These are written by the bot and live in the same database.
-- Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 207 days, and not the record of a poll, so older readings are gone for good.
+- Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 260 days, and not the record of a poll, so older readings are gone for good.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.
 - Nightly earnings snapshots (`earnings_snapshot` rows with origin `nightly`): they record what Nasdaq's calendar said on each date, which cannot be fetched again; earnings is paused, so no new ones are written.
 - Option chains (`option_contract`, the morning's `option_open_interest` and the `chain_fetch` records beside them): Schwab serves only the current chain, so a missed night is gone.

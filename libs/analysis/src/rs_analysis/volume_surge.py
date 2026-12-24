@@ -192,25 +192,26 @@ def unusual_volume(
         return None
     if reading.polled_at - reading.quote_time > STALE_AFTER:
         return None
-    if basis_gap(reading, normal.previous_close, normal.close) is not None:
+    volume = reading.judged_volume
+    if volume is None or basis_gap(reading, normal.previous_close, normal.close) is not None:
         return None
     by_time = normal.volume * share
-    if by_time <= 0 or not is_unusual(reading.volume, by_time, multiple):
+    if by_time <= 0 or not is_unusual(volume, by_time, multiple):
         return None
     return VolumeHit(
         ticker=reading.symbol,
         polled_at=reading.polled_at,
         fired=(SubRule.UNUSUAL_VOLUME,),
-        score=(math.log1p(reading.volume) - math.log1p(by_time)) / normal.spread,
+        score=(math.log1p(volume) - math.log1p(by_time)) / normal.spread,
         inputs=VolumeInputs(
             price=reading.price,
-            volume=reading.volume,
+            volume=volume,
             quote_time=reading.quote_time,
             previous_close=reading.previous_close,
             normal_volume=normal.volume,
             share_traded=share,
             normal_by_time=by_time,
-            volume_multiple=reading.volume / by_time,
+            volume_multiple=volume / by_time,
             volume_spread=normal.spread,
             normal_dollar_volume=normal.dollar_volume,
             min_price=floors.min_price,

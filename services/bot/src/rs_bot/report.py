@@ -25,6 +25,7 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.intraday import (
+    SMALL_STOCK_VOLUME_CURVE,
     STALE_AFTER,
     VOLUME_CURVE,
     price_today,
@@ -223,6 +224,7 @@ async def _volume(
             previous_session=today.previous_session,
             elapsed=today.elapsed,
             curve=VOLUME_CURVE,
+            small_stock_curve=SMALL_STOCK_VOLUME_CURVE,
         )
         line = volume_today_line(today.day, today.reading, traded, stale=today.stale)
     return volume_field(volume_reading(stock, benchmark), line)

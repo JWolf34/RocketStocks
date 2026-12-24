@@ -208,3 +208,12 @@ def test_the_typical_move_needs_enough_history():
     assert typical_moves(swinging, flat, [DAY])[DAY] == pytest.approx(1.4826 * 0.0196, abs=1e-4)
     assert typical_moves(swinging[-100:], flat[-100:], [DAY]) == {}
     assert typical_moves(flat, flat, [DAY]) == {}
+
+
+def test_a_backfilled_reading_is_judged_by_its_scaled_volume_and_never_without_a_factor():
+    scaled = judge(reading(origin=ReadingOrigin.BACKFILLED, volume=120_000, volume_scale=1.25))
+
+    assert scaled is not None
+    assert (scaled.inputs.volume, scaled.inputs.volume_multiple) == (150_000, 3.0)
+    assert scaled.score == judge(reading(volume=150_000)).score
+    assert judge(reading(origin=ReadingOrigin.BACKFILLED, volume=10**9)) is None

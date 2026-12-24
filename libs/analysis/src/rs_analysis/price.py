@@ -57,6 +57,7 @@ class Missing(StrEnum):
     NO_PREVIOUS_CLOSE = "no_previous_close"
     NO_BENCHMARK_READING = "no_benchmark_reading"
     NO_VOLUME_CURVE = "no_volume_curve"
+    NO_SCALE_FACTOR = "no_scale_factor"
 
 
 @dataclass(frozen=True)
