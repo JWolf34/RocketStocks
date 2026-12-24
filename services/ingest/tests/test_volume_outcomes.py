@@ -28,6 +28,7 @@ from rs_domain import (
     UniverseListing,
     UniverseSnapshot,
     Verdict,
+    VolumeKind,
 )
 from rs_ingest.measured_triggers import measured_triggers
 from rs_ingest.outcomes import refresh_outcomes
@@ -352,9 +353,9 @@ async def test_the_command_reports_hits_and_passes_or_fails_each_kind(session_fa
 
     assert "2 sessions with readings, 2026-07-07 to 2026-07-08" in text
     # Volume only, then price move: median / mean stocks a session.
-    assert rows(text, "3x* 2x*") == [["3x*", "2x*", "16", "/", "16.0", "16", "/", "16.0"]]
+    assert rows(text, "3x* 2x*") == [["3x*", "2x*", *["16", "/", "16.0"] * 3]]
     # 25,000 is 3.25x the normal by 10:00, so no flat stock is left at 4x.
-    assert rows(text, "4x 2x*") == [["4x", "2x*", "0", "/", "0.0", "16", "/", "16.0"]]
+    assert rows(text, "4x 2x*") == [["4x", "2x*", "0", "/", "0.0", *["16", "/", "16.0"] * 2]]
     assert rows(text, "15 min price") == [["15", "min", "price", "move", "16", "/", "16.0", "100%", "of", "32"]]
     assert rows(text, "30 min volume") == [["30", "min", "volume", "only", "16", "/", "16.0", "50%", "of", "32"]]
     one_day_rows = rows(text, "1d")
@@ -363,6 +364,20 @@ async def test_the_command_reports_hits_and_passes_or_fails_each_kind(session_fa
     assert "Volume only fails: withhold it, and only price moves post." in text
     # Safe to paste: no stock is named.
     assert not re.search(r"\b[TW][PV]\d\d\b", text)
+
+
+def test_a_price_move_after_a_volume_only_first_hit_is_counted_as_a_price_move_at_any_time():
+    def hit(mark: datetime, move_multiple: float) -> volume_launch_test.Reading:
+        return volume_launch_test.Reading(mark, 40_000, 10_000.0, move_multiple, ())
+
+    replayed = volume_launch_test.Replayed(
+        (TUESDAY,), {("LATE", TUESDAY): [hit(at(10), 0.5), hit(at(11), 2.5)]}, CALENDAR
+    )
+    start = timedelta(minutes=30)
+
+    assert replayed.per_day(replayed.first_hits(start), 2.0, VolumeKind.PRICE_MOVE) == [0]
+    assert replayed.price_moved(start, 3.0, 2.0) == [1]
+    assert replayed.price_moved(start, 3.0, 3.0) == [0]
 
 
 async def test_the_posting_settings_do_not_change_what_is_tested(session_factory):
@@ -414,6 +429,7 @@ async def test_the_command_reads_the_database_and_writes_nothing(session_factory
 
 
 def test_the_command_needs_a_volume_curve(monkeypatch, capsys):
+    monkeypatch.setattr(volume_launch_test, "VOLUME_CURVE", ())
     monkeypatch.setenv("RS_DB_URL", "postgresql+psycopg://nobody:x@127.0.0.1:1/none")
 
     assert volume_launch_test.main([]) == 1

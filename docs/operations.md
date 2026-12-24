@@ -659,7 +659,8 @@ It keeps one Track record for volume only and one for volume with a price move (
 A case's kind is that of the hit whose Alert posted, or of the day's first hit when none did.
 A reply never times a case: a hit announced only as a reply on the other Trigger's Alert leaves the case at the day's first hit.
 Each row also holds the rest of the day: from the first reading after the case to that day's last, less SPY's (`rest_of_day_cases`, `rest_of_day_median_excess`, `rest_of_day_share_beating`).
-The job judges by the price, dollar volume and start settings above, so a changed one reaches the Track record at the next run; the two posting settings do not change what is measured.
+The job judges by the price, dollar volume and start settings above, so a changed one reaches the Track record at the next run.
+The two posting settings do not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so they can change those: with volume only withheld, a later price move that posts makes it a price-move case.
 
 The launch test says whether each kind is worth posting.
 Run it after the backfill has finished, outside the evening sweep and market hours (it reads every stored reading and takes minutes).
@@ -670,6 +671,7 @@ It reads only, and names no stock, so its output can be pasted into an issue.
    $COMPOSE exec ingest python -m rs_ingest.tools.volume_launch_test --hits-only
    ```
    It prints the stocks hit a session at the rule's multiples (3x the normal volume, 2x the typical move) and at others, and compares judging from 15 and from 30 minutes after the open, with how often a first hit still holds 15 minutes later.
+   Stocks are counted by the kind of their first hit; `any move` counts every stock with a price move that day.
    The multiples are in `rs_analysis/volume_surge.py`; changing one bumps `RULE_VERSION`.
 2. Then run it without `--hits-only`.
    It adds, per kind and for 1, 5 and 20 sessions, the share of cases that moved 2x the stock's typical move or more, the same stocks' ordinary share, and the 95% interval of the difference, resampled by day.

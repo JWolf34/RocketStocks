@@ -121,6 +121,20 @@ class Replayed:
         counts = Counter(day for (_, day), first in firsts.items() if first.kind(move_multiple) is kind)
         return [counts[day] for day in self.sessions]
 
+    def price_moved(self, start: timedelta, volume_multiple: float, move_multiple: float) -> list[int]:
+        """Stocks with a price-move hit at any mark of each session, first of the day or not:
+        those that can post while volume only is withheld."""
+        opens = {day: self.calendar.session_open(day) + start for day in self.sessions}
+        counts = Counter(
+            day
+            for (_, day), readings in self.hits.items()
+            if any(
+                r.mark >= opens[day] and r.unusual(volume_multiple) and r.kind(move_multiple) is VolumeKind.PRICE_MOVE
+                for r in readings
+            )
+        )
+        return [counts[day] for day in self.sessions]
+
 
 async def replay(
     session_factory: async_sessionmaker[AsyncSession],
@@ -156,8 +170,10 @@ def _count(counts: Sequence[int]) -> str:
 def _multiples_table(replayed: Replayed, start: timedelta) -> list[str]:
     lines = [
         "Stocks hit a session, by the kind of each stock's first hit of the day (median / mean).",
+        "'any move' counts every stock with a price move at any reading, first hit or later.",
         "* marks the rule's own values.",
-        f"  {'volume':<8}{'move':<8}{KIND_NAMES[VolumeKind.VOLUME_ONLY]:>16}{KIND_NAMES[VolumeKind.PRICE_MOVE]:>16}",
+        f"  {'volume':<8}{'move':<8}{KIND_NAMES[VolumeKind.VOLUME_ONLY]:>16}{KIND_NAMES[VolumeKind.PRICE_MOVE]:>16}"
+        f"{'any move':>16}",
     ]
     for volume in VOLUME_MULTIPLES:
         firsts = replayed.first_hits(start, volume)
@@ -165,7 +181,8 @@ def _multiples_table(replayed: Replayed, start: timedelta) -> list[str]:
             mark_volume = "*" if volume == VOLUME_MULTIPLE else " "
             mark_move = "*" if move == MOVE_MULTIPLE else " "
             cells = "".join(f"{_count(replayed.per_day(firsts, move, kind)):>16}" for kind in VolumeKind)
-            lines.append(f"  {f'{volume:g}x{mark_volume}':<8}{f'{move:g}x{mark_move}':<8}{cells}")
+            any_move = _count(replayed.price_moved(start, volume, move))
+            lines.append(f"  {f'{volume:g}x{mark_volume}':<8}{f'{move:g}x{mark_move}':<8}{cells}{any_move:>16}")
     return lines
 
 
@@ -173,7 +190,7 @@ async def _starts_table(session_factory: async_sessionmaker[AsyncSession], repla
     lines = [
         "Judging from 15 or 30 minutes after the open, at the rule's values. 'held' is the share of",
         "the first judged reading's hits that still hit at the next one, of those with that reading;",
-        "a price move has held only while it is still one.",
+        "a price move has held only while it is still one. 'any move' is as above.",
         f"  {'start':<8}{'kind':<14}{'a session':>16}{'held 15 min later':>24}",
     ]
     for start in STARTS:
@@ -207,6 +224,8 @@ async def _starts_table(session_factory: async_sessionmaker[AsyncSession], repla
             lines.append(
                 f"  {minutes:<8}{KIND_NAMES[kind]:<14}{_count(replayed.per_day(firsts, MOVE_MULTIPLE, kind)):>16}{share:>24}"
             )
+        any_move = _count(replayed.price_moved(start, VOLUME_MULTIPLE, MOVE_MULTIPLE))
+        lines.append(f"  {minutes:<8}{'any move':<14}{any_move:>16}")
     return lines
 
 
