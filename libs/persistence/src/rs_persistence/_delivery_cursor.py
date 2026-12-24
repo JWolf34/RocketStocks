@@ -1,5 +1,5 @@
 """The guarded updates of a delivery row (`delivery`, `sending_at`, `post_attempts`),
-shared by Alerts and thread Reports. A row only moves forward, from pending or sending to
+shared by Alerts, thread Reports and paper fills. A row only moves forward, from pending or sending to
 posted or stale: each update names the states it may leave."""
 
 from typing import Any
@@ -8,11 +8,11 @@ from sqlalchemy import ColumnElement, Update, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import Delivery
-from rs_persistence.models import AlertRow, ReportDeliveryRow
+from rs_persistence.models import AlertRow, PaperFillRow, ReportDeliveryRow
 
 UNDELIVERED = (Delivery.PENDING, Delivery.SENDING)
 
-DeliveryRow = type[AlertRow] | type[ReportDeliveryRow]
+DeliveryRow = type[AlertRow] | type[ReportDeliveryRow] | type[PaperFillRow]
 
 
 def update_undelivered(row: DeliveryRow, is_row: ColumnElement[bool], **values: Any) -> Update:
@@ -20,12 +20,15 @@ def update_undelivered(row: DeliveryRow, is_row: ColumnElement[bool], **values: 
     return update(row).where(is_row, row.delivery.in_(UNDELIVERED)).values(**values)
 
 
-async def mark_sending(session: AsyncSession, row: DeliveryRow, is_row: ColumnElement[bool]) -> bool:
+async def mark_sending(
+    session: AsyncSession, row: DeliveryRow, is_row: ColumnElement[bool], **values: Any
+) -> bool:
     """`sending_at` (DB clock) keeps the first send's time: a later history check looks
-    back from it. False when the row is no longer undelivered."""
+    back from it. `values` are what else to store with the mark. False when the row is no
+    longer undelivered."""
     stamp = await session.scalar(
         update_undelivered(
-            row, is_row, delivery=Delivery.SENDING, sending_at=func.coalesce(row.sending_at, func.now())
+            row, is_row, delivery=Delivery.SENDING, sending_at=func.coalesce(row.sending_at, func.now()), **values
         ).returning(row.sending_at)
     )
     return stamp is not None

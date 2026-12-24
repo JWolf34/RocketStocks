@@ -168,6 +168,17 @@ Alerts ping by Trigger, so people opt in to what pings them:
    The menu is private to the member.
    If the bot could not change a role, the menu says which one.
 
+### The paper trading channel
+
+Each filled paper trade posts one line for everyone, such as `Sam bought 10 NVDA at $182.40 (10:42 AM ET)`, and pings nobody.
+As an administrator, choose its channel with `/setup channels add`, purpose "Paper trading".
+`/setup channels show` shows it and `/setup channels remove` clears it; a change needs no restart.
+There the bot needs View Channel, Send Messages and Read Message History, the last to check the channel before a resend; `add` refuses a channel where one is missing and names it.
+
+Without a channel, trading works and nothing is posted.
+A fill made before the channel was chosen, or one over an hour old, is never posted (`paper_fill.delivery` of `stale`).
+The choice is stored in the `channel_setting` table of the database, so the backup carries it.
+
 `/setup` is hidden from members who are not administrators (Administrator is the default member permission).
 A server administrator can widen or narrow that under Server Settings, Integrations.
 `/setup schwab` also checks that the caller is the guild owner or `RS_BOT_ADMIN_USER_ID`.
@@ -1000,6 +1011,9 @@ Which pings to expect, by cause:
   It is sent only when Discord is not already reported failing.
 - `Alert #<id> ... may or may not have posted ...`: the history check above could not be read.
 - `The Report for Alert #<id> <stock> was given up: ...`: see "A given-up Report".
+- `Paper fill #<id> <stock> was not posted: ...`: the bot tried `RS_BOT_POST_MAX_ATTEMPTS` times, or could not read the channel's history for an hour.
+  The trade itself is filled.
+  Check the bot's permissions in the paper trading channel (see "The paper trading channel").
 - `The bot may not attach files, so Reports post without their charts. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
 - The evening sweep or the morning pass failing for a reason that is not Schwab (`Ingest job evening_sweep is failing ...`, `Ingest job morning_open_interest is failing ...`).
   When the Outcomes stage is what failed, the stored Track record stays as it was until the next successful run.

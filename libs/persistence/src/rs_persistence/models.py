@@ -505,12 +505,15 @@ class PaperTradeRequestRow(Base):
 
 
 class PaperFillRow(Base):
-    """paper_fill: one filled paper trade, the record an account is worked out from."""
+    """paper_fill: one filled paper trade, the record an account is worked out from, with the
+    delivery cursor of the line posted for it: the states, sending mark and attempt count of
+    `alerts`."""
 
     __tablename__ = "paper_fill"
     __table_args__ = (
         UniqueConstraint("request_id", name="uq_paper_fill_request_id"),
         Index("ix_paper_fill_player_id", "player_id", "id"),
+        Index("ix_paper_fill_undelivered", "id", postgresql_where=text("delivery IN ('pending', 'sending')")),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -525,6 +528,27 @@ class PaperFillRow(Base):
     traded_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     filled_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     spy_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    delivery: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in Delivery), name="alert_delivery", create_type=False),
+        server_default=text("'pending'"),
+    )
+    sending_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ChannelSettingRow(Base):
+    """channel_setting: the channel an admin chose for one kind of post. A plain id, not a
+    key: the channel lives in Discord and may be deleted there."""
+
+    __tablename__ = "channel_setting"
+
+    purpose: Mapped[str] = mapped_column(Text, primary_key=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger)
+    set_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
 
 
 class SchwabTokenRow(Base):

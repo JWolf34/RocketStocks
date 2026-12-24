@@ -21,6 +21,8 @@ from rs_observability import HealthTracker, Source
 
 logger = logging.getLogger(__name__)
 
+# A send or a history read of a Report or a fill that hangs longer than this is a failure.
+DISCORD_TIMEOUT_SECONDS = 30.0
 # Discord's error code for starting a thread on a message that already has one.
 _THREAD_ALREADY_EXISTS = 160004
 # History is read from the first send's time minus this, so a skew between the database's
