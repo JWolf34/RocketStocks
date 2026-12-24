@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from rs_analysis.launch_test import CaseMove, compare_with_ordinary
+from rs_analysis.launch_test import CaseMove, Comparison, compare_with_ordinary
 
 FIRST = date(2026, 7, 6)
 
@@ -48,5 +48,4 @@ def test_too_few_cases_or_one_day_cannot_pass():
 
     assert few.too_few_cases and not few.passed
     assert (one_day.low, one_day.high, one_day.passed) == (None, None, False)
-    assert compare_with_ordinary([]) == compare_with_ordinary([])
-    assert compare_with_ordinary([]).share is None
+    assert compare_with_ordinary([]) == Comparison(cases=0)

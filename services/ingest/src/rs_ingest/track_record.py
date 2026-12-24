@@ -1,10 +1,11 @@
 """The nightly Track record run: `rs_ingest.outcomes` as a subprocess of the same image, the
 last stage of the evening sweep (`rs_ingest.sweep`).
 
-It runs out of process on purpose. Replaying the rule over the stored Popularity is
-CPU-heavy Python that would stall the daemon's event loop, and holding that history
-would bloat the daemon's memory. The subprocess gets only what it needs (the database
-URL and logging settings), never the Schwab secrets.
+It runs out of process on purpose. Replaying the rules over the stored Popularity and
+intraday readings is CPU-heavy Python that would stall the daemon's event loop, and
+holding that history would bloat the daemon's memory. The subprocess gets only what it
+needs (the database URL, logging settings and the Volume surge variables), never the
+Schwab secrets.
 """
 
 import asyncio
