@@ -2102,7 +2102,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp" },
-    { name = "discord-py", specifier = ">=2.4" },
+    { name = "discord-py", specifier = ">=2.7" },
     { name = "matplotlib", specifier = ">=3.10" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.4" },
     { name = "pydantic", specifier = ">=2.13.4" },

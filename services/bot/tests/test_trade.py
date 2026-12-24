@@ -1,9 +1,10 @@
-"""`/trade`, from the interaction to the message sent.
+"""`/trade` and the Report's Paper trade button, from the interaction to the message sent.
 
 The database is real and the clock fixed. Ingest is a stand-in that settles the shared
 request rows each time the command sleeps between looks.
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -11,13 +12,16 @@ from types import SimpleNamespace
 import discord
 import pytest
 from discord import app_commands
+from discord.components import _component_factory
 from sqlalchemy import select
 
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
+from rs_bot.render import Report
 from rs_bot.report_command import ReportCommand
+from rs_bot.report_share import ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FixedClock
 from rs_bot.tickers import NOT_TRACKED
@@ -31,6 +35,7 @@ from rs_bot.trade import (
     TradeCommand,
     parse_shares,
 )
+from rs_bot.trade_button import TradeForm
 from rs_domain import (
     PaperFill,
     RefusalFacts,
@@ -116,6 +121,11 @@ async def trade(
     """What the member was told, having checked that only they see it."""
     interaction = Interaction()
     await command(session_factory, ingest).run(interaction, side, ticker, shares)
+    return told(interaction)
+
+
+def told(interaction: Interaction) -> str:
+    """What the member was told, having checked that only they see it."""
     (first, deferred), (second, sent) = interaction.calls
     assert (first, deferred) == ("defer", {"ephemeral": True, "thinking": True})
     assert second == "send" and sent["ephemeral"] is True
@@ -312,17 +322,8 @@ async def test_trade_is_a_server_command_with_the_ticker_search_of_report(sessio
             )
         )
         await session.commit()
-    tree = app_commands.CommandTree(discord.Client(intents=discord.Intents.default()))
     reports = ReportCommand(session_factory, FixedClock(NOW), new_counters())
-    register_commands(
-        tree,
-        flow=SchwabAuthFlow(session_factory),
-        pings=PingRoles(session_factory),
-        reports=reports,
-        trades=command(session_factory, FakeIngest(session_factory)),
-        channels=ChannelSettings(session_factory, FixedClock(NOW)),
-        admin_user_id=None,
-    )
+    tree = registered(session_factory, FakeIngest(session_factory))
 
     group = tree.get_command("trade")
     assert group.guild_only and group.default_permissions is None  # every member
@@ -339,3 +340,125 @@ async def test_trade_is_a_server_command_with_the_ticker_search_of_report(sessio
     suggested = await trades.suggest("nvi")
     assert [c.value for c in suggested] == ["NVDA"]
     assert suggested == await reports.suggest("nvi")
+
+
+def registered(session_factory, ingest: FakeIngest) -> app_commands.CommandTree:
+    """A bot as start-up leaves it, having posted nothing."""
+    tree = app_commands.CommandTree(discord.Client(intents=discord.Intents.default()))
+    register_commands(
+        tree,
+        flow=SchwabAuthFlow(session_factory),
+        pings=PingRoles(session_factory),
+        reports=ReportCommand(session_factory, FixedClock(NOW), new_counters()),
+        trades=command(session_factory, ingest),
+        channels=ChannelSettings(session_factory, FixedClock(NOW)),
+        admin_user_id=None,
+    )
+    return tree
+
+
+def posted(symbol: str = "NVDA") -> discord.ui.View:
+    """The buttons of a Report as it was sent."""
+    return Report(discord.Embed(), symbol).message()["view"]
+
+
+async def press(client: discord.Client, view: discord.ui.View, member: int = PLAYER) -> TradeForm:
+    """Press Paper trade on a message showing `view`, as Discord's gateway reports it, and
+    return the form that opened."""
+    (button,) = [b for b in view.children if b.label == "Paper trade"]
+    forms: list[TradeForm] = []
+
+    async def send_modal(form: TradeForm) -> None:
+        forms.append(form)
+
+    message = SimpleNamespace(
+        id=1234,
+        flags=discord.MessageFlags(),
+        components=[_component_factory(row, None) for row in view.to_components()],
+    )
+    interaction = SimpleNamespace(
+        user=SimpleNamespace(id=member),
+        message=message,
+        data={"custom_id": button.custom_id, "component_type": 2},
+        response=SimpleNamespace(send_modal=send_modal),
+    )
+    running = asyncio.all_tasks()
+    client._connection._view_store.dispatch_view(2, button.custom_id, interaction)
+    await asyncio.gather(*(asyncio.all_tasks() - running))
+    (form,) = forms
+    return form
+
+
+async def submit(form: TradeForm, side: TradeSide, shares: str, member: int = PLAYER) -> str:
+    """What the member was told after sending the form, having checked that only they see it."""
+    interaction = Interaction()
+    interaction.user = SimpleNamespace(id=member)
+    interaction._state = interaction.guild = interaction.guild_id = None  # for resolved values; a form has none
+    filled_in = [
+        {"type": 18, "component": {"type": form.side.type.value, "custom_id": form.side.custom_id, "value": side}},
+        {"type": 18, "component": {"type": 4, "custom_id": form.shares.custom_id, "value": shares}},
+    ]
+    await form._dispatch_submit(interaction, filled_in, {})
+    return told(interaction)
+
+
+async def test_the_form_names_the_stock_and_suggests_nothing(session_factory):
+    client = registered(session_factory, FakeIngest(session_factory)).client
+
+    form = await press(client, posted("BRK.B"))
+
+    assert form.title == "Paper trade BRK.B"
+    side, shares = form.to_components()
+    assert (side["label"], shares["label"]) == ("Buy or sell", "Number of shares")
+    options = side["component"]["options"]
+    assert [option["label"] for option in options] == ["Buy", "Sell"]
+    assert not any(option.get("default") for option in options)
+    assert not shares["component"].get("value") and not shares["component"].get("placeholder")
+
+
+async def test_a_press_after_a_restart_by_any_member_trades_as_the_command_does(session_factory):
+    client = registered(session_factory, FakeIngest(session_factory)).client
+
+    form = await press(client, posted(), member=99)
+    answer = await submit(form, TradeSide.BUY, "10", member=99)
+
+    assert answer == "Bought 10 NVDA at $182.40, $1,824.00 total (last trade 10:41 AM ET)."
+    assert await requests(session_factory) == [(99, "NVDA", "buy", 10, TradeState.FILLED, NOW)]
+
+
+async def test_the_button_works_any_number_of_times_and_a_sell_takes_all(session_factory):
+    client = registered(session_factory, FakeIngest(session_factory)).client
+    view = posted()
+
+    await submit(await press(client, view), TradeSide.BUY, "2")
+    answer = await submit(await press(client, view), TradeSide.SELL, " All ")
+
+    assert answer.startswith("Sold 12 NVDA")
+    assert [row[2:4] for row in await requests(session_factory)] == [("buy", 2), ("sell", None)]
+
+
+async def test_the_button_outlives_the_share_button_beside_it(session_factory):
+    client = registered(session_factory, FakeIngest(session_factory)).client
+    view = ShareView(Report(discord.Embed(), "NVDA"), ReportUses(session_factory))
+    client._connection.store_view(view, 1234)  # as sending the private answer does
+
+    view.stop()  # as Share being used, or expiring, does
+
+    assert (await press(client, posted())).title == "Paper trade NVDA"
+
+
+@pytest.mark.parametrize("shares", ["all", "1.5"])
+async def test_the_form_refuses_what_the_command_refuses(session_factory, shares):
+    client = registered(session_factory, FakeIngest(session_factory)).client
+
+    assert await submit(await press(client, posted()), TradeSide.BUY, shares) == BAD_SHARES
+    assert await requests(session_factory) == []
+
+
+async def test_a_stock_that_has_left_the_universe_is_answered_as_the_command_answers(session_factory):
+    client = registered(session_factory, FakeIngest(session_factory, TradeRefusal.UNKNOWN_STOCK)).client
+
+    form = await press(client, posted("GONE"))
+
+    assert await submit(form, TradeSide.BUY, "1") == NOT_TRACKED
+    assert (await requests(session_factory))[0][1] == "GONE"

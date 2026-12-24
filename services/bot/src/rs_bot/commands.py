@@ -6,6 +6,8 @@ Handlers are thin: each hands its arguments to `ReportCommand`, `TradeCommand`, 
 default member permissions; the Schwab sign-in then checks the owner or configured admin on
 its own). Administrator is the one permission both John and the operator hold and no member
 has by default; a server admin can still widen or narrow it in Server Settings, Integrations.
+
+The Paper trade button on Reports is registered here too, as it trades as `/trade` does.
 """
 
 from typing import cast
@@ -24,6 +26,7 @@ from rs_bot.pings import (
 from rs_bot.report_command import ReportCommand, add_report_command
 from rs_bot.schwab_auth import SchwabAuthFlow, add_schwab_command
 from rs_bot.trade import TradeCommand, add_trade_commands
+from rs_bot.trade_button import add_paper_trade_button
 from rs_bot.triggers import TRIGGER_LABELS
 
 SETUP_PERMISSIONS = discord.Permissions(administrator=True)
@@ -152,3 +155,4 @@ def register_commands(
     add_pings_command(tree, pings)
     add_report_command(tree, reports)
     add_trade_commands(tree, trades)
+    add_paper_trade_button(tree.client, trades)

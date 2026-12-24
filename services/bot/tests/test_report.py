@@ -606,14 +606,14 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatc
 
 
 def test_a_report_with_an_image_sends_it_as_a_fresh_file_each_time():
-    finished = Report(discord.Embed(title="ABCD"), image=b"png bytes")
+    finished = Report(discord.Embed(title="ABCD"), "ABCD", image=b"png bytes")
 
     first, second = finished.message(), finished.message()
 
     assert first["embed"] is finished.embed
     assert first["file"] is not second["file"]
     assert first["file"].fp.read() == second["file"].fp.read() == b"png bytes"
-    assert Report(discord.Embed()).message().keys() == {"embed"}
+    assert Report(discord.Embed(), "ABCD").message().keys() == {"embed", "view"}
 
 
 async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
@@ -622,8 +622,23 @@ async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
         return [(r.discord_user_id, r.used_at, r.shared) for r in rows]
 
 
+PAPER_TRADE = ("Paper trade", "paper-trade:ABCD")
+
+
+def buttons(view: discord.ui.View) -> list[tuple[str, str]]:
+    """Each button's label and, for Paper trade, the id that names its stock."""
+    return [(b.label, b.custom_id if b.label == "Paper trade" else "") for b in view.children]
+
+
+def assert_share_removed(tapped: Interaction) -> None:
+    """The one edit of the private answer took Share away and left Paper trade."""
+    ((what, kwargs),) = tapped.calls
+    assert (what, list(kwargs)) == ("edit", ["view"])
+    assert buttons(kwargs["view"]) == [PAPER_TRADE]
+
+
 async def tap(view: ShareView, interaction: Interaction) -> None:
-    (button,) = view.children
+    button = view.children[0]
     assert button.label == "Share"
     await button.callback(interaction)
 
@@ -646,14 +661,15 @@ async def test_share_posts_the_same_report_where_the_command_was_run(universe, f
     assert await uses(universe) == [(7, NOW, True)]
     assert post["content"] == "Shared by <@7>"
     assert post["silent"] is True
+    assert buttons(post["view"]) == [PAPER_TRADE]
     mentions = post["allowed_mentions"]
     assert (mentions.everyone, mentions.users, mentions.roles, mentions.replied_user) == (False,) * 4
-    assert tapped.calls == [("edit", {"view": None})]
+    assert_share_removed(tapped)
     assert sent["view"].is_finished()
 
 
 async def test_share_posts_the_same_image(universe):
-    finished = Report(discord.Embed(title="ABCD"), image=b"png bytes")
+    finished = Report(discord.Embed(title="ABCD"), "ABCD", image=b"png bytes")
     view = ShareView(finished, ReportUses(universe))
     view.use_id.set_result(None)
     tapped = Interaction()
@@ -676,6 +692,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
 
     _, (_, sent) = interaction.calls  # the defer and one answer
     assert "file" not in sent and sent["ephemeral"] is True
+    assert buttons(sent["view"]) == [("Share", ""), PAPER_TRADE]
     assert sent["embed"].description == "The chart is unavailable."
     assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past surges"]
     assert "could not attach the chart of the Report on ABCD" in caplog.text
@@ -686,6 +703,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
 
     (post,) = tapped.channel.attempts  # the chart is not tried again
     assert post["embed"] is sent["embed"] and "file" not in post
+    assert buttons(post["view"]) == [PAPER_TRADE]
     assert await uses(universe) == [(7, NOW, True)]
 
 
@@ -703,7 +721,7 @@ async def test_share_without_attach_files_posts_the_text_once(universe, caplog):
     assert post["embed"].to_dict()["fields"] == sent["embed"].to_dict()["fields"]
     assert post["content"] == "Shared by <@7>" and post["silent"] is True
     assert sent["embed"].description is None  # the private answer still has its chart
-    assert first.calls == [("edit", {"view": None})]
+    assert_share_removed(first)
     assert "could not share a Report with its chart" in caplog.text
     assert "ABCD" not in caplog.text
     assert await uses(universe) == [(7, NOW, True)]
@@ -741,7 +759,19 @@ async def test_the_button_goes_away_before_discords_limit(universe):
     await view.on_timeout()
 
     assert 10 * 60 < view.timeout < 15 * 60
-    assert interaction.message.edits == [{"view": None}]
+    (edit,) = interaction.message.edits
+    assert buttons(edit["view"]) == [PAPER_TRADE]
+
+
+async def test_a_paper_trade_press_does_not_put_off_the_share_buttons_expiry(universe):
+    view = (await report(universe, "ABCD"))["view"]
+
+    def press(button: discord.ui.Button) -> SimpleNamespace:
+        return SimpleNamespace(data={"custom_id": button.custom_id})
+
+    share, paper_trade = view.children
+    assert await view.interaction_check(press(share)) is True
+    assert await view.interaction_check(press(paper_trade)) is False
 
 
 @pytest.mark.parametrize("stored", [True, False])
@@ -805,7 +835,7 @@ async def test_a_share_that_cannot_be_recorded_is_still_posted(universe, monkeyp
     await tap(sent["view"], tapped)
 
     assert len(tapped.channel.posts) == 1
-    assert tapped.calls == [("edit", {"view": None})]
+    assert_share_removed(tapped)
     assert "could not record that a Report was shared" in caplog.text
     assert await uses(universe) == [(7, NOW, False)]
 
