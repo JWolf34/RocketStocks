@@ -146,10 +146,16 @@ async def test_a_filled_sell(session_factory, typed, stored, sold):
     ("refusal", "facts", "text"),
     [
         (
-            TradeRefusal.MARKET_CLOSED,
-            {"opens_at": NOW},
-            f"The market is closed, so nothing was traded. It opens <t:{int(NOW.timestamp())}:f>",
+            TradeRefusal.NOT_ENOUGH_CASH,
+            {"cost": Decimal("5000"), "cash": Decimal("1000"), "set_aside": Decimal("4000")},
+            "Not enough cash: that costs $5,000.00 and you have $1,000.00 free ($4,000.00 is set aside for waiting",
         ),
+        (
+            TradeRefusal.NOT_ENOUGH_SHARES,
+            {"shares_held": 10, "shares_set_aside": 4},
+            "Not enough shares: you have 10 shares of NVDA, 4 of them set aside for a waiting sell.",
+        ),
+        (TradeRefusal.NO_STORED_PRICE, {}, "There is no stored price for NVDA yet"),
         (TradeRefusal.UNKNOWN_STOCK, {}, NOT_TRACKED),
         (
             TradeRefusal.NOT_ENOUGH_CASH,
@@ -198,6 +204,36 @@ async def test_a_bad_sell_count_says_all_is_allowed(session_factory):
 
 def test_a_share_count_is_read_as_typed():
     assert (parse_shares(" 007 "), parse_shares("000"), parse_shares("١٢")) == (7, None, None)
+
+
+@pytest.mark.parametrize(
+    ("side", "set_aside", "held"),
+    [
+        (TradeSide.BUY, Decimal("1824"), "$1,824.00 set aside at the last stored price, $182.40 a share."),
+        (TradeSide.SELL, None, "10 shares set aside, and you can spend the proceeds once it fills."),
+    ],
+)
+async def test_a_trade_that_waits_says_when_it_fills_and_what_is_set_aside(
+    session_factory, side, set_aside, held
+):
+    opens = datetime(2026, 7, 7, 13, 30, tzinfo=UTC)
+
+    async def waits(_seconds: float) -> None:
+        async with session_factory() as session:
+            repo = PaperTradeRepository(session)
+            for request in await repo.open_requests():
+                await repo.accept_waiting(request.id, opens, 10, set_aside)
+            await session.commit()
+
+    interaction = Interaction()
+    await TradeCommand(session_factory, FixedClock(NOW), sleep=waits).run(interaction, side, "NVDA", "10")
+
+    stamp = f"<t:{int(opens.timestamp())}:f> (<t:{int(opens.timestamp())}:R>)"
+    assert interaction.calls[-1][1] == {
+        "content": f"The market is closed, so your {side.value} of 10 NVDA is waiting. "
+        f"It fills at the next open, {stamp}.\n{held} See or cancel it with `/trade positions`.",
+        "ephemeral": True,
+    }
 
 
 async def test_a_request_not_settled_within_a_minute_is_cancelled(session_factory):

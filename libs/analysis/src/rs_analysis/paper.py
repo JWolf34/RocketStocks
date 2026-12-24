@@ -4,7 +4,7 @@ Money is exact: every amount is a Decimal, and no cash is ever rounded.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from decimal import Decimal
 from enum import StrEnum
@@ -13,6 +13,7 @@ from rs_domain import (
     EASTERN,
     IntradayReading,
     PaperFill,
+    PaperTradeRequest,
     StoredDailyBar,
     TradeSide,
     eastern_day,
@@ -59,6 +60,18 @@ def rebuild_account(fills: Iterable[PaperFill]) -> Account:
     return Account(cash, holdings)
 
 
+def cash_set_aside(waiting: Iterable[PaperTradeRequest]) -> Decimal:
+    """The cash held for the waiting buys among `waiting`."""
+    return sum((trade.set_aside for trade in waiting if trade.set_aside is not None), Decimal(0))
+
+
+def shares_set_aside(waiting: Iterable[PaperTradeRequest], symbol: str) -> int:
+    """The shares of `symbol` held for the waiting sells among `waiting`."""
+    return sum(
+        trade.shares or 0 for trade in waiting if trade.side is TradeSide.SELL and trade.symbol == symbol
+    )
+
+
 def account_value(account: Account, prices: Mapping[str, Decimal]) -> Decimal:
     """Cash plus every holding at its price; `prices` has one for each stock held."""
     return account.cash + sum(
@@ -90,29 +103,34 @@ class HeldPrice:
     unstored: bool = False  # no reading or daily close of the stock is stored
 
 
+def market_price(reading: IntradayReading | None, close: StoredDailyBar | None) -> HeldPrice | None:
+    """A stock's last stored price: its latest reading, or its latest daily close when that
+    is of the reading's session or a later one. None when neither is stored."""
+    price = None
+    # The vendor's price keeps the digits it was sent with.
+    if reading is not None:
+        day = eastern_day(reading.quote_time)
+        price = HeldPrice(Decimal(str(reading.price)), PriceSource.READING, day, reading.quote_time)
+    if close is not None and (price is None or close.session_date >= price.day):
+        price = HeldPrice(Decimal(str(close.close)), PriceSource.CLOSE, close.session_date, None)
+    return price
+
+
 def held_price(
     fill: PaperFill,
     reading: IntradayReading | None,
     close: StoredDailyBar | None,
     market_day: date | None,
 ) -> HeldPrice:
-    """The latest price of a stock: its latest reading, or its latest daily close when that
-    is of the reading's session or a later one, or the player's latest `fill` of it when
-    that is newer than both."""
-    market: tuple[Decimal, PriceSource, date, datetime | None] | None = None
-    # The vendor's price keeps the digits it was sent with.
-    if reading is not None:
-        day = eastern_day(reading.quote_time)
-        market = (Decimal(str(reading.price)), PriceSource.READING, day, reading.quote_time)
-    if close is not None and (market is None or close.session_date >= market[2]):
-        market = (Decimal(str(close.close)), PriceSource.CLOSE, close.session_date, None)
+    """The latest price of a stock: its last stored price, or the player's latest `fill` of
+    it when that is newer."""
+    market = market_price(reading, close)
     held = market
     # A close is newer than any fill of its own session; a reading only than the fills before it.
-    if held is None or (eastern_day(fill.traded_at) > held[2] if held[3] is None else fill.traded_at > held[3]):
-        held = (fill.price, PriceSource.FILL, eastern_day(fill.traded_at), fill.traded_at)
-    amount, source, day, at = held
-    old = market_day is not None and day < market_day
-    return HeldPrice(amount, source, day, at, old=old, unstored=market is None)
+    if held is None or (eastern_day(fill.traded_at) > held.day if held.at is None else fill.traded_at > held.at):
+        held = HeldPrice(fill.price, PriceSource.FILL, eastern_day(fill.traded_at), fill.traded_at)
+    old = market_day is not None and held.day < market_day
+    return replace(held, old=old, unstored=market is None)
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,11 @@ from sqlalchemy import select
 from rs_analysis.paper import rebuild_account
 from rs_domain import (
     EASTERN,
+    IntradayPoll,
+    IntradayReading,
+    NoticeKind,
+    ReadingOrigin,
+    StoredDailyBar,
     TradeRefusal,
     TradeSide,
     TradeState,
@@ -26,7 +31,10 @@ from rs_ingest.paper_trades import PaperTradeHandler
 from rs_ingest.rate_limit import RateLimiter
 from rs_observability import HealthTracker
 from rs_persistence import (
+    DailyBarRepository,
+    IntradayRepository,
     PaperFillRow,
+    PaperNoticeRepository,
     PaperTradeRepository,
     UniverseRepository,
     psycopg_conninfo,
@@ -367,24 +375,6 @@ async def test_a_trade_from_before_the_open_never_fills(desk):
     refused(await desk.buy("AAA", 1), TradeRefusal.NOT_TRADED_TODAY)
 
 
-@pytest.mark.parametrize(
-    ("now", "opens"),
-    [
-        (eastern(MONDAY, 9, 29, 59), eastern(MONDAY, 9, 30)),
-        (eastern(MONDAY, 16, 0), eastern(date(2026, 10, 20), 9, 30)),
-        (eastern(date(2026, 10, 24), 12, 0), eastern(date(2026, 10, 26), 9, 30)),
-        (eastern(date(2026, 11, 26), 11, 0), eastern(HALF_DAY, 9, 30)),
-        (eastern(HALF_DAY, 13, 0), eastern(date(2026, 11, 30), 9, 30)),
-    ],
-    ids=["before the open", "the close", "weekend", "holiday", "after a half day's close"],
-)
-async def test_a_closed_market_refuses_and_says_when_it_opens(desk, now, opens):
-    desk.clock.current = now
-
-    assert refused(await desk.buy("AAA", 1), TradeRefusal.MARKET_CLOSED).opens_at == opens
-    assert desk.schwab.calls == []
-
-
 async def test_a_half_day_trades_until_its_close(desk):
     desk.clock.current = eastern(HALF_DAY, 12, 59)
 
@@ -497,3 +487,342 @@ async def test_a_lost_wake_up_only_delays_the_trade(desk):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+# --- waiting trades ----------------------------------------------------------
+
+FRIDAY = date(2026, 10, 16)
+SUNDAY_EVENING = eastern(date(2026, 10, 18), 20, 0)
+OPEN = eastern(MONDAY, 9, 30)
+
+
+async def closes(desk, day: date = FRIDAY, **prices: float) -> None:
+    async with desk.session_factory() as session:
+        await DailyBarRepository(session).insert_many(
+            [
+                StoredDailyBar(
+                    symbol=symbol,
+                    session_date=day,
+                    open=price,
+                    high=price,
+                    low=price,
+                    close=price,
+                    volume=1,
+                    fetched_at=eastern(day, 18, 0),
+                    adjusted=True,
+                )
+                for symbol, price in prices.items()
+            ]
+        )
+        await session.commit()
+
+
+async def evening(desk, **kwargs) -> None:
+    """The clock on Sunday evening, with Friday's closes stored."""
+    desk.clock.current = SUNDAY_EVENING
+    await closes(desk, **(kwargs or {"AAA": 20.0, "BBB": 1000.0}))
+
+
+async def open_at(desk, hour: int = 9, minute: int = 30, second: int = 5, day: date = MONDAY) -> None:
+    """One pass at that time."""
+    desk.clock.current = eastern(day, hour, minute, second)
+    await desk.handler.process_once()
+
+
+async def states(desk, *requests):
+    return [(await desk.request(request.id)).state for request in requests]
+
+
+async def notices(desk, player: int = ALEX):
+    """The player's notices, the oldest first."""
+    async with desk.session_factory() as session:
+        found = await PaperNoticeRepository(session).since(player, eastern(date(2026, 1, 1), 0, 0))
+    return found[::-1]
+
+
+@pytest.mark.parametrize(
+    ("now", "opens"),
+    [
+        (eastern(MONDAY, 9, 29, 59), eastern(MONDAY, 9, 30)),
+        (eastern(MONDAY, 16, 0), eastern(date(2026, 10, 20), 9, 30)),
+        (eastern(date(2026, 10, 24), 12, 0), eastern(date(2026, 10, 26), 9, 30)),
+        (eastern(date(2026, 11, 26), 11, 0), eastern(HALF_DAY, 9, 30)),
+        (eastern(HALF_DAY, 13, 0), eastern(date(2026, 11, 30), 9, 30)),
+    ],
+    ids=["before the open", "the close", "weekend", "holiday", "after a half day's close"],
+)
+async def test_a_trade_while_the_market_is_closed_waits_for_the_next_open(desk, now, opens):
+    await closes(desk, AAA=20.0)
+    desk.clock.current = now
+
+    request = await desk.buy("AAA", 10)
+
+    assert (request.state, request.opens_at, request.set_aside) == (TradeState.WAITING, opens, Decimal("200"))
+    assert request.settled_at is None
+    assert desk.schwab.calls == [] and await desk.all_fills() == 0
+
+
+async def test_a_waiting_buy_is_judged_at_the_newest_stored_price(desk):
+    await evening(desk)
+    moment = eastern(date(2026, 10, 19), 8, 0)
+    async with desk.session_factory() as session:
+        repo = IntradayRepository(session)
+        await repo.insert_readings(
+            [
+                IntradayReading(
+                    polled_at=moment,
+                    symbol="AAA",
+                    price=25.5,
+                    previous_close=None,
+                    volume=1,
+                    quote_time=moment,
+                    origin=ReadingOrigin.LIVE,
+                )
+            ]
+        )
+        await repo.record_poll(IntradayPoll(polled_at=moment, asked=1, read=1, failed=0, completed_at=moment))
+        await session.commit()
+    desk.clock.current = eastern(MONDAY, 8, 30)
+
+    assert (await desk.buy("AAA", 2)).set_aside == Decimal("51")
+
+
+async def test_a_waiting_buy_without_a_stored_price_or_the_cash_is_refused(desk):
+    await evening(desk)
+
+    refused(await desk.buy("NEW", 1), TradeRefusal.NO_STORED_PRICE)
+    facts = refused(await desk.buy("BBB", 11), TradeRefusal.NOT_ENOUGH_CASH)
+    assert (facts.cost, facts.cash, facts.set_aside) == (Decimal("11000"), Decimal("10000"), None)
+    refused(await desk.buy("ZZZ", 1), TradeRefusal.UNKNOWN_STOCK)
+
+
+async def test_waiting_buys_share_the_cash_and_cannot_spend_a_waiting_sells_proceeds(desk):
+    await desk.buy("BBB", 5)  # leaves $5,000
+    await evening(desk)
+
+    assert (await desk.sell("BBB", 5)).state is TradeState.WAITING
+    assert (await desk.buy("BBB", 4)).state is TradeState.WAITING  # sets $4,000 aside
+    facts = refused(await desk.buy("BBB", 2), TradeRefusal.NOT_ENOUGH_CASH)
+    assert (facts.cost, facts.cash, facts.set_aside) == (Decimal("2000"), Decimal("1000"), Decimal("4000"))
+
+
+async def test_a_waiting_sell_sets_its_shares_aside_and_all_takes_the_rest(desk):
+    await desk.buy("AAA", 10)
+    await evening(desk)
+
+    assert (await desk.sell("AAA", 4)).state is TradeState.WAITING
+    facts = refused(await desk.sell("AAA", 7), TradeRefusal.NOT_ENOUGH_SHARES)
+    assert (facts.shares_held, facts.shares_set_aside) == (10, 4)
+    rest = await desk.sell("AAA", None)
+    assert (rest.state, rest.shares, rest.set_aside) == (TradeState.WAITING, 6, None)
+    refused(await desk.sell("AAA", None), TradeRefusal.NOT_ENOUGH_SHARES)
+
+
+async def test_a_trade_at_the_live_price_cannot_take_what_a_waiting_trade_set_aside(desk):
+    await desk.buy("AAA", 10)  # leaves $9,795
+    await evening(desk)
+    await desk.sell("AAA", 8)
+    await desk.buy("BBB", 9)  # sets $9,000 aside
+    # Neither has a price from this session yet, so both still wait.
+    desk.schwab.traded = dict.fromkeys(["AAA", "BBB"], eastern(FRIDAY, 15, 59))
+    await open_at(desk)
+    desk.schwab.traded = {}
+
+    facts = refused(await desk.buy("AAA", 40), TradeRefusal.NOT_ENOUGH_CASH)
+    assert (facts.cash, facts.set_aside) == (Decimal("795"), Decimal("9000"))
+    facts = refused(await desk.sell("AAA", 3), TradeRefusal.NOT_ENOUGH_SHARES)
+    assert (facts.shares_held, facts.shares_set_aside) == (10, 8)
+    assert (await desk.sell("AAA", None)).state is TradeState.FILLED
+    assert rebuild_account(await desk.fills()).shares_of("AAA") == 8
+
+
+async def test_a_waiting_trade_fills_at_the_first_trade_of_the_session(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 10)
+
+    desk.clock.current = eastern(MONDAY, 9, 29, 55)
+    await desk.handler.process_once()
+    assert desk.schwab.calls == []  # not before the open
+
+    desk.schwab.traded["AAA"] = eastern(MONDAY, 9, 29, 59)  # pre-market
+    await open_at(desk)
+    assert await states(desk, request) == [TradeState.WAITING]
+
+    desk.schwab.traded["AAA"] = eastern(MONDAY, 9, 30, 40)
+    await open_at(desk, second=50)
+    assert len(desk.schwab.calls) == 1  # once a minute
+
+    await open_at(desk, minute=31)
+
+    assert desk.schwab.calls == [["SPY", "AAA"]] * 2
+    assert await states(desk, request) == [TradeState.FILLED]
+    (fill,) = await desk.fills()
+    assert (fill.price, fill.shares, fill.spy_price) == (Decimal("20.5"), 10, Decimal("600.25"))
+    assert (fill.traded_at, fill.filled_at) == (eastern(MONDAY, 9, 30, 40), eastern(MONDAY, 9, 31, 5))
+    (notice,) = await notices(desk)
+    assert (notice.kind, notice.symbol, notice.facts.shares) == (NoticeKind.WAITING_FILLED, "AAA", 10)
+    assert (notice.facts.price, notice.facts.traded_at) == (Decimal("20.5"), fill.traded_at)
+
+
+async def test_the_waiting_trades_are_quoted_in_one_call_and_filled_in_the_order_placed(desk):
+    await desk.buy("BBB", 5)  # leaves $5,000
+    await evening(desk)
+    sold = await desk.sell("BBB", 5)
+    first = await desk.buy("AAA", 100)  # sets $2,000 aside
+    second = await desk.buy("AAA", 150)  # sets the other $3,000 aside
+    other = await desk.buy("AAA", 1, player=SAM)
+    desk.schwab.calls.clear()
+    desk.schwab.prices["AAA"] = 40.0  # doubled overnight
+
+    await open_at(desk)
+
+    assert desk.schwab.calls == [["SPY", "BBB", "AAA"]]
+    # The sale's $5,000 is free by the time the first buy is settled.
+    assert await states(desk, sold, first, second, other) == [TradeState.FILLED] * 4
+    assert rebuild_account(await desk.fills()).cash == 0
+
+
+async def test_a_buy_above_its_set_aside_cash_takes_the_free_cash(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 100)
+    desk.schwab.prices["AAA"] = 99.0
+
+    await open_at(desk)
+
+    assert await states(desk, request) == [TradeState.FILLED]
+
+
+async def test_a_buy_that_free_cash_cannot_cover_is_cancelled_whole(desk):
+    await evening(desk)
+    first = await desk.buy("AAA", 100)  # sets $2,000 aside
+    second = await desk.buy("AAA", 400)  # sets the other $8,000 aside
+    desk.schwab.prices["AAA"] = 25.0
+
+    await open_at(desk)
+
+    # The first may not use what the second set aside, and so misses by $500.
+    assert await states(desk, first, second) == [TradeState.CANCELLED, TradeState.FILLED]
+    cancelled, filled = await notices(desk)
+    assert (cancelled.kind, filled.kind) == (NoticeKind.WAITING_NOT_ENOUGH_CASH, NoticeKind.WAITING_FILLED)
+    assert (cancelled.facts.price, cancelled.facts.short_by) == (Decimal("25"), Decimal("500"))
+    assert [f.shares for f in await desk.fills()] == [400]
+
+
+async def test_a_trade_with_no_price_by_the_close_is_cancelled(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 1)
+    desk.schwab.traded["AAA"] = eastern(FRIDAY, 15, 59)
+
+    await open_at(desk, 15, 59)
+    assert await states(desk, request) == [TradeState.WAITING]
+    await open_at(desk, 16, 0, 0)
+    await open_at(desk, 16, 1)
+
+    assert await states(desk, request) == [TradeState.CANCELLED]
+    assert await desk.all_fills() == 0
+    (notice,) = await notices(desk)
+    assert (notice.kind, notice.facts.shares) == (NoticeKind.WAITING_NO_PRICE, 1)
+
+
+async def test_a_half_day_fills_until_its_close_and_cancels_after(desk):
+    await closes(desk, date(2026, 11, 25), AAA=20.0)
+    desk.clock.current = eastern(date(2026, 11, 26), 12, 0)
+    early = await desk.buy("AAA", 1)
+    late = await desk.buy("AAA", 1, player=SAM)
+    desk.schwab.traded["AAA"] = eastern(HALF_DAY, 12, 58)
+
+    await open_at(desk, 12, 59, day=HALF_DAY)
+    assert await states(desk, early, late) == [TradeState.FILLED] * 2
+
+    desk.clock.current = eastern(HALF_DAY, 13, 30)
+    after = await desk.buy("AAA", 1)
+    assert (after.state, after.opens_at) == (TradeState.WAITING, eastern(date(2026, 11, 30), 9, 30))
+
+
+async def test_a_waiting_trade_fills_once_schwab_is_back_in_that_session(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 1)
+
+    desk.schwab.failure = 500
+    await open_at(desk)
+    desk.gate.dead = True
+    desk.schwab.calls.clear()
+    await open_at(desk, 10, 0)
+    assert desk.schwab.calls == [] and await states(desk, request) == [TradeState.WAITING]
+
+    desk.gate.dead, desk.schwab.failure = False, None
+    await open_at(desk, 10, 0, 30)
+
+    assert await states(desk, request) == [TradeState.FILLED]
+
+
+async def test_a_rejected_token_at_the_open_closes_the_gate_and_the_trade_waits(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 1)
+    desk.schwab.failure = SchwabAuthError("refresh token rejected")
+
+    await open_at(desk)
+
+    assert len(desk.gate.trips) == 1 and await states(desk, request) == [TradeState.WAITING]
+
+
+async def test_an_account_does_not_open_at_a_waiting_fill_without_spys_price(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 1)
+    del desk.schwab.prices["SPY"]
+
+    await open_at(desk)
+
+    assert await states(desk, request) == [TradeState.WAITING]
+    assert await desk.all_fills() == 0 and await notices(desk) == []
+
+
+async def test_a_restart_never_fills_a_waiting_trade_twice(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 1)
+    desk.clock.current = eastern(MONDAY, 9, 30, 5)
+
+    # Two handlers over the same rows, as an old and a new ingest would be.
+    await asyncio.gather(desk.handler.process_once(), desk.new_handler().process_once())
+    await desk.new_handler().process_once()
+
+    assert await states(desk, request) == [TradeState.FILLED]
+    assert await desk.all_fills() == 1 and len(await notices(desk)) == 1
+
+
+async def test_a_trade_cancelled_while_its_quote_is_fetched_does_not_fill(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 1)
+
+    async def cancel() -> None:
+        async with desk.session_factory() as session:
+            assert await PaperTradeRepository(session).cancel_waiting(request.id, desk.clock.now())
+            await session.commit()
+
+    desk.schwab.during_call = cancel
+
+    await open_at(desk)
+
+    assert await states(desk, request) == [TradeState.CANCELLED]
+    assert await desk.all_fills() == 0 and await notices(desk) == []
+
+
+async def test_the_bots_minute_does_not_cancel_a_waiting_trade(desk):
+    await evening(desk)
+    request = await desk.buy("AAA", 1)
+
+    async with desk.session_factory() as session:
+        assert not await PaperTradeRepository(session).cancel(request.id, desk.clock.now())
+
+
+async def test_a_request_whose_quote_arrives_after_the_close_waits(desk):
+    await closes(desk, AAA=20.0)
+    desk.clock.current = eastern(MONDAY, 15, 59, 59)
+
+    async def close() -> None:
+        desk.clock.current = eastern(MONDAY, 16, 0, 1)
+
+    desk.schwab.during_call = close
+
+    assert (await desk.buy("AAA", 1)).state is TradeState.WAITING
+    assert await desk.all_fills() == 0

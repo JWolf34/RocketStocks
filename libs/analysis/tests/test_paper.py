@@ -11,16 +11,21 @@ from rs_analysis.paper import (
     PriceSource,
     account_return,
     account_value,
+    cash_set_aside,
     held_price,
+    market_price,
     rebuild_account,
+    shares_set_aside,
     value_account,
 )
 from rs_domain import (
     IntradayReading,
     PaperFill,
+    PaperTradeRequest,
     ReadingOrigin,
     StoredDailyBar,
     TradeSide,
+    TradeState,
 )
 
 AT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)
@@ -158,3 +163,37 @@ def test_an_account_is_valued_with_its_largest_holding_first():
     ]
     assert account.holdings[0].gain_share == Decimal("-0.1")
     assert account.value == account.cash + Decimal("940")
+
+
+def test_the_last_stored_price_is_the_newest_of_reading_and_close():
+    assert market_price(None, None) is None
+    assert market_price(reading(11.5, AT), close(12.25, YESTERDAY)).amount == Decimal("11.5")
+    assert market_price(reading(11.5, AT), close(12.25, TODAY)).amount == Decimal("12.25")
+
+
+def waiting(side: TradeSide, symbol: str, shares: int, set_aside: str | None = None) -> PaperTradeRequest:
+    return PaperTradeRequest(
+        id=1,
+        player_id=1,
+        requested_at=AT,
+        symbol=symbol,
+        side=side,
+        shares=shares,
+        state=TradeState.WAITING,
+        opens_at=AT,
+        set_aside=None if set_aside is None else Decimal(set_aside),
+    )
+
+
+def test_waiting_buys_set_cash_aside_and_waiting_sells_shares():
+    trades = [
+        waiting(TradeSide.BUY, "AAA", 3, "30.3"),
+        waiting(TradeSide.BUY, "BBB", 1, "0.1"),
+        waiting(TradeSide.SELL, "AAA", 4),
+        waiting(TradeSide.SELL, "AAA", 2),
+        waiting(TradeSide.SELL, "BBB", 9),
+    ]
+
+    assert cash_set_aside(trades) == Decimal("30.4")
+    assert shares_set_aside(trades, "AAA") == 6
+    assert (cash_set_aside([]), shares_set_aside([], "AAA")) == (0, 0)
