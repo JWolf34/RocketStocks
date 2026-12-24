@@ -3,14 +3,16 @@
 - Contracts traded are the chain's volume, calls and puts, counted against the median of
   the NORMAL_VOLUME_SESSIONS before it. The caller passes one total for each of those
   sessions whose chain was observed, so a Tombstone is never a zero.
-- Total open interest is the morning's settled figure when there is one, else the chain's
-  own, which was settled for the session before.
+- Open interest is only ever the morning pass's. The totals are those it settled for the
+  chain's session, or for the session before until it has. Each of the most traded
+  contracts is compared with the session before's, from before the chain's trades. What
+  is missing is named, never 0.
 - The priced-in move is the at-the-money call plus put over the stock's price, on the first
   expiry at least PRICED_IN_DAYS after the chain's session. Each leg is the middle of its
   bid and ask. Adjusted (non-standard) contracts are left out, having other deliverables.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import StrEnum
@@ -33,6 +35,15 @@ class NoPricedIn(StrEnum):
     WIDE_QUOTE = "wide_quote"
 
 
+class NoOpenInterest(StrEnum):
+    """Why there is no open interest for the session before a chain's."""
+
+    NO_SESSION = "no_session"
+    NO_RECORD = "no_record"
+    NOT_FETCHED = "not_fetched"
+    NO_CONTRACTS = "no_contracts"
+
+
 @dataclass(frozen=True)
 class PricedIn:
     """`move` is a share of the stock's price, or why there is none; `expiry` is None only
@@ -53,13 +64,17 @@ class OptionsActivity:
     traded: CallsAndPuts
     # Contracts traded in a normal session; None with too few sessions to say.
     normal: float | None
-    open_interest: CallsAndPuts
-    # The session the open interest settled for; None when the chain's own is shown and
-    # the session before the chain's is not known.
+    # The totals, and the session the morning pass settled them for (None when the session
+    # before the chain's is wanted and not known).
+    open_interest: CallsAndPuts | NoOpenInterest
     open_interest_session: date | None
     priced_in: PricedIn
     # At most MOST_TRADED contracts that traded, most first.
     most_traded: tuple[OptionContract, ...]
+    # What the morning pass settled for the session before, by option symbol, and that
+    # session. A contract it did not list has no entry.
+    before: Mapping[str, int] | NoOpenInterest
+    before_session: date | None
 
 
 def priced_in_move(contracts: Sequence[OptionContract], session: date) -> PricedIn:
@@ -89,34 +104,35 @@ def options_activity(
     contracts: Sequence[OptionContract],
     *,
     settled: Sequence[OpenInterest] | None,
+    before: Sequence[OpenInterest] | NoOpenInterest,
     previous_session: date | None,
     earlier_totals: Sequence[int],
 ) -> OptionsActivity:
     """What the chain of `session` says. `settled` is the morning's open interest for that
-    session, None until there is one; `previous_session` is the one before it, and
-    `earlier_totals` the contracts traded in each observed session before it."""
-    interest: list[tuple[str | None, int]]
-    if settled is None:
-        interest = [(c.put_call, c.open_interest) for c in contracts]
-    else:
-        side = {c.option_symbol: c.put_call for c in contracts}
-        # A contract listed since the chain has no open interest yet, so none is missed.
-        interest = [(side.get(row.option_symbol), row.open_interest) for row in settled]
+    session, None until there is one; `before` is the one for `previous_session`, or why
+    there is none; `earlier_totals` are the contracts traded in each observed session
+    before `session`."""
+    interest = before if settled is None else settled
     traded = sorted((c for c in contracts if c.volume > 0), key=lambda c: (-c.volume, c.expiry, c.strike, c.put_call))
     enough = len(earlier_totals) >= MIN_NORMAL_VOLUME_SESSIONS
     return OptionsActivity(
         traded=_split((c.put_call, c.volume) for c in contracts),
         normal=float(np.median(earlier_totals)) if enough else None,
-        open_interest=_split(interest),
+        open_interest=(
+            interest
+            if isinstance(interest, NoOpenInterest)
+            else _split((row.put_call, row.open_interest) for row in interest)
+        ),
         open_interest_session=previous_session if settled is None else session,
         priced_in=priced_in_move(contracts, session),
         most_traded=tuple(traded[:MOST_TRADED]),
+        before=before if isinstance(before, NoOpenInterest) else {r.option_symbol: r.open_interest for r in before},
+        before_session=previous_session,
     )
 
 
-def _split(counts: Iterable[tuple[str | None, int]]) -> CallsAndPuts:
+def _split(counts: Iterable[tuple[str, int]]) -> CallsAndPuts:
     totals = {"C": 0, "P": 0}
     for side, count in counts:
-        if side is not None:
-            totals[side] += count
+        totals[side] += count
     return CallsAndPuts(totals["C"], totals["P"])

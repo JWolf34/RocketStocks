@@ -3,8 +3,9 @@ and hand the hits to `rs_ingest.hit_path`, which scores and stores them; this mo
 what of that is Volume surge's own: the rule's inputs from the stored readings, daily bars and
 Universe, and the history a hit is ranked against.
 
-Live judging and the replay are one path (`VolumeDetector.hits`), so a replay over stored
-readings makes the hits the live poll made. Live judging reads live readings only: a backfilled
+Live judging and the replay judge volume in one place (`VolumeDetector._unusual`), so a replay
+over stored readings makes the hits the live poll made; price is added to a live hit only and
+takes no part in its score. Live judging reads live readings only: a backfilled
 reading never leads to an Alert. A session's marks are judged once per process; after a restart
 they are judged again and the hits already stored are skipped.
 

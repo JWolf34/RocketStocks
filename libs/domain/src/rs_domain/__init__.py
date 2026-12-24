@@ -7,6 +7,7 @@ from rs_domain.chains import (
     FetchStatus,
     OpenInterest,
     OptionContract,
+    QuotedContract,
 )
 from rs_domain.clock import SystemClock
 from rs_domain.days import (
@@ -93,6 +94,7 @@ __all__ = [
     "PopularityFigures",
     "OpenInterest",
     "OptionContract",
+    "QuotedContract",
     "Outcome",
     "IntradayBackfill",
     "IntradayPoll",

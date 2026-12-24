@@ -9,7 +9,7 @@ from rs_domain import (
     ChainPass,
     FetchStatus,
     OpenInterest,
-    OptionContract,
+    QuotedContract,
 )
 from rs_persistence import ChainRepository
 
@@ -32,7 +32,7 @@ def _record(chain_pass, underlying, session_date=SECOND, status=FetchStatus.OK, 
     )
 
 
-def _contract(underlying, strike=100.0, put_call="C", **changes) -> OptionContract:
+def _contract(underlying, strike=100.0, put_call="C", **changes) -> QuotedContract:
     values = {
         "underlying": underlying,
         "option_symbol": f"{underlying}  260717{put_call}{int(strike * 1000):08d}",
@@ -61,7 +61,7 @@ def _contract(underlying, strike=100.0, put_call="C", **changes) -> OptionContra
         "expiration_type": "S",
         "non_standard": False,
     }
-    return OptionContract(**(values | changes))
+    return QuotedContract(**(values | changes))
 
 
 @pytest.fixture
@@ -121,7 +121,8 @@ async def test_the_chain_read(client, seeded, auth_headers):
     }
     put, call = body["data"]["contracts"]
     assert (put["strike"], put["put_call"], call["strike"], call["put_call"]) == (100.0, "P", 110.0, "C")
-    assert put == _contract("AAA", 100.0, "P").model_dump(mode="json")
+    # Open interest is the other route's.
+    assert put == _contract("AAA", 100.0, "P").model_dump(mode="json", exclude={"open_interest"})
 
 
 async def test_the_open_interest_read(client, seeded, auth_headers):
