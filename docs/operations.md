@@ -166,14 +166,15 @@ Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketS
 Do not upgrade from 18:05 ET until the evening's daily bars finish (a `daily_bars through` line in ingest's log), or from 07:00 to 09:30 ET: a restart then can lose the night's chains.
 Read the new release's notes, and those of every release you skip, for a schema change.
 
-1. Back up (see "How to back up"), even without a schema change: migrations change stored rows.
-   Then fetch the new image while the services still run, to keep the stop short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
-2. Stop ingest, the bot and serve, so that none uses a schema it does not know:
+1. Fetch the new image while the services still run, to keep the stop short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
+   Then stop ingest, the bot and serve, so that none writes during the backup or uses a schema it does not know:
    ```
    docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
    docker ps -a --filter name=rocketstocks-v2- --format '{{.Names}}  {{.Status}}'
    ```
    All three must show `Exited`; `timescaledb` stays `Up`.
+2. Back up and count the rows ("How to back up", and the first commands of "Verify a restore"), even without a schema change: migrations change stored rows.
+   Keep `rocketstocks.dump` and `counts-backup.txt` together.
 3. In Portainer: Stacks, `rocketstocks-v2`, Editor.
    Replace the whole file with the new release's `docker-compose.yml`, add any variable its `env.example` newly requires, and click "Update the stack".
    Portainer asks "Are you sure?": leave "Re-pull image and redeploy" off (a version's image never changes) and click "Update".
@@ -194,7 +195,7 @@ If the two releases' compose files pin different `timescale/timescaledb` images,
 
 **The schema did not change** between the two versions (the newer release's notes say so, and so does every release in between):
 
-1. Stop ingest, the bot and serve, as in "Upgrade to a new version", step 2.
+1. Stop ingest, the bot and serve, as in "Upgrade to a new version", step 1.
 2. In the stack's editor, replace the file with the earlier release's `docker-compose.yml` and click "Update the stack".
 3. Check as in "First deploy", step 5.
 
