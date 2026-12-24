@@ -120,7 +120,7 @@ def _clear_data(r: Roles) -> None:
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
             " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
             " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill, paper_trade_request,"
-            " channel_setting, paper_notice"
+            " channel_setting, paper_notice, paper_close"
             " RESTART IDENTITY"
         )
 
@@ -318,6 +318,24 @@ def test_bot_asks_for_paper_trades_but_cannot_write_a_fill(roles):
     with roles.connect("serve") as conn:
         for table in ("paper_trade_request", "paper_fill"):
             _denied(conn, f"SELECT * FROM {table}")
+
+
+def test_only_ingest_closes_a_position(roles):
+    insert = (
+        "INSERT INTO paper_close (player_id, symbol, shares, price, price_day, closed_at)"
+        " VALUES (1, 'AAA', 1, 1, current_date, now())"
+    )
+    with roles.connect("ingest") as conn:
+        conn.execute(insert)
+        _denied(conn, "UPDATE paper_close SET shares = 2")
+        _denied(conn, "DELETE FROM paper_close")
+    with roles.connect("bot") as conn:
+        conn.execute("SELECT * FROM paper_close")
+        _denied(conn, insert)
+        _denied(conn, "UPDATE paper_close SET shares = 2")
+        _denied(conn, "DELETE FROM paper_close")
+    with roles.connect("serve") as conn:
+        _denied(conn, "SELECT * FROM paper_close")
 
 
 def test_bot_sends_notices_but_cannot_write_one(roles):
@@ -668,7 +686,7 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         trades = PaperTradeRepository(s)
         assert [r.id for r in await trades.open_requests()] == [request_id]
         assert await trades.lock_open(request_id)
-        assert await trades.fills(42) == []
+        assert await trades.record(42) == []
         fill = PaperFill(
             request_id=request_id, player_id=42, symbol="AAA", side=TradeSide.BUY, shares=1,
             price=Decimal("1.5"), traded_at=NOW, filled_at=NOW,

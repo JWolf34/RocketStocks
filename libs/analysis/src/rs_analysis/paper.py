@@ -1,4 +1,5 @@
-"""The account maths of paper trading: an account worked out from its record of fills.
+"""The account maths of paper trading: an account worked out from its record of fills and
+closed positions.
 
 Money is exact: every amount is a Decimal, and no cash is ever rounded.
 """
@@ -12,6 +13,8 @@ from enum import StrEnum
 from rs_domain import (
     BENCHMARK,
     EASTERN,
+    AccountEvent,
+    ClosedPosition,
     IntradayReading,
     PaperFill,
     PaperTradeRequest,
@@ -39,26 +42,32 @@ class Account:
         return 0 if holding is None else holding.shares
 
 
-def rebuild_account(fills: Iterable[PaperFill]) -> Account:
-    """The account after `fills`, given in the order they were made; with none, the
-    starting cash and nothing held."""
+def rebuild_account(record: Iterable[AccountEvent]) -> Account:
+    """The account after `record`, its fills and closed positions in the order they were
+    made; with none, the starting cash and nothing held."""
     cash = STARTING_CASH
     holdings: dict[str, Holding] = {}
-    for fill in fills:
-        held = holdings.get(fill.symbol, Holding(0, Decimal(0)))
-        amount = fill.price * fill.shares
-        if fill.side is TradeSide.BUY:
+    for event in record:
+        held = holdings.get(event.symbol, Holding(0, Decimal(0)))
+        amount = event.price * event.shares
+        # A closed position pays out as a sale of it would.
+        if isinstance(event, PaperFill) and event.side is TradeSide.BUY:
             cash -= amount
-            shares = held.shares + fill.shares
-            holdings[fill.symbol] = Holding(shares, (held.average_price * held.shares + amount) / shares)
+            shares = held.shares + event.shares
+            holdings[event.symbol] = Holding(shares, (held.average_price * held.shares + amount) / shares)
         else:
             cash += amount
-            shares = held.shares - fill.shares
+            shares = held.shares - event.shares
             if shares:
-                holdings[fill.symbol] = Holding(shares, held.average_price)
+                holdings[event.symbol] = Holding(shares, held.average_price)
             else:
-                del holdings[fill.symbol]
+                del holdings[event.symbol]
     return Account(cash, holdings)
+
+
+def latest_fills(record: Iterable[AccountEvent]) -> dict[str, PaperFill]:
+    """The last fill of each stock in `record`."""
+    return {event.symbol: event for event in record if not isinstance(event, ClosedPosition)}
 
 
 def cash_set_aside(waiting: Iterable[PaperTradeRequest]) -> Decimal:
@@ -175,15 +184,15 @@ class ValuedAccount:
 
 
 def value_account(
-    fills: Sequence[PaperFill],
+    record: Sequence[AccountEvent],
     readings: Mapping[str, IntradayReading],
     closes: Mapping[str, StoredDailyBar],
     market_day: date | None,
 ) -> ValuedAccount:
-    """The account after `fills`, given in the order they were made, with each holding at
-    the price `held_price` picks for it."""
-    account = rebuild_account(fills)
-    latest = {fill.symbol: fill for fill in fills}
+    """The account after `record`, its fills and closed positions in the order they were
+    made, with each holding at the price `held_price` picks for it."""
+    account = rebuild_account(record)
+    latest = latest_fills(record)
     prices = {
         symbol: held_price(latest[symbol], readings.get(symbol), closes.get(symbol), market_day)
         for symbol in account.holdings

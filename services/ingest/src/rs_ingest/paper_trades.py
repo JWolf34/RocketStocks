@@ -7,15 +7,19 @@ request not settled within a minute is cancelled, so a trade never fills by surp
 
 From the open the handler asks for quotes of the waiting trades once a minute, and fills each at
 the first whose last trade is from that session's regular hours, in the order they were placed.
-One that has no price by the close, or that the account no longer covers, is cancelled. The
-player is told either way.
+One that has no price by the close, whose stock the latest Universe no longer lists, or that the
+account no longer covers, is cancelled. The player is told either way.
 
-Trades are settled one at a time under a database lock, so two cannot spend the same cash. A
-fill never uses a stored price.
+A stock that has left the listings cannot be traded, so the nightly Universe job closes every
+holding of it at its last stored price, pays its players the cash and cancels the trades
+waiting on it.
+
+Accounts are changed one at a time under a database lock, so two changes cannot spend the same
+cash. A fill never uses a stored price.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 from itertools import batched
@@ -24,7 +28,10 @@ from typing import Protocol
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.paper import (
+    HeldPrice,
+    PriceSource,
     cash_set_aside,
+    latest_fills,
     market_price,
     rebuild_account,
     shares_set_aside,
@@ -32,7 +39,10 @@ from rs_analysis.paper import (
 from rs_domain import (
     BENCHMARK,
     MAX_TRADE_AGE,
+    SNAPSHOTS_MISSING_TO_CLOSE,
+    AccountEvent,
     Clock,
+    ClosedPosition,
     NoticeFacts,
     NoticeKind,
     PaperFill,
@@ -109,6 +119,88 @@ async def cancel_waiting_trade(
     the trade's lock and commits."""
     await PaperTradeRepository(session).cancel_waiting(trade.id, now)
     await tell_of_waiting_trade(session, trade, kind, now, price=price, traded_at=traded_at, short_by=short_by)
+
+
+async def close_vanished_positions(session_factory: async_sessionmaker[AsyncSession], clock: Clock) -> None:
+    """See to the stocks that the latest `SNAPSHOTS_MISSING_TO_CLOSE` stored Universe snapshots
+    do not list: every holding of one is closed, all at one price, the trades waiting on it are
+    cancelled, and their players are told."""
+    async with session_factory() as session:
+        repo = PaperTradeRepository(session)
+        await repo.lock_accounts()
+        records = await repo.records_by_player()
+        accounts = {player_id: rebuild_account(record) for player_id, record in records.items()}
+        waiting = await repo.waiting_trades()
+        wanted = {symbol for account in accounts.values() for symbol in account.holdings}
+        wanted |= {trade.symbol for trade in waiting}
+        gone = await UniverseRepository(session).missing_from_latest(wanted, SNAPSHOTS_MISSING_TO_CLOSE)
+        if not gone:
+            return
+        prices = await _closing_prices(session, gone, records)
+        now = clock.now()
+        cancelled: list[PaperTradeRequest] = []
+        for trade in waiting:
+            # The player may have cancelled it since it was read.
+            if trade.symbol in gone and await repo.lock_open(trade.id, TradeState.WAITING):
+                await repo.cancel_waiting(trade.id, now)
+                cancelled.append(trade)
+        notices = PaperNoticeRepository(session)
+        closed: list[ClosedPosition] = []
+        told: set[tuple[int, str]] = set()
+        for player_id, account in accounts.items():
+            for symbol in sorted(gone & account.holdings.keys()):
+                price = prices[symbol]
+                position = ClosedPosition(
+                    player_id=player_id,
+                    symbol=symbol,
+                    shares=account.holdings[symbol].shares,
+                    price=price.amount,
+                    price_day=price.day,
+                    price_at=price.at,
+                    closed_at=now,
+                )
+                await repo.close_position(position)
+                facts = NoticeFacts(
+                    shares=position.shares,
+                    price=price.amount,
+                    price_day=price.day,
+                    price_at=price.at,
+                    waiting_cancelled=any(t.player_id == player_id and t.symbol == symbol for t in cancelled),
+                )
+                await notices.add(player_id, NoticeKind.POSITION_CLOSED, symbol, now, facts)
+                closed.append(position)
+                told.add((player_id, symbol))
+        # A holder's one message says it; anyone else is told of each trade.
+        for trade in cancelled:
+            if (trade.player_id, trade.symbol) not in told:
+                await tell_of_waiting_trade(session, trade, NoticeKind.WAITING_NOT_LISTED, now)
+        await session.commit()
+    for position in closed:
+        logger.info("closed a position of %d %s: it left the listings", position.shares, position.symbol)
+    for trade in cancelled:
+        logger.info("waiting trade %d cancelled: %s left the listings", trade.id, trade.symbol)
+
+
+async def _closing_prices(
+    session: AsyncSession, symbols: set[str], records: Mapping[int, list[AccountEvent]]
+) -> dict[str, HeldPrice]:
+    """Each stock's last stored price; where no reading or daily close is stored, that of the
+    latest fill of it by any player. A stock with neither is held by nobody."""
+    stored = await latest_prices(session, symbols)
+    fills = sorted(
+        (fill for record in records.values() for fill in latest_fills(record).values()),
+        key=lambda fill: fill.filled_at,
+    )
+    prices = {
+        fill.symbol: HeldPrice(fill.price, PriceSource.FILL, eastern_day(fill.traded_at), fill.traded_at)
+        for fill in fills
+        if fill.symbol in symbols
+    }
+    for symbol in symbols:
+        price = market_price(stored.readings.get(symbol), stored.closes.get(symbol))
+        if price is not None:
+            prices[symbol] = price
+    return prices
 
 
 class PaperTradeHandler:
@@ -214,11 +306,15 @@ class PaperTradeHandler:
         raise RuntimeError(f"no session in the {SESSION_SEARCH.days} days after {today}")
 
     async def _check_stock(self, request: PaperTradeRequest) -> None:
+        if not await self._listed(request.symbol):
+            raise _Refused(TradeRefusal.UNKNOWN_STOCK)
+
+    async def _listed(self, symbol: str) -> bool:
+        """Whether the latest Universe lists `symbol`; a stock it does not list cannot be traded."""
         async with self._session_factory() as session:
             universe = UniverseRepository(session)
             header = await universe.latest_header()
-            if header is None or not await universe.lists(request.symbol, header.snapshot_date):
-                raise _Refused(TradeRefusal.UNKNOWN_STOCK)
+            return header is not None and await universe.lists(symbol, header.snapshot_date)
 
     async def _live_quotes(self, request: PaperTradeRequest) -> dict[str, BatchQuote]:
         """The stock's quote, with SPY's from the same call for an account this may open."""
@@ -258,10 +354,10 @@ class PaperTradeHandler:
         if traded_at < opens_at:
             raise _Refused(TradeRefusal.NOT_TRADED_TODAY)
         price = _exact(quote.last_price)
-        fills = await repo.fills(request.player_id)
-        shares = await self._check_account(repo, request, fills, price)
+        record = await repo.record(request.player_id)
+        shares = await self._check_account(repo, request, record, price)
         spy_price = None
-        if not fills:
+        if not record:
             # vs SPY is measured from here and cannot be filled in later, so no SPY, no account.
             spy = quotes.get(BENCHMARK)
             if spy is None:
@@ -283,12 +379,12 @@ class PaperTradeHandler:
         self,
         repo: PaperTradeRepository,
         request: PaperTradeRequest,
-        fills: list[PaperFill],
+        record: list[AccountEvent],
         price: Decimal | None,
     ) -> int:
         """The shares `request` trades, out of what no waiting trade has set aside; refuses what
         that does not cover. A buy needs a `price`."""
-        account = rebuild_account(fills)
+        account = rebuild_account(record)
         waiting = await repo.waiting_trades(request.player_id)
         if request.side is TradeSide.SELL:
             held = account.shares_of(request.symbol)
@@ -325,7 +421,7 @@ class PaperTradeHandler:
             prices = await latest_prices(session, [request.symbol])
             stored = market_price(prices.readings.get(request.symbol), prices.closes.get(request.symbol))
             price = None if stored is None else stored.amount
-        shares = await self._check_account(repo, request, await repo.fills(request.player_id), price)
+        shares = await self._check_account(repo, request, await repo.record(request.player_id), price)
         set_aside = None if price is None else price * shares
         await repo.accept_waiting(request.id, opens_at, shares, set_aside)
 
@@ -342,9 +438,12 @@ class PaperTradeHandler:
             assert trade.opens_at is not None  # set as it began to wait
             try:
                 if now >= self._closes_at(trade.opens_at):
-                    await self._cancel_unpriced(trade)
+                    await self._cancel_unfillable(trade, NoticeKind.WAITING_NO_PRICE)
                 elif now >= trade.opens_at:
-                    due.append(trade)
+                    if await self._listed(trade.symbol):
+                        due.append(trade)
+                    else:
+                        await self._cancel_unfillable(trade, NoticeKind.WAITING_NOT_LISTED)
             except Exception:
                 logger.exception("waiting trade %d could not be seen to", trade.id)
         minute = now.replace(second=0, microsecond=0)
@@ -396,8 +495,8 @@ class PaperTradeHandler:
             if not await repo.lock_open(trade.id, TradeState.WAITING):
                 return  # the player cancelled it
             now = self._clock.now()
-            fills = await repo.fills(trade.player_id)
-            account = rebuild_account(fills)
+            record = await repo.record(trade.player_id)
+            account = rebuild_account(record)
             kind = NoticeKind.WAITING_FILLED
             short_by = None
             if trade.side is TradeSide.SELL:
@@ -411,7 +510,7 @@ class PaperTradeHandler:
                     kind, short_by = NoticeKind.WAITING_NOT_ENOUGH_CASH, shortfall
             if kind is NoticeKind.WAITING_FILLED:
                 spy_price = None
-                if not fills:
+                if not record:
                     spy = quotes.get(BENCHMARK)
                     if spy is None:
                         return
@@ -437,15 +536,15 @@ class PaperTradeHandler:
             await session.commit()
         logger.info("waiting trade %d: %s", trade.id, kind.value)
 
-    async def _cancel_unpriced(self, trade: PaperTradeRequest) -> None:
+    async def _cancel_unfillable(self, trade: PaperTradeRequest, kind: NoticeKind) -> None:
         now = self._clock.now()
         async with self._session_factory() as session:
             repo = PaperTradeRepository(session)
             if not await repo.lock_open(trade.id, TradeState.WAITING):
                 return
-            await cancel_waiting_trade(session, trade, NoticeKind.WAITING_NO_PRICE, now)
+            await cancel_waiting_trade(session, trade, kind, now)
             await session.commit()
-        logger.info("waiting trade %d cancelled, no price before the close", trade.id)
+        logger.info("waiting trade %d: %s", trade.id, kind.value)
 
 
 def _exact(price: float) -> Decimal:

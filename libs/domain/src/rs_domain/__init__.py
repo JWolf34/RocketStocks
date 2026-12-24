@@ -38,6 +38,9 @@ from rs_domain.models import (
 )
 from rs_domain.paper import (
     MAX_TRADE_AGE,
+    SNAPSHOTS_MISSING_TO_CLOSE,
+    AccountEvent,
+    ClosedPosition,
     NoticeFacts,
     NoticeKind,
     PaperFill,
@@ -66,6 +69,9 @@ from rs_domain.universe import (
 )
 
 __all__ = [
+    "SNAPSHOTS_MISSING_TO_CLOSE",
+    "AccountEvent",
+    "ClosedPosition",
     "ALERT_STALE_AFTER",
     "BENCHMARK",
     "EASTERN",

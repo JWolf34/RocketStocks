@@ -30,7 +30,7 @@ from rs_analysis.paper import (
 from rs_bot.positions import record_view
 from rs_bot.render import clip, day_text, eastern_time
 from rs_bot.report_share import ShareButton, post_shared
-from rs_domain import BENCHMARK, Clock, PaperView, eastern_day
+from rs_domain import BENCHMARK, Clock, PaperFill, PaperView, eastern_day
 from rs_persistence import PaperTradeRepository
 from rs_query import latest_prices
 
@@ -162,16 +162,18 @@ class LeaderboardCommand:
     async def _pages(self, guild: discord.Guild) -> list[str]:
         """The Leaderboard of the players still in `guild`; no pages when there are none."""
         async with self._session_factory() as session:
-            players = await PaperTradeRepository(session).fills_by_player()
-            symbols = {symbol for fills in players.values() for symbol in rebuild_account(fills).holdings}
+            players = await PaperTradeRepository(session).records_by_player()
+            symbols = {symbol for record in players.values() for symbol in rebuild_account(record).holdings}
             prices = await latest_prices(session, symbols | {BENCHMARK})
         members = await asyncio.gather(*(_member(guild, player_id) for player_id in players))
         standings = []
-        for member, fills in zip(members, players.values(), strict=True):
+        for member, record in zip(members, players.values(), strict=True):
             if member is None:
                 continue
-            account = value_account(fills, prices.readings, prices.closes, prices.market_day)
-            spy = against_spy(account, fills[0], prices.readings, prices.closes, prices.market_day)
+            account = value_account(record, prices.readings, prices.closes, prices.market_day)
+            # A closed position is no fill: the account opened with the first fill.
+            opening = next(event for event in record if isinstance(event, PaperFill))
+            spy = against_spy(account, opening, prices.readings, prices.closes, prices.market_day)
             standings.append(Standing(member.display_name, account, spy))
         if not standings:
             return []

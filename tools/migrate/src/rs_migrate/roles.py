@@ -171,6 +171,12 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
             "UPDATE (delivery, sending_at, posted_at, message_id, post_attempts, channel_id, post_text)",
         ),
     },
+    # Positions closed because their stock left the listings, part of the record accounts are
+    # worked out from: only ingest writes it.
+    "paper_close": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+    },
     # What happened to an account without the player asking: only ingest writes it. The bot
     # sends each as a direct message and marks its delivery.
     "paper_notice": {

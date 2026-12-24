@@ -30,6 +30,7 @@ from rs_bot.testing import FixedClock
 from rs_bot.trade import TradeCommand
 from rs_bot.waiting import CANCEL_FAILED, CANCEL_PROMPT
 from rs_domain import (
+    ClosedPosition,
     IntradayPoll,
     IntradayReading,
     NoticeFacts,
@@ -611,3 +612,37 @@ async def test_sharing_leaves_the_cancel_menus_in_place(session_factory):
 
     assert [post["embed"] for post in channel.posts] == [message["embed"] for message in sent[:-1]]
     assert not sent[-1]["view"].is_finished()
+
+
+async def test_a_closed_position_is_cash_and_is_listed_among_the_changes(session_factory):
+    await filled(session_factory, "GONE", 10, "20", at=NOW - timedelta(days=10))
+    async with session_factory() as session:
+        await PaperTradeRepository(session).close_position(
+            ClosedPosition(
+                player_id=PLAYER,
+                symbol="GONE",
+                shares=10,
+                price=Decimal("25.50"),
+                price_day=THURSDAY,
+                closed_at=NOW - timedelta(days=1),
+            )
+        )
+        await session.commit()
+    await noticed(
+        session_factory,
+        NoticeKind.POSITION_CLOSED,
+        "GONE",
+        NOW - timedelta(days=1),
+        shares=10,
+        price=Decimal("25.50"),
+        price_day=THURSDAY,
+    )
+
+    sent = await positions(session_factory)
+
+    assert "$10,055.00" in sent[0]["embed"].description and "You hold no stocks." in sent[0]["embed"].description
+    assert sent[-1]["embed"].title == "Last 7 days"
+    assert (
+        "GONE is no longer listed, so your 10 shares were closed at $25.50, its last stored price "
+        "(close of Thu Jul 2). You received $255.00 in cash."
+    ) in sent[-1]["embed"].description

@@ -1,9 +1,9 @@
 """The words for what happened to an account without the player asking: the direct message
 and the line in `/trade positions` read the same."""
 
-from decimal import ROUND_CEILING
+from decimal import ROUND_CEILING, ROUND_FLOOR
 
-from rs_bot.render import cents, dollars, when
+from rs_bot.render import cents, day_text, dollars, share_count, when
 from rs_domain import NoticeFacts, NoticeKind, PaperNotice, TradeSide
 
 
@@ -14,6 +14,19 @@ def trade_name(side: TradeSide, shares: int, symbol: str) -> str:
 def _waiting_trade(facts: NoticeFacts, symbol: str) -> str:
     assert facts.side is not None and facts.shares is not None  # every waiting trade's notice
     return f"Your waiting {trade_name(facts.side, facts.shares, symbol)}"
+
+
+def _closed_position(facts: NoticeFacts, symbol: str) -> str:
+    assert facts.shares is not None and facts.price is not None and facts.price_day is not None
+    as_of = f"close of {day_text(facts.price_day)}" if facts.price_at is None else f"as of {when(facts.price_at)}"
+    text = (
+        f"{symbol} is no longer listed, so your {share_count(facts.shares)} "
+        f"{'was' if facts.shares == 1 else 'were'} closed at {dollars(facts.price)}, its last stored price ({as_of}). "
+        f"You received {cents(facts.price * facts.shares, ROUND_FLOOR)} in cash."
+    )
+    if facts.waiting_cancelled:
+        text += f" Any trade you had waiting in {symbol} was cancelled."
+    return text
 
 
 def notice_text(notice: PaperNotice) -> str:
@@ -34,5 +47,9 @@ def notice_text(notice: PaperNotice) -> str:
             )
         case NoticeKind.WAITING_NOT_ENOUGH_SHARES:
             return f"{_waiting_trade(facts, symbol)} was cancelled: you no longer hold enough {symbol}."
+        case NoticeKind.WAITING_NOT_LISTED:
+            return f"{_waiting_trade(facts, symbol)} was cancelled: {symbol} is no longer listed."
+        case NoticeKind.POSITION_CLOSED:
+            return _closed_position(facts, symbol)
         case NoticeKind.WAITING_NO_PRICE:
             return f"{_waiting_trade(facts, symbol)} was cancelled: there was no price for {symbol} before the market closed."

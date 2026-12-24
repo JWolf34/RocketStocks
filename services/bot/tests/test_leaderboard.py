@@ -31,6 +31,7 @@ from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FixedClock
 from rs_bot.trade import TradeCommand
 from rs_domain import (
+    ClosedPosition,
     IntradayPoll,
     IntradayReading,
     PaperFill,
@@ -458,3 +459,28 @@ async def test_leaderboard_is_a_trade_subcommand_for_every_member(session_factor
     await command.callback(interaction)
 
     assert interaction.calls[-1][1]["content"].startswith("**Leaderboard**")
+
+
+async def test_a_player_whose_only_holding_was_closed_is_ranked_with_the_cash_as_positions_shows_it(session_factory):
+    await two_players(session_factory)
+    async with session_factory() as session:
+        await PaperTradeRepository(session).close_position(
+            ClosedPosition(
+                player_id=SAM,
+                symbol="NVDA",
+                shares=10,
+                price=Decimal("250"),
+                price_day=MONDAY,
+                closed_at=NOW - timedelta(minutes=1),
+            )
+        )
+        await session.commit()
+
+    _, _, first, second, _ = await board(session_factory)
+
+    # Sam: $1,500 gained and paid out, against SPY's 12.3% since the fill that opened the account.
+    assert first.split() == ["1", "Sam", "$11,500", "+15.0%", "vs", "SPY", "+2.7"]
+    assert second.split()[:3] == ["2", "Alex", "$11,200"]
+    interaction = Interaction(user=SAM)
+    await PositionsCommand(session_factory, FixedClock(NOW)).run(interaction)
+    assert "$11,500.00" in interaction.calls[1][1]["embed"].description

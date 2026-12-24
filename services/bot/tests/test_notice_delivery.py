@@ -183,3 +183,40 @@ async def test_the_discord_adapter_sends_to_the_players_direct_messages_and_find
     ((content, options),) = sent
     assert (content, options["nonce"]) == ("@everyone", "notice-12")
     assert options["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+
+async def test_a_closed_position_is_sent_with_the_price_and_its_moment(session_factory):
+    async with session_factory() as session:
+        await PaperNoticeRepository(session).add(
+            PLAYER,
+            NoticeKind.POSITION_CLOSED,
+            "GONE",
+            NOW,
+            NoticeFacts(shares=1, price=Decimal("0.5"), price_day=NOW.date(), price_at=NOW, waiting_cancelled=True),
+        )
+        await session.commit()
+    sender = FakeDMs()
+
+    await delivery(session_factory, sender).deliver()
+
+    unix = int(NOW.timestamp())
+    assert sender.sent == [
+        (
+            PLAYER,
+            "GONE is no longer listed, so your 1 share was closed at $0.5000, its last stored price "
+            f"(as of <t:{unix}:f> (<t:{unix}:R>)). You received $0.50 in cash. Any trade you had waiting in GONE was cancelled.",
+        )
+    ]
+
+
+async def test_a_waiting_trade_in_a_stock_no_longer_listed_is_sent_as_cancelled(session_factory):
+    async with session_factory() as session:
+        await PaperNoticeRepository(session).add(
+            PLAYER, NoticeKind.WAITING_NOT_LISTED, "GONE", NOW, NoticeFacts(side=TradeSide.BUY, shares=10)
+        )
+        await session.commit()
+    sender = FakeDMs()
+
+    await delivery(session_factory, sender).deliver()
+
+    assert sender.sent == [(PLAYER, "Your waiting buy of 10 GONE was cancelled: GONE is no longer listed.")]

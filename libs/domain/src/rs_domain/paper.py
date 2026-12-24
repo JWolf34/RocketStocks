@@ -1,11 +1,11 @@
 """Paper trades: a member's request to trade, the fill of one, and what happened to it later.
 
 A request is settled once, as filled, refused or cancelled; one placed while the market is
-closed waits first. Fills are the record an account is worked out from, so they are never
-changed.
+closed waits first. Fills and closed positions are the record an account is worked out from,
+so they are never changed.
 """
 
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from enum import StrEnum
 
@@ -15,6 +15,8 @@ from rs_domain._types import UtcDatetime
 
 # A stock that last traded longer ago than this cannot be traded (most halts).
 MAX_TRADE_AGE = timedelta(minutes=15)
+# A stock that this many stored Universe snapshots in a row do not list is closed to its holders.
+SNAPSHOTS_MISSING_TO_CLOSE = 5
 
 
 class TradeSide(StrEnum):
@@ -99,6 +101,26 @@ class PaperFill(BaseModel):
     spy_price: Decimal | None = None
 
 
+class ClosedPosition(BaseModel):
+    """One player's holding of a stock that left the listings, paid out in cash at the last
+    stored `price`. `price_day` is that price's session, and `price_at` the moment it was
+    true, None for a daily close."""
+
+    model_config = ConfigDict(frozen=True)
+
+    player_id: int
+    symbol: str
+    shares: PositiveInt
+    price: Decimal
+    price_day: date
+    price_at: UtcDatetime | None = None
+    closed_at: UtcDatetime
+
+
+# What an account is worked out from.
+AccountEvent = PaperFill | ClosedPosition
+
+
 class NoticeKind(StrEnum):
     """What happened to an account without the player asking."""
 
@@ -106,6 +128,8 @@ class NoticeKind(StrEnum):
     WAITING_NOT_ENOUGH_CASH = "waiting_not_enough_cash"
     WAITING_NOT_ENOUGH_SHARES = "waiting_not_enough_shares"
     WAITING_NO_PRICE = "waiting_no_price"  # none before the close
+    WAITING_NOT_LISTED = "waiting_not_listed"  # the stock left the listings
+    POSITION_CLOSED = "position_closed"  # for the same reason
 
 
 class NoticeFacts(BaseModel):
@@ -118,6 +142,9 @@ class NoticeFacts(BaseModel):
     price: Decimal | None = None
     traded_at: UtcDatetime | None = None
     short_by: Decimal | None = None
+    price_day: date | None = None  # a closed position's price: its session,
+    price_at: UtcDatetime | None = None  # and its moment, unless a daily close
+    waiting_cancelled: bool | None = None  # waiting trades in the stock went with it
 
 
 class PaperNotice(BaseModel):

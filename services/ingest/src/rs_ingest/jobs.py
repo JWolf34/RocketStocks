@@ -27,6 +27,7 @@ from rs_ingest.monitored import (
     TalliedHistory,
     finish_sweep,
 )
+from rs_ingest.paper_trades import close_vanished_positions
 from rs_ingest.popularity_poll import POLL_MINUTES, PopularityPoll
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
@@ -191,6 +192,8 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
 
     async def universe_snapshot() -> None:
         use = await universe.take()
+        # From the stored snapshots, so a night without one of its own still does it.
+        await close_vanished_positions(deps.session_factory, deps.clock)
         if not use.fresh:
             # The source's own Ops ping (or the superseded-file log line) already covers it, so the job
             # failure stays quiet; the run still counts as failed.

@@ -1,4 +1,5 @@
-"""paper_trade_request and paper_fill: the bot's requests to trade and what ingest made of them.
+"""paper_trade_request, paper_fill and paper_close: the bot's requests to trade, what ingest
+made of them, and the positions it closed. Fills and closes are each account's record.
 
 A request is settled once: every transition names the states it may leave, so a stale or
 repeated call is a no-op returning False. Ingest and the bot can both move a request, and the
@@ -7,12 +8,15 @@ row's lock decides which of them settles it.
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from heapq import merge
 from typing import Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import (
+    AccountEvent,
+    ClosedPosition,
     PaperFill,
     PaperTradeRequest,
     RefusalFacts,
@@ -20,7 +24,7 @@ from rs_domain import (
     TradeSide,
     TradeState,
 )
-from rs_persistence.models import PaperFillRow, PaperTradeRequestRow
+from rs_persistence.models import PaperCloseRow, PaperFillRow, PaperTradeRequestRow
 
 # Wakes ingest when a trade is asked for; the payload is the request id, and ingest also polls,
 # so a lost NOTIFY only delays it.
@@ -68,6 +72,22 @@ def fill_from_row(row: PaperFillRow) -> PaperFill:
     )
 
 
+def _close_from_row(row: PaperCloseRow) -> ClosedPosition:
+    return ClosedPosition(
+        player_id=row.player_id,
+        symbol=row.symbol,
+        shares=row.shares,
+        price=row.price,
+        price_day=row.price_day,
+        price_at=_utc(row.price_at),
+        closed_at=row.closed_at.astimezone(UTC),
+    )
+
+
+def _happened_at(event: AccountEvent) -> datetime:
+    return event.closed_at if isinstance(event, ClosedPosition) else event.filled_at
+
+
 class PaperTradeRepository:
     """Caller owns the commit."""
 
@@ -111,10 +131,15 @@ class PaperTradeRepository:
         rows = await self._session.scalars(query.order_by(PaperTradeRequestRow.id))
         return [_to_request(row) for row in rows]
 
+    async def lock_accounts(self) -> None:
+        """Take the lock that lets one change at a time be made to the accounts, until the
+        transaction ends. Read an account after this."""
+        await self._session.execute(select(func.pg_advisory_xact_lock(func.hashtext(_SETTLE_LOCK))))
+
     async def lock_open(self, request_id: int, state: TradeState = TradeState.REQUESTED) -> bool:
         """Take the one-trade-at-a-time lock, then the request's row, both until the transaction
         ends; False when the request is no longer in `state`. Read the account after this."""
-        await self._session.execute(select(func.pg_advisory_xact_lock(func.hashtext(_SETTLE_LOCK))))
+        await self.lock_accounts()
         found = await self._session.scalar(
             select(PaperTradeRequestRow.id)
             .where(
@@ -168,20 +193,32 @@ class PaperTradeRepository:
     async def cancel_waiting(self, request_id: int, settled_at: datetime) -> bool:
         return await self._settle(request_id, TradeState.CANCELLED, settled_at, leaving=(TradeState.WAITING,))
 
-    async def fills(self, player_id: int) -> list[PaperFill]:
-        """A player's fills in the order they were made."""
-        rows = await self._session.scalars(
-            select(PaperFillRow).where(PaperFillRow.player_id == player_id).order_by(PaperFillRow.id)
-        )
-        return [fill_from_row(row) for row in rows]
+    async def close_position(self, closed: ClosedPosition) -> None:
+        self._session.add(PaperCloseRow(**closed.model_dump()))
+        await self._session.flush()
 
-    async def fills_by_player(self) -> dict[int, list[PaperFill]]:
-        """Every player's fills, each player's in the order they were made."""
-        rows = await self._session.scalars(select(PaperFillRow).order_by(PaperFillRow.id))
-        players: dict[int, list[PaperFill]] = {}
-        for row in rows:
-            players.setdefault(row.player_id, []).append(fill_from_row(row))
-        return players
+    async def record(self, player_id: int) -> list[AccountEvent]:
+        """A player's fills and closed positions, in the order they were made."""
+        return (await self._records(player_id)).get(player_id, [])
+
+    async def records_by_player(self) -> dict[int, list[AccountEvent]]:
+        """Every player's record, as `record` gives one."""
+        return await self._records(None)
+
+    async def _records(self, player_id: int | None) -> dict[int, list[AccountEvent]]:
+        closes = select(PaperCloseRow).order_by(PaperCloseRow.id)
+        fills = select(PaperFillRow).order_by(PaperFillRow.id)
+        if player_id is not None:
+            closes = closes.where(PaperCloseRow.player_id == player_id)
+            fills = fills.where(PaperFillRow.player_id == player_id)
+        # The closes first: a close follows the fills it closes, so one committed between the
+        # two reads is left out whole and never pays for shares not read.
+        closed: list[AccountEvent] = [_close_from_row(row) for row in await self._session.scalars(closes)]
+        filled: list[AccountEvent] = [fill_from_row(row) for row in await self._session.scalars(fills)]
+        records: dict[int, list[AccountEvent]] = {}
+        for event in merge(filled, closed, key=_happened_at):
+            records.setdefault(event.player_id, []).append(event)
+        return records
 
     async def fill_of(self, request_id: int) -> PaperFill | None:
         row = await self._session.scalar(select(PaperFillRow).where(PaperFillRow.request_id == request_id))
