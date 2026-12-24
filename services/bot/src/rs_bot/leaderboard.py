@@ -78,8 +78,8 @@ def _as_of(standings: Sequence[Standing], today: date) -> str:
 
 
 def _shown_name(name: str) -> str:
-    """A name that fits its column, cannot close the code block around it and cannot reorder
-    its row."""
+    """A name that fits its column, cannot close the code block around it and carries no control
+    that reorders its row."""
     return clip(name.translate(BIDI_CONTROLS).replace("`", "'"), NAME_WIDTH)
 
 

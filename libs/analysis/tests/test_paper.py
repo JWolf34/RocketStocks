@@ -183,6 +183,20 @@ def test_an_account_is_compared_with_spy_from_its_first_fill(minutes, spy, exces
     assert (against.price.amount, against.excess) == (Decimal(spy), Decimal(excess))
 
 
+def test_spys_price_at_the_opening_is_dated_when_the_account_filled():
+    # The stock last traded well before the fill; SPY was quoted as the account filled.
+    first = buy("NVDA", 10, "100").model_copy(
+        update={"spy_price": Decimal("600"), "filled_at": AT + timedelta(minutes=30)}
+    )
+    account = value_account([first], {}, {}, None)
+    between = {"SPY": reading(630.0, AT + timedelta(minutes=15), "SPY")}
+
+    against = against_spy(account, first, between, {}, None)
+
+    assert against is not None
+    assert (against.price.amount, against.excess) == (Decimal("600"), 0)
+
+
 @pytest.mark.parametrize(
     ("start", "readings"),
     [
