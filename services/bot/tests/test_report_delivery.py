@@ -18,7 +18,7 @@ from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_nonce
 from rs_bot.render import CHART_UNAVAILABLE, report_marker
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FixedClock
+from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_bot.tools.stage_alert import stage
@@ -753,3 +753,41 @@ async def test_a_thread_report_shows_the_reading_at_its_alerts_time(session_fact
     else:
         assert lines[0].startswith(f"Today ({shown}): $12.00, +20.0%")
         assert lines[1].startswith(f"Today ({shown}): 1.0M shares by <t:{int(mark.timestamp())}:t>")
+
+
+async def test_a_volume_surge_alert_posts_with_its_report_as_of_the_reading_that_fired(session_factory):
+    later = HIT + timedelta(minutes=15)
+    async with session_factory() as s:
+        repository = IntradayRepository(s)
+        for at, volume in ((HIT, 2_100_000), (later, 9_000_000)):
+            await repository.insert_readings(
+                [
+                    IntradayReading(
+                        polled_at=at, symbol="ABCD", price=20.14, previous_close=20.06, volume=volume,
+                        quote_time=at, origin=ReadingOrigin.LIVE,
+                    )
+                ]
+            )
+            await repository.record_poll(IntradayPoll(polled_at=at, asked=1, read=1, failed=0, completed_at=at))
+        await s.commit()
+    await _insert(session_factory, volume_alert())
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, clock=FixedClock(later + timedelta(minutes=5))).sweep()
+
+    (message,) = [m for m in fake.history if m.where == 0]
+    assert message.embed.title == "ABCD · Volume surge"
+    (report,) = fake.reports
+    values = [f.value for f in report.embed.fields]
+    assert values[0].startswith(f"$20.14\nAs of <t:{int(HIT.timestamp())}:f>")
+    today = [line for value in values for line in value.split("\n") if line.startswith("Today")]
+    assert today[1].startswith(f"Today (Mon Jul 6): 2.1M shares by <t:{int(HIT.timestamp())}:t>")
+
+
+async def test_a_volume_surge_alert_older_than_an_hour_is_not_posted(session_factory):
+    await _insert(session_factory, volume_alert())
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=61))).sweep()
+
+    assert fake.sent == [] and fake.reports == []

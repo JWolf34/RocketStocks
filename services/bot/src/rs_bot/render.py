@@ -2,9 +2,9 @@
 message (text and chart), from the readings of stored data. The bot never calls a vendor:
 every fact of an Alert was written into its payload at alert time.
 
-A popularity-surge Alert is a templated talking point, the reasons, the price, the Track
-record and the next Catalyst; a reply in its thread (`reply_to` set) is a short reply
-saying what escalated. Every time is Discord timestamp markup, so each reader sees their own
+An Alert is a templated talking point, the reasons, the price, the Track record and the
+next Catalyst, for Popularity surge and for Volume surge; a reply in its thread (`reply_to`
+set) is a short reply saying which Trigger escalated and why. Every time is Discord timestamp markup, so each reader sees their own
 zone; a date without a time is shown as a date. Any other Trigger, a payload that does not
 parse, or any render exception falls back to the generic embed: an alert can be render-ugly,
 never render-poisoned.
@@ -42,13 +42,18 @@ from rs_domain import (
     BENCHMARK,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
+    VOLUME_SURGE,
     Alert,
     EscalationPayload,
     FactUnavailable,
     IntradayReading,
+    NextEarningsFact,
     OptionContract,
+    PopularityFigures,
     PopularitySurgePayload,
     TrackRecord,
+    VolumeSurgeFigures,
+    VolumeSurgePayload,
     eastern_day,
 )
 from rs_persistence import PendingAlert
@@ -58,7 +63,12 @@ logger = logging.getLogger(__name__)
 
 TRIGGER_TITLE = TRIGGER_LABELS[POPULARITY_SURGE]
 
-_RULE_NAME = {"mention_surge": "Mention surge", "rank_jump": "Rank jump"}
+_RULE_NAME = {
+    "mention_surge": "Mention surge",
+    "rank_jump": "Rank jump",
+    "unusual_volume": "Unusual volume",
+    "price_move": "Price move",
+}
 _TIME_OF_DAY = {"pre_market": "before the open", "after_hours": "after the close"}
 
 MAX_FIELDS = 25
@@ -117,39 +127,75 @@ def _render_full(
     pending: PendingAlert, track_record: Sequence[TrackRecord], track_record_failed: bool
 ) -> discord.Embed:
     alert = pending.alert
-    if alert.trigger != POPULARITY_SURGE:
+    if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
         return render_generic(pending)
     if alert.reply_to is not None:
         return _render_reply(pending, EscalationPayload.model_validate(alert.payload))
+    if alert.trigger == VOLUME_SURGE:
+        return _render_volume_surge(pending, VolumeSurgePayload.model_validate(alert.payload))
     payload = PopularitySurgePayload.model_validate(alert.payload)
     # Most important first: the fit drops from the end.
     fields = [
         ("Why it fired", _rule_text(payload)),
         ("Price", _price_text(payload)),
         ("Track record", _track_record_text(track_record, track_record_failed)),
-        ("Next Catalyst", _earnings_text(payload)),
+        ("Next Catalyst", _earnings_text(payload.facts.next_earnings)),
     ]
+    return _alert_embed(
+        pending, _talking_point(alert.symbol, payload), payload.rule_version, fields
+    )
+
+
+def _render_volume_surge(pending: PendingAlert, payload: VolumeSurgePayload) -> discord.Embed:
+    figures = payload.figures
+    # The Track record of Volume surge's two kinds is not shown yet; another Trigger's never stands in.
+    kind = "with a price move" if "price_move" in figures.fired else "only"
+    fields = [
+        ("Why it fired", _volume_rule_text(payload)),
+        ("Price", _volume_price_text(figures)),
+        ("Track record", f"(volume {kind}) Not shown yet."),
+        ("Next Catalyst", _earnings_text(payload.next_earnings)),
+    ]
+    return _alert_embed(
+        pending, _volume_talking_point(pending.alert.symbol, figures), payload.rule_version, fields
+    )
+
+
+def _alert_embed(
+    pending: PendingAlert, talking_point: str, rule_version: str, fields: list[tuple[str, str]]
+) -> discord.Embed:
+    alert = pending.alert
     embed = discord.Embed(
-        title=f"{alert.symbol} · {TRIGGER_TITLE}",
-        description=_clip(_talking_point(alert.symbol, payload), MAX_DESCRIPTION),
+        title=f"{alert.symbol} · {TRIGGER_LABELS[alert.trigger]}",
+        description=_clip(talking_point, MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
-    embed.set_footer(text=_clip(f"{footer_marker(pending.id)} | {POPULARITY_SURGE} v{payload.rule_version}", MAX_FOOTER))
+    embed.set_footer(text=_clip(f"{footer_marker(pending.id)} | {alert.trigger} v{rule_version}", MAX_FOOTER))
     for name, value in _fit(embed, fields):
         embed.add_field(name=name, value=value, inline=False)
     return embed
 
 
 def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.Embed:
-    """A short reply in the Alert's thread: what escalated and when."""
+    """A short reply in the Alert's thread: which Trigger escalated, why and when."""
     alert = pending.alert
+    label = TRIGGER_LABELS[alert.trigger]
+    figures = payload.figures
     lines = []
-    if payload.new_rules:
+    if payload.first_of_trigger:
+        lines.append(f"{label} also fired on {alert.symbol} today.")
+        if isinstance(figures, PopularityFigures):
+            lines.extend(_popularity_figure_lines(payload.new_rules, figures))
+    elif payload.new_rules:
         names = " and ".join(_RULE_NAME[rule].lower() for rule in payload.new_rules)
         lines.append(f"The {names} rule also fired now; the Alert did not carry it.")
+    if isinstance(figures, VolumeSurgeFigures):
+        lines.append(_volume_talking_point(alert.symbol, figures))
+        lines.extend(_volume_rule_lines(figures))
+        lines.append(_volume_price_line(figures))
     if payload.strength_after is not None:
         lines.append(
-            f"{alert.symbol} is more Unusual than at the Alert: percentile "
+            f"{alert.symbol} is more Unusual than before: percentile "
             f"{payload.strength_after * 100:.0f} of this Trigger's hits over the last 30 days"
             + (
                 "."
@@ -161,12 +207,94 @@ def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.
         lines.append("It escalated; the details were not stored.")
     lines.append(f"As of {_when(payload.polled_at)}")
     embed = discord.Embed(
-        title=f"{alert.symbol} · escalated",
+        title=f"{alert.symbol} · {label} escalated",
         description=_clip("\n".join(lines), MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
     embed.set_footer(text=f"{footer_marker(pending.id)} | reply to #{alert.reply_to}")
     return embed
+
+
+def _popularity_figure_lines(rules: Sequence[str], figures: PopularityFigures) -> list[str]:
+    lines = []
+    for rule in rules:
+        if rule == "mention_surge":
+            lines.append(_mention_surge_line(figures.mentions, figures.mentions_24h_ago))
+        else:
+            lines.append(_rank_jump_line(figures.rank_24h_ago, figures.rank))
+    return lines
+
+
+def _mention_surge_line(mentions: int, day_ago: int | None) -> str:
+    return f"- {_RULE_NAME['mention_surge']}: {mentions} mentions vs {day_ago} a day ago"
+
+
+def _rank_jump_line(day_ago: int | None, rank: int) -> str:
+    return f"- {_RULE_NAME['rank_jump']}: #{day_ago} to #{rank}"
+
+
+def _volume_talking_point(symbol: str, figures: VolumeSurgeFigures) -> str:
+    """One templated line on the volume and whether the price has moved. It describes; it
+    never advises."""
+    return (
+        f"{symbol} has traded {figures.volume_multiple:.1f}x its normal volume for this time of day,\n"
+        f"while its price {_moved(figures)}."
+    )
+
+
+def _moved(figures: VolumeSurgeFigures) -> str:
+    change = figures.change
+    if change is None:
+        return "change is unknown"
+    percent = f"{abs(change) * 100:.1f}%"
+    direction = "is unchanged" if percent == "0.0%" else f"is {'up' if change > 0 else 'down'} {percent}"
+    # "Little" is said of the price itself, so it is the price's own change that is held against
+    # a usual day, not its move against the benchmark, which is what fires a price move.
+    usual = figures.typical_move is not None and abs(change) <= figures.typical_move
+    return "is little changed" if usual and "price_move" not in figures.fired else direction
+
+
+def _volume_rule_lines(figures: VolumeSurgeFigures) -> list[str]:
+    lines = [
+        f"- {_RULE_NAME['unusual_volume']}: {_shares(figures.volume)} shares by "
+        f"{_clock_time(figures.polled_at)} vs a normal {_shares(figures.normal_by_time)}"
+    ]
+    change, against = figures.change, figures.benchmark_change
+    if "price_move" in figures.fired and change is not None and against is not None:
+        assert figures.move_multiple is not None  # a price move fires on its multiple
+        lines.append(
+            f"- {_RULE_NAME['price_move']}: {_percent(change - against)} against {BENCHMARK}, "
+            f"{figures.move_multiple:.1f}x its typical daily move"
+        )
+    elif figures.price_missing is not None:
+        lines.append(f"- {_RULE_NAME['price_move']}: not checked, {_why_not_compared(figures.price_missing)}")
+    return lines
+
+
+def _why_not_compared(reason: str) -> str:
+    """In the words of the Report's line on today, for the gaps it has too."""
+    match reason:
+        case "no_benchmark_previous_close":
+            return f"no {BENCHMARK} previous close"
+        case "no_typical_move":
+            return "too little history to know its typical daily move"
+        case _:
+            return _why(Gap(Missing(reason)))
+
+
+def _volume_rule_text(payload: VolumeSurgePayload) -> str:
+    head = f"Trigger: {TRIGGER_LABELS[VOLUME_SURGE]} v{payload.rule_version}"
+    return "\n".join([head, *_volume_rule_lines(payload.figures)])
+
+
+def _volume_price_line(figures: VolumeSurgeFigures) -> str:
+    moved = "change n/a" if figures.change is None else f"{_percent(figures.change)} today"
+    return f"{_dollars(figures.price)}, {moved} ({BENCHMARK} {_percent(figures.benchmark_change)})"
+
+
+def _volume_price_text(figures: VolumeSurgeFigures) -> str:
+    # The mark of the reading that fired: the As-of time of its price and its volume.
+    return f"{_volume_price_line(figures)}\nAs of {_when(figures.polled_at)}"
 
 
 def render_generic(pending: PendingAlert) -> discord.Embed:
@@ -223,14 +351,12 @@ def _rule_text(payload: PopularitySurgePayload) -> str:
     for rule in payload.fired:
         if rule == "mention_surge":
             lines.append(
-                f"- {_RULE_NAME[rule]}: {payload.mentions} mentions vs {payload.mentions_24h_ago} a day ago "
+                f"{_mention_surge_line(payload.mentions, payload.mentions_24h_ago)} "
                 f"({payload.mention_ratio or 0:.1f}x; the rule needs {payload.mention_multiplier:g}x "
                 f"from at least {payload.mention_min_prior})"
             )
         else:
-            lines.append(
-                f"- {_RULE_NAME[rule]}: #{payload.rank_24h_ago} to #{payload.rank} (gained {payload.rank_gain})"
-            )
+            lines.append(f"{_rank_jump_line(payload.rank_24h_ago, payload.rank)} (gained {payload.rank_gain})")
     lines.append(f"Popularity as of {_when(payload.polled_at)}")
     return "\n".join(lines)
 
@@ -245,8 +371,7 @@ def _price_text(payload: PopularitySurgePayload) -> str:
     )
 
 
-def _earnings_text(payload: PopularitySurgePayload) -> str:
-    fact = payload.facts.next_earnings
+def _earnings_text(fact: NextEarningsFact | FactUnavailable) -> str:
     if isinstance(fact, FactUnavailable):
         return _unavailable(fact)
     # A date has no time zone: shown as a date, never as timestamp markup.

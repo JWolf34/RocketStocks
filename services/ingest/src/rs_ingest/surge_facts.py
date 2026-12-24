@@ -1,6 +1,7 @@
-"""The facts block of a popularity-surge alert, gathered at write time: the price and the
-next earnings date. Volume and the benchmark price are not gathered (Volume belongs to the
-Report; Outcomes measure SPY from stored bars).
+"""The facts gathered at write time for an Alert: the price and the next earnings date of a
+popularity-surge Alert, and the next earnings date alone of a volume-surge one, whose price
+is that of the reading that fired. Volume and the benchmark price are not gathered (Volume
+belongs to the Report; Outcomes measure SPY from stored bars).
 
 Each fact is independent and optional: a source that fails, times out or has
 nothing to say becomes `FactUnavailable` with a reason, so a slow or broken
@@ -81,6 +82,9 @@ class SurgeFactsGatherer:
             alert_price=quote.last_price if isinstance(quote, Quote) else None,
             quote_time=quote.quote_time if isinstance(quote, Quote) else None,
         )
+
+    async def next_earnings(self, symbol: str, as_of: datetime) -> NextEarningsFact | FactUnavailable:
+        return await self._guarded(self._next_earnings(symbol, as_of))
 
     async def _guarded[T](self, fact: Awaitable[T]) -> T | FactUnavailable:
         """The fact, or why there is none. Cancellation is never swallowed."""

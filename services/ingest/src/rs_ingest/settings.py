@@ -25,13 +25,17 @@ class VolumeSurgeVariables(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # The least last price and normal dollar volume a stock needs, how long after the open
-    # judging starts, and whether its hits may post.
+    # judging starts, whether its hits may post and whether those without a price move may.
+    # While it posts, it shares the daily budget with Popularity surge.
     volume_surge_min_price: float = Field(1.0, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_MIN_PRICE")
     volume_surge_min_dollar_volume: float = Field(
         1_000_000.0, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME"
     )
     volume_surge_start_minutes: int = Field(30, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_START_MINUTES")
     volume_surge_posting: bool = Field(False, validation_alias="RS_INGEST_VOLUME_SURGE_POSTING")
+    volume_surge_volume_only_posting: bool = Field(
+        True, validation_alias="RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING"
+    )
 
 
 class IngestSettings(VolumeSurgeVariables):

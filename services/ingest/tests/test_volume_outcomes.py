@@ -12,6 +12,7 @@ import time_machine
 from sqlalchemy import func, select
 
 from rs_analysis.outcomes import HORIZONS
+from rs_analysis.popularity_surge import RULE_VERSION as POPULARITY_VERSION
 from rs_domain import (
     EASTERN,
     POPULARITY_SURGE,
@@ -274,6 +275,38 @@ async def test_popularitys_cases_are_not_touched_by_volume_surge_on_the_stock(se
     }
 
 
+async def test_a_withheld_volume_hit_then_a_price_move_that_posts_is_a_price_move_case(session_factory):
+    await one_day(session_factory)
+    # Volume-only hits are not posting, so the first hit is withheld; the price move posts.
+    await candidate(session_factory, "POSTED", at(10), ["unusual_volume"], Verdict.WITHHELD)
+    await candidate(session_factory, "POSTED", at(11), ["unusual_volume", "price_move"], Verdict.POSTED)
+    first = await posted_alert(session_factory, "POSTED", VOLUME_SURGE, at(11), at(11, 1))
+    # A Popularity hit announced only as a reply on that Alert does not time Popularity's case.
+    async with session_factory() as session:
+        await CandidateRepository(session).insert(
+            Candidate(
+                trigger=POPULARITY_SURGE,
+                rule_version=POPULARITY_VERSION,
+                symbol="POSTED",
+                hit_at=at(11, 30),
+                inputs={"fired": ["mention_surge"]},
+                verdict=Verdict.REPLY,
+                decided_at=at(11, 30),
+            )
+        )
+        await session.commit()
+    await posted_alert(session_factory, "POSTED", POPULARITY_SURGE, at(11, 30), at(11, 31), reply_to=first)
+
+    await nightly(session_factory)
+
+    async with session_factory() as session:
+        rows = list(await session.scalars(select(OutcomeRow).where(OutcomeRow.symbol == "POSTED", OutcomeRow.horizon == 1)))
+    assert {(row.trigger, row.kind, row.hit_at, row.case_at) for row in rows} == {
+        (VOLUME_SURGE, "price_move", at(10), at(11, 1)),
+        (POPULARITY_SURGE, "", at(11, 30), at(11, 30)),
+    }
+
+
 # --- the launch test ----------------------------------------------------------------------
 
 
@@ -299,9 +332,11 @@ async def two_days(session_factory) -> None:
     await store(session_factory, stored_bars, readings)
 
 
-async def report(session_factory, *, hits_only: bool = False) -> str:
+async def report(
+    session_factory, *, hits_only: bool = False, settings: VolumeSurgeSettings | None = None
+) -> str:
     return await launch_report(
-        session_factory, CALENDAR, FakeClock(), VolumeSurgeSettings(), EVEN_CURVE, hits_only=hits_only
+        session_factory, CALENDAR, FakeClock(), settings or VolumeSurgeSettings(), EVEN_CURVE, hits_only=hits_only
     )
 
 
@@ -328,6 +363,14 @@ async def test_the_command_reports_hits_and_passes_or_fails_each_kind(session_fa
     assert "Volume only fails: withhold it, and only price moves post." in text
     # Safe to paste: no stock is named.
     assert not re.search(r"\b[TW][PV]\d\d\b", text)
+
+
+async def test_the_posting_settings_do_not_change_what_is_tested(session_factory):
+    await two_days(session_factory)
+
+    posting = VolumeSurgeSettings(posting=True, volume_only_posting=False)
+
+    assert await report(session_factory, settings=posting) == await report(session_factory)
 
 
 async def test_the_tuning_part_shows_no_outcomes(session_factory):

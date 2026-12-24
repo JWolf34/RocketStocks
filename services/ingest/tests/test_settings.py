@@ -51,12 +51,15 @@ def test_volume_surge_defaults_and_env_overrides(monkeypatch):
     assert settings.volume_surge_min_dollar_volume == 1_000_000.0
     assert settings.volume_surge_start_minutes == 30
     assert settings.volume_surge_posting is False
+    assert settings.volume_surge_volume_only_posting is True
 
     monkeypatch.setenv("RS_INGEST_VOLUME_SURGE_START_MINUTES", "15")
     monkeypatch.setenv("RS_INGEST_VOLUME_SURGE_POSTING", "true")
+    monkeypatch.setenv("RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING", "false")
     settings = IngestSettings(_env_file=None)
     assert settings.volume_surge_start_minutes == 15
     assert settings.volume_surge_posting is True
+    assert settings.volume_surge_volume_only_posting is False
 
 
 def test_secret_not_leaked_in_repr(monkeypatch):

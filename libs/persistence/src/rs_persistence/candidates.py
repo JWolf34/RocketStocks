@@ -6,12 +6,15 @@ version, stock, hit time) makes a rerun of a boundary a no-op.
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import select, union
+from sqlalchemy import func, select, union
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import Candidate, Verdict
 from rs_persistence.models import CandidateRow, OutcomeRow
+
+# The advisory lock one Trigger holds while its hits are decided and written ("select").
+_SELECTION_LOCK = 0x73656C656374
 
 
 def candidate_from_row(row: CandidateRow) -> Candidate:
@@ -34,6 +37,11 @@ class CandidateRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def take_turn(self) -> None:
+        """Wait until no other Trigger is deciding, then hold the turn until this session's
+        transaction ends: what the day holds cannot change under a decision."""
+        await self._session.execute(select(func.pg_advisory_xact_lock(_SELECTION_LOCK)))
 
     async def is_decided(self, candidate: Candidate) -> bool:
         """Whether this Trigger version already decided this stock's hit at this time."""

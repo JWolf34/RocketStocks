@@ -21,6 +21,7 @@ from rs_analysis.popularity_surge import SurgeEvent, evaluate_latest
 from rs_domain import (
     POPULARITY_SURGE,
     Clock,
+    PopularityFigures,
     PopularityOrigin,
     PopularitySnapshot,
     PopularitySurgePayload,
@@ -30,6 +31,7 @@ from rs_domain import (
 from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.hit_path import AlertContent, HitPath
 from rs_ingest.scoring import Scorer
+from rs_ingest.selector import Budget
 from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_persistence import CandidateRepository, PopularityRepository
 from rs_sources import ApeWisdomRow
@@ -67,6 +69,15 @@ class PopularityAlertParts:
     def inputs(self, hit: SurgeEvent) -> dict[str, Any]:
         return hit.inputs.model_dump(mode="json")
 
+    def figures(self, hit: SurgeEvent) -> PopularityFigures:
+        inputs = hit.inputs
+        return PopularityFigures(
+            rank=inputs.rank,
+            mentions=inputs.mentions,
+            rank_24h_ago=inputs.rank_24h_ago,
+            mentions_24h_ago=inputs.mentions_24h_ago,
+        )
+
     async def alert_content(self, hit: SurgeEvent) -> AlertContent:
         gathered = await self.gatherer.gather(hit.ticker, self.clock.now())
         return AlertContent(
@@ -86,28 +97,32 @@ class PopularityPoll:
         writer: AlertWriter,
         gatherer: GathererFactory,
         scorer: Scorer[SurgeEvent],
+        budget: Budget | None = None,
     ) -> None:
         self._source = source
         self._session_factory = session_factory
         self._clock = clock
         self._new_gatherer = gatherer
-        self._hit_path = HitPath(session_factory=session_factory, clock=clock, writer=writer, scorer=scorer)
+        self._hit_path = HitPath(
+            session_factory=session_factory, clock=clock, writer=writer, scorer=scorer, budget=budget
+        )
 
     async def run(self) -> None:
         fetched_at = self._clock.now()
         polled_at = poll_boundary(fetched_at)
         rows = await self._source.fetch_all()
         inserted = await self._store(rows, polled_at, fetched_at)
-        decisions, unranked = await self._hit_path.decide(await self._detect(polled_at))
-        logger.info(
-            "popularity poll %s: %d rows fetched, %d stored, %d new surge hit(s), %d posted, %d repl(ies)",
-            polled_at.isoformat(), len(rows), inserted, len(decisions),
-            sum(d.verdict is Verdict.POSTED for d in decisions),
-            sum(d.verdict is Verdict.REPLY for d in decisions),
-        )
-        await self._hit_path.write(
-            decisions, PopularityAlertParts(self._new_gatherer(), self._clock), polled_at
-        )
+        events = await self._detect(polled_at)
+        async with self._hit_path.decide(events, POPULARITY_SURGE) as (decisions, unranked):
+            logger.info(
+                "popularity poll %s: %d rows fetched, %d stored, %d new surge hit(s), %d posted, %d repl(ies)",
+                polled_at.isoformat(), len(rows), inserted, len(decisions),
+                sum(d.verdict is Verdict.POSTED for d in decisions),
+                sum(d.verdict is Verdict.REPLY for d in decisions),
+            )
+            await self._hit_path.write(
+                decisions, PopularityAlertParts(self._new_gatherer(), self._clock), polled_at
+            )
         if unranked is not None:
             # Every hit is recorded, none posted; failing the poll is what tells the operator.
             raise unranked
