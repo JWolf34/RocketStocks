@@ -155,6 +155,16 @@ async def test_a_filled_sell(session_factory, typed, stored, sold):
             {"cost": Decimal("11000"), "cash": Decimal("9795.5")},
             "Not enough cash: that costs $11,000.00 and you have $9,795.50.",
         ),
+        (
+            TradeRefusal.NOT_ENOUGH_CASH,
+            {"cost": Decimal("10000.004"), "cash": Decimal("10000")},
+            "Not enough cash: that costs $10,000.01 and you have $10,000.00.",
+        ),
+        (
+            TradeRefusal.NOT_ENOUGH_CASH,
+            {"cost": Decimal("5"), "cash": Decimal("0")},
+            "Not enough cash: that costs $5.00 and you have $0.00.",
+        ),
         (TradeRefusal.NOT_ENOUGH_SHARES, {"shares_held": 1}, "Not enough shares: you have 1 share of NVDA."),
         (TradeRefusal.NOT_ENOUGH_SHARES, {"shares_held": 0}, "You hold no NVDA."),
         (TradeRefusal.NO_QUOTE, {}, "Schwab has no quote for NVDA"),

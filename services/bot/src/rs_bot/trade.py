@@ -10,7 +10,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 import discord
 from discord import app_commands
@@ -53,9 +53,11 @@ def _eastern_time(moment: datetime) -> str:
     return f"{moment.astimezone(EASTERN):%I:%M %p} ET".lstrip("0")
 
 
-def _money(amount: Decimal | None) -> str:
+def _cents(amount: Decimal | None, rounding: str) -> str:
+    """A sum of money to the cent. A cost is rounded up and cash down, so a refusal for
+    cash never reads as though the cash would have covered it."""
     assert amount is not None
-    return dollars(amount)
+    return f"${amount.quantize(Decimal('0.01'), rounding=rounding):,.2f}"
 
 
 def _shares(count: int) -> str:
@@ -79,7 +81,8 @@ def refused_text(request: PaperTradeRequest) -> str:
         case TradeRefusal.UNKNOWN_STOCK:
             return NOT_TRACKED
         case TradeRefusal.NOT_ENOUGH_CASH:
-            return f"Not enough cash: that costs {_money(facts.cost)} and you have {_money(facts.cash)}."
+            cost, cash = _cents(facts.cost, ROUND_CEILING), _cents(facts.cash, ROUND_FLOOR)
+            return f"Not enough cash: that costs {cost} and you have {cash}."
         case TradeRefusal.NOT_ENOUGH_SHARES:
             if not facts.shares_held:
                 return f"You hold no {symbol}."

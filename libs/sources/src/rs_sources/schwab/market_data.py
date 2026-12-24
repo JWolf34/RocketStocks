@@ -131,6 +131,15 @@ def _utc_from_millis(millis: int) -> datetime:
     return datetime.fromtimestamp(millis / 1000, tz=UTC)
 
 
+def _trade_time(millis: Any) -> datetime | None:
+    """When the last trade was made; None when Schwab gave no usable time, which leaves the
+    rest of the quote good."""
+    try:
+        return _utc_from_millis(millis) if millis > 0 else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def _quote_fields(raw: dict[str, Any]) -> dict[str, Any]:
     """What a single and a batch quote read alike from an entry's `quote` block."""
     if raw["quoteTime"] <= 0:
@@ -216,8 +225,7 @@ class SchwabMarketData:
                 raw = entry["quote"]
                 fields = _quote_fields(raw)  # first: a block that is no object is a TypeError here
                 previous_close = raw.get("closePrice") or None
-                traded = raw.get("tradeTime") or 0
-                trade_time = _utc_from_millis(traded) if traded > 0 else None
+                trade_time = _trade_time(raw.get("tradeTime"))
                 quotes.append(
                     BatchQuote(symbol=symbol, previous_close=previous_close, trade_time=trade_time, **fields)
                 )

@@ -200,7 +200,13 @@ class PaperTradeHandler:
                 raise _Refused(TradeRefusal.NOT_ENOUGH_SHARES, shares_held=held)
         elif price * shares > account.cash:
             raise _Refused(TradeRefusal.NOT_ENOUGH_CASH, cost=price * shares, cash=account.cash)
-        spy = None if fills else quotes.get(BENCHMARK)
+        spy_price = None
+        if not fills:
+            # vs SPY is measured from here and cannot be filled in later, so no SPY, no account.
+            spy = quotes.get(BENCHMARK)
+            if spy is None:
+                raise _Refused(TradeRefusal.SCHWAB_FAILING)
+            spy_price = _exact(spy.last_price)
         return PaperFill(
             request_id=request.id,
             player_id=request.player_id,
@@ -210,7 +216,7 @@ class PaperTradeHandler:
             price=price,
             traded_at=traded_at,
             filled_at=now,
-            spy_price=None if spy is None else _exact(spy.last_price),
+            spy_price=spy_price,
         )
 
 

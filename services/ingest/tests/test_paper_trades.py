@@ -241,11 +241,22 @@ async def test_an_account_opened_by_buying_spy_asks_for_it_once(desk):
     assert [fill.spy_price for fill in await desk.fills()] == [Decimal("600.25")]
 
 
-async def test_a_missing_spy_quote_does_not_stop_the_trade(desk):
+@pytest.mark.parametrize("why", ["unknown", "unusable"])
+async def test_an_account_does_not_open_without_spys_price(desk, why):
+    if why == "unknown":
+        del desk.schwab.prices["SPY"]
+    else:
+        desk.schwab.unusable = {"SPY"}
+
+    refused(await desk.buy("AAA", 1), TradeRefusal.SCHWAB_FAILING)
+    assert await desk.all_fills() == 0
+
+
+async def test_an_open_account_trades_without_spys_price(desk):
+    await desk.buy("AAA", 1)
     del desk.schwab.prices["SPY"]
 
     assert (await desk.buy("AAA", 1)).state is TradeState.FILLED
-    assert [fill.spy_price for fill in await desk.fills()] == [None]
 
 
 async def test_a_sell_takes_shares_and_all_takes_the_rest(desk):
