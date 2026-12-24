@@ -38,7 +38,7 @@ from rs_analysis.popularity import ChartData, Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
 from rs_analysis.volume_surge import volume_kind
 from rs_bot.chart import draw_chart
-from rs_bot.triggers import TRIGGER_LABELS
+from rs_bot.triggers import TRIGGER_LABELS, TRIGGER_LETTERS
 from rs_domain import (
     BENCHMARK,
     POPULARITY_SURGE,
@@ -72,7 +72,6 @@ _RULE_NAME = {
     "price_move": "Price move",
 }
 _KIND_LABELS = {VolumeKind.VOLUME_ONLY: "volume only", VolumeKind.PRICE_MOVE: "volume with a price move"}
-_TRIGGER_LETTERS = {POPULARITY_SURGE: "P", VOLUME_SURGE: "V"}
 # A code block this wide still shows on a phone without wrapping.
 _PHONE_WIDTH = 32
 _TIME_OF_DAY = {"pre_market": "before the open", "after_hours": "after the close"}
@@ -816,7 +815,7 @@ def past_hits_field(
 
 def _past_hits_total(trigger: str, total: int, since: datetime | None, as_of: datetime) -> str:
     """One Trigger's letter, how many past hits it has and since when."""
-    head = f"{_TRIGGER_LETTERS[trigger]} {TRIGGER_LABELS[trigger]}"
+    head = f"{TRIGGER_LETTERS[trigger]} {TRIGGER_LABELS[trigger]}"
     if since is None:
         return f"{head}: {total or 'none stored'}"
     begins = eastern_day(since)
@@ -828,7 +827,7 @@ def _past_hits_table(hits: Sequence[PastHit]) -> str:
     rows = [("", [f"{horizon}d" for horizon in HORIZONS])]
     for hit in hits:
         mark = " *" if hit.posted else " +" if hit.replied else ""
-        label = f"{_TRIGGER_LETTERS[hit.trigger]} {hit.day:%b} {hit.day.day:>2}{mark}"
+        label = f"{TRIGGER_LETTERS[hit.trigger]} {hit.day:%b} {hit.day.day:>2}{mark}"
         rows.append((label, [move.value if isinstance(move, NoMove) else _excess(move) for move in hit.moves]))
     label_width = max(len(label) for label, _ in rows[1:])
     widest = max(len(cell) for _, cells in rows for cell in cells)

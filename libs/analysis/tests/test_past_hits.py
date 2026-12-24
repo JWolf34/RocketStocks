@@ -2,7 +2,6 @@ from datetime import UTC, date, datetime, timedelta
 
 from rs_analysis.past_hits import NoMove, PastHit, past_hits
 from rs_analysis.popularity import chart_data
-from rs_analysis.volume_surge import volume_kind
 from rs_domain import Announcement, Outcome, StoredDailyBar, TrackRecord
 
 DUE, NA = NoMove.DUE, NoMove.NOT_AVAILABLE
@@ -41,14 +40,14 @@ def alert(day: date, version: str = "2", posted_at: datetime | None = None, **ov
     return Announcement(**values)
 
 
-def hits(outcomes=(), announced=(), *, computed=SESSIONS[-1], as_of=NOW, **options):
+def hits(outcomes=(), announced=(), *, computed=SESSIONS[-1], as_of=NOW, trigger="popularity_surge"):
     measured = None
     if computed is not None:
         measured = TrackRecord(
             trigger="popularity_surge", rule_version="2", horizon=1,
             computed_at=fetched(computed) + timedelta(hours=1), cases=0, live_cases=0, outcomes=0,
         )
-    return past_hits("popularity_surge", outcomes, announced, BENCH, measured=measured, as_of=as_of, **options)
+    return past_hits(trigger, outcomes, announced, BENCH, measured=measured, as_of=as_of)
 
 
 def test_cases_are_newest_first_one_per_day_and_marked_when_posted():
@@ -139,7 +138,7 @@ def test_the_days_alert_times_the_case_and_marks_it_over_any_reply():
     reply = alert(day, posted_at=at(day, 15), reply=True, fired=("unusual_volume", "price_move"))
     posted = alert(day, posted_at=at(day, 17), fired=("unusual_volume",))
 
-    (found,) = hits(announced=[reply, posted], kind_of=volume_kind)
+    (found,) = hits(announced=[reply, posted], trigger="volume_surge")
 
     assert (found.posted, found.replied, found.case_at, found.kind) == (True, False, at(day, 17), "volume_only")
 
@@ -147,6 +146,6 @@ def test_the_days_alert_times_the_case_and_marks_it_over_any_reply():
 def test_a_measured_case_keeps_the_kind_of_its_outcomes():
     measured = outcome(date(2026, 12, 7), 1, 0.02, date(2026, 12, 8)).model_copy(update={"kind": "price_move"})
 
-    (found,) = hits([measured], [alert(date(2026, 12, 7), fired=("unusual_volume",))], kind_of=volume_kind)
+    (found,) = hits([measured], [alert(date(2026, 12, 7), fired=("unusual_volume",))], trigger="volume_surge")
 
     assert found.kind == "price_move"

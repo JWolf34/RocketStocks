@@ -34,17 +34,16 @@ from typing import Protocol
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_analysis.volume_surge import volume_kind
+from rs_analysis.past_hits import hit_kind
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
 from rs_bot.pings import GuildRoles, GuildUnavailable
 from rs_bot.render import render, render_generic
 from rs_bot.report_delivery import ReportDelivery, ReportSender
 from rs_bot.retry_gate import RetryGate
+from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
     ALERT_STALE_AFTER,
-    POPULARITY_SURGE,
-    VOLUME_SURGE,
     Alert,
     Clock,
     Delivery,
@@ -154,11 +153,9 @@ class SweepWorker:
         """(track record rows, read failed), read once per rule version and kind per sweep.
         A reply shows none."""
         alert = item.alert
-        if alert.reply_to is not None or alert.rule_version is None:
+        if alert.reply_to is not None or alert.rule_version is None or alert.trigger not in TRIGGER_LABELS:
             return [], False
-        if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
-            return [], False
-        kind = volume_kind(fired_rules(alert.payload)) if alert.trigger == VOLUME_SURGE else ""
+        kind = hit_kind(alert.trigger, fired_rules(alert.payload))
         key = (alert.trigger, alert.rule_version, kind)
         if key not in cache:
             try:

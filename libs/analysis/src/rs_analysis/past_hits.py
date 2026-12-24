@@ -7,16 +7,29 @@ a run that could measure it has finished, and not available after that. The benc
 stored sessions are the session calendar, and its bar's fetch time says which runs had it.
 """
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import StrEnum
 
 from rs_analysis.outcomes import HORIZONS, SessionGrid
-from rs_domain import EASTERN, Announcement, Outcome, StoredDailyBar, TrackRecord
+from rs_analysis.volume_surge import volume_kind
+from rs_domain import (
+    EASTERN,
+    POPULARITY_SURGE,
+    VOLUME_SURGE,
+    Announcement,
+    Outcome,
+    StoredDailyBar,
+    TrackRecord,
+    VolumeKind,
+)
 
 # A session beginning after a case is its entry: the exchange opens at this Eastern time.
 _SESSION_OPENS = time(9, 30)
+
+# The kinds each Trigger keeps a Track record for, "" when it keeps one.
+TRACK_RECORD_KINDS: dict[str, tuple[str, ...]] = {POPULARITY_SURGE: ("",), VOLUME_SURGE: tuple(VolumeKind)}
 
 
 class NoMove(StrEnum):
@@ -39,9 +52,23 @@ class PastHit:
     moves: tuple[float | NoMove, ...]
 
 
-def one_kind(fired: Collection[str]) -> str:
-    """`kind_of` for a Trigger with one Track record."""
-    return ""
+def hit_kind(trigger: str, fired: Collection[str]) -> str:
+    """The kind of a hit of `trigger` on which `fired` (sub-rule names) fired."""
+    return volume_kind(fired) if trigger == VOLUME_SURGE else ""
+
+
+def _known(announced: Sequence[Announcement], as_of: datetime) -> list[Announcement]:
+    """Those posted by `as_of`, Alerts first: a day's Alert speaks for it, whatever also replied."""
+    return sorted((a for a in announced if a.posted_at <= as_of), key=lambda a: a.reply)
+
+
+def announced_kinds(trigger: str, announced: Sequence[Announcement], as_of: datetime) -> set[str]:
+    """The kinds `trigger`'s posted Alerts and replies show to have fired by `as_of`, of
+    any rule version and one a day."""
+    days: dict[date, str] = {}
+    for found in _known(announced, as_of):
+        days.setdefault(found.day, hit_kind(trigger, found.fired))
+    return set(days.values())
 
 
 def past_hits(
@@ -52,13 +79,11 @@ def past_hits(
     *,
     measured: TrackRecord | None,
     as_of: datetime,
-    kind_of: Callable[[Collection[str]], str] = one_kind,
 ) -> tuple[PastHit, ...]:
     """The stock's cases of `trigger` up to `as_of`, newest first. `measured` is a row of
     the Track record most recently computed (None when nothing has been measured) and
     `outcomes` are that rule version's; `announced` are the Trigger's posted Alerts and
-    replies; `benchmark` holds its bars known at `as_of`; `kind_of` says from the sub-rules
-    that fired which kind a case without an Outcome is.
+    replies; `benchmark` holds its bars known at `as_of`.
 
     An Outcome counts only when its exit bar had been fetched by `as_of`: the job rewrites
     its rows every night, so a later run's measurements must not reach an earlier Report.
@@ -69,16 +94,15 @@ def past_hits(
     fetched = {bar.session_date: bar.fetched_at for bar in benchmark}
     outcomes = [o for o in outcomes if o.exit_session in fetched and fetched[o.exit_session] <= as_of]
     cases = {outcome.day: (outcome.case_at, outcome.kind) for outcome in outcomes}
-    announced = [a for a in announced if a.posted_at <= as_of]
-    # Alerts first: a day's Alert times the case, whatever also replied.
-    for found in sorted(announced, key=lambda a: a.reply):
+    announced = _known(announced, as_of)
+    for found in announced:
         if (
             measured is None
             or found.rule_version == measured.rule_version
             or found.triggered_at > measured.computed_at
         ):
             at = found.triggered_at if found.reply else found.posted_at
-            cases.setdefault(found.day, (at, kind_of(found.fired)))
+            cases.setdefault(found.day, (at, hit_kind(trigger, found.fired)))
 
     by_horizon = {(outcome.day, outcome.horizon): outcome for outcome in outcomes}
     posted = {found.day for found in announced if not found.reply}

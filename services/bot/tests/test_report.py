@@ -846,18 +846,20 @@ def outcomes(day: date, *excess: float, symbol: str = "ABCD", version: str = "2"
 
 
 async def measured(session_factory, *cases: list[Outcome], at: datetime = FETCHED + timedelta(hours=1),
-                   version: str = "2", count: int = 40) -> None:
-    """What the nightly job of `version` stored: its Outcomes and Track record."""
+                   version: str = "2", count: int = 40, trigger: str = POPULARITY_SURGE,
+                   kinds: tuple[str, ...] = ("",), **figures) -> None:
+    """What the nightly job of `version` stored: its Outcomes and Track record of each kind."""
     async with session_factory() as session:
         repo = TrackRecordRepository(session)
-        await repo.replace_outcomes(POPULARITY_SURGE, version, [o for case in cases for o in case])
+        await repo.replace_outcomes(trigger, version, [o for case in cases for o in case])
         await repo.upsert(
             [
                 TrackRecord(
-                    trigger=POPULARITY_SURGE, rule_version=version, horizon=horizon, computed_at=at,
+                    trigger=trigger, rule_version=version, kind=kind, horizon=horizon, computed_at=at,
                     cases=count, live_cases=2, outcomes=count, share_at_2x=0.25, ordinary_share=0.1,
-                    median_multiple=1.4, median_excess=0.012,
+                    median_multiple=1.4, median_excess=0.012, **figures,
                 )
+                for kind in kinds
                 for horizon in (1, 5, 20)
             ]
         )
@@ -962,23 +964,11 @@ def volume_hit(day: date, *excess: float, kind: str = "volume_only", symbol: str
 
 
 async def volume_measured(session_factory, *cases: list[Outcome], count: int = 40) -> None:
-    async with session_factory() as session:
-        repo = TrackRecordRepository(session)
-        await repo.replace_outcomes(VOLUME_SURGE, "1", [o for case in cases for o in case])
-        await repo.upsert(
-            [
-                TrackRecord(
-                    trigger=VOLUME_SURGE, rule_version="1", kind=kind, horizon=horizon,
-                    computed_at=FETCHED + timedelta(hours=1), cases=count, live_cases=2, outcomes=count,
-                    no_move_size=1, unpriced=1, share_at_2x=0.25, ordinary_share=0.1, median_multiple=1.4,
-                    median_excess=0.012, rest_of_day_cases=count, rest_of_day_median_excess=-0.003,
-                    rest_of_day_share_beating=0.45,
-                )
-                for kind in ("volume_only", "price_move")
-                for horizon in (1, 5, 20)
-            ]
-        )
-        await session.commit()
+    await measured(
+        session_factory, *cases, trigger=VOLUME_SURGE, version="1", count=count, kinds=("volume_only", "price_move"),
+        no_move_size=1, unpriced=1, rest_of_day_cases=count, rest_of_day_median_excess=-0.003,
+        rest_of_day_share_beating=0.45,
+    )
 
 
 async def volume_message(
