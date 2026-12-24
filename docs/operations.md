@@ -13,7 +13,7 @@ Each procedure lists the exact commands and what to expect.
 - The stack's variables are its "Environment variables" in Portainer (Stacks, `rocketstocks-v2`, "Editor" tab; click the "Environment variables" heading to open them).
   `env.example` on each release page lists them all (it is the repo's `.env.example`).
 - The shell commands need a user that can run `docker`; if yours cannot, start a root shell with `sudo -s` first (`sudo` in front of `rs_run` does not work).
-- Three shell functions are used below; define them once per shell:
+- Four shell functions are used below; define them once per shell:
   ```
   psql() { docker exec -i rocketstocks-v2-timescaledb-1 psql -U postgres -d rocketstocks "$@"; }
   rs_image() { docker inspect -f '{{.Config.Image}}' rocketstocks-v2-migrate-1; }
@@ -21,6 +21,12 @@ Each procedure lists the exact commands and what to expect.
     local like="rocketstocks-v2-$1-1"; shift
     docker run --rm --network rocketstocks-v2_default \
       --env-file <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$like") "$@"
+  }
+  counts() {  # rows per table, one "table|rows" line each
+    psql -X -At <<'SQL'
+  SELECT format('SELECT %L AS t, count(*) FROM %I', tablename, tablename)
+  FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename \gexec
+  SQL
   }
   ```
   Tools run inside the image, so the VM needs no Python of its own.
@@ -166,15 +172,21 @@ Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketS
 Do not upgrade from 18:05 ET until the evening's daily bars finish (a `daily_bars through` line in ingest's log), or from 07:00 to 09:30 ET: a restart then can lose the night's chains.
 Read the new release's notes, and those of every release you skip, for a schema change.
 
-1. Fetch the new image while the services still run, to keep the stop short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
-   Then stop ingest, the bot and serve, so that none writes during the backup or uses a schema it does not know:
+1. Back up while the services still run, even without a schema change: migrations change stored rows.
+   Count the rows just before and just after the dump (define the shell functions of "Conventions" first):
+   ```
+   counts > counts-before.txt
+   docker exec rocketstocks-v2-timescaledb-1 pg_dump -U postgres -d rocketstocks -Fc > rocketstocks.dump
+   counts > counts-after.txt
+   ```
+   Check the dump as in "How to back up", and keep it with both count files.
+   Then fetch the new image, to keep the stop short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
+2. Stop ingest, the bot and serve, so that none uses a schema it does not know:
    ```
    docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
    docker ps -a --filter name=rocketstocks-v2- --format '{{.Names}}  {{.Status}}'
    ```
    All three must show `Exited`; `timescaledb` stays `Up`.
-2. Back up and count the rows ("How to back up", and the first commands of "Verify a restore"), even without a schema change: migrations change stored rows.
-   Keep `rocketstocks.dump` and `counts-backup.txt` together.
 3. In Portainer: Stacks, `rocketstocks-v2`, Editor.
    Replace the whole file with the new release's `docker-compose.yml`, add any variable its `env.example` newly requires, and click "Update the stack".
    Portainer asks "Are you sure?": leave "Re-pull image and redeploy" off (a version's image never changes) and click "Update".
@@ -195,7 +207,7 @@ If the two releases' compose files pin different `timescale/timescaledb` images,
 
 **The schema did not change** between the two versions (the newer release's notes say so, and so does every release in between):
 
-1. Stop ingest, the bot and serve, as in "Upgrade to a new version", step 1.
+1. Stop ingest, the bot and serve, as in "Upgrade to a new version", step 2.
 2. In the stack's editor, replace the file with the earlier release's `docker-compose.yml` and click "Update the stack".
 3. Check as in "First deploy", step 5.
 
@@ -1109,25 +1121,28 @@ On a new host, first make the stack as in "First deploy" with the release the du
 
 ### Verify a restore
 
-Compare per-table row counts against counts recorded when the backup was taken.
-Record them at backup time:
+Compare per-table row counts against counts recorded when the backup was taken, with the `counts` function of "Conventions".
+Restore and run the migrate gate first, and count before ingest and the bot start (they write new rows).
+
+For a backup taken with ingest and the bot stopped, record the counts once, at backup time:
 ```
-psql -X -At > counts-backup.txt <<'SQL'
-SELECT format('SELECT %L AS t, count(*) FROM %I', tablename, tablename)
-FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename \gexec
-SQL
+counts > counts-backup.txt
 ```
-After the restore and the migrate gate, and before starting ingest and the bot (they write new rows), produce the same file and compare:
+After the restore, the two must be equal:
 ```
-psql -X -At > counts-restored.txt <<'SQL'
-SELECT format('SELECT %L AS t, count(*) FROM %I', tablename, tablename)
-FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename \gexec
-SQL
+counts > counts-restored.txt
 diff counts-backup.txt counts-restored.txt
 ```
 An empty diff passes.
-The counts only match exactly when ingest and the bot were stopped between recording the counts and taking the backup.
-For a backup taken while they run, expect each restored count to fall between the counts recorded just before and just after the backup.
+
+For a backup taken while they run, as in "Upgrade to a new version", record the counts just before and just after it, as `counts-before.txt` and `counts-after.txt`.
+After the restore, each count must fall between those two:
+```
+counts > counts-restored.txt
+paste -d'|' counts-before.txt counts-restored.txt counts-after.txt | awk -F'|' '$1 != $3 || $1 != $5 || ($4 < $2 && $4 < $6) || ($4 > $2 && $4 > $6)'
+```
+No output passes.
+A line it prints reads `table|before|table|restored|table|after`.
 
 Also check the newest data is where it should be:
 ```
