@@ -15,7 +15,7 @@ from datetime import time
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-LOGIN_HINT = "run /setup schwab in Discord, or: python -m rs_ingest.tools.login"
+LOGIN_HINT = "run /setup schwab in Discord, or: python -m rs_ingest.tools.login --manual"
 
 
 class IngestSettings(BaseSettings):

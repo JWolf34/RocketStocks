@@ -71,7 +71,7 @@ class SchwabTokenStore:
         if not task.cancelled() and task.exception() is not None:
             logger.error(
                 "Schwab token save failed - DB row may hold a stale token; "
-                "a restart may require re-login (python -m rs_ingest.tools.login)",
+                "a restart may require re-login (python -m rs_ingest.tools.login --manual)",
                 exc_info=task.exception(),
             )
 

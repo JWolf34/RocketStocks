@@ -1,11 +1,16 @@
 name: CI
 
+# Also the release workflow's gates, run on the tagged commit: they are defined only here.
 on:
   pull_request:
   push:
     branches:
       - main
       - feat/v2-rewrite
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   v2:
@@ -112,45 +117,9 @@ jobs:
   compose-smoke:
     name: compose smoke (db + migrate gate)
     runs-on: ubuntu-latest
-    env:
-      COMPOSE: docker compose -p rs-smoke -f docker-compose.yml
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Throwaway credentials: only the database and the migrate gate start here.
-      - name: Write a smoke .env
-        run: |
-          cat > .env <<'EOF'
-          RS_DB_PASSWORD=ci-smoke-superuser-0000
-          RS_DB_PASSWORD_INGEST=ci-password-ingest-0000
-          RS_DB_PASSWORD_BOT=ci-password-bot-000000
-          RS_DB_PASSWORD_SERVE=ci-password-serve-0000
-          RS_EDGAR_USER_AGENT=RocketStocks ci@example.com
-          EOF
-
-      - name: Validate compose config
-        run: $COMPOSE config -q
-
-      - name: Build the image
-        run: $COMPOSE build
-
-      # Starts timescaledb, waits for its healthcheck, then upgrades and applies the roles.
-      - name: Run the migrate gate
-        run: $COMPOSE run --rm migrate
-
-      - name: Schema is at head and matches the models
-        run: |
-          $COMPOSE run --rm --no-deps migrate python -m rs_migrate current
-          $COMPOSE run --rm --no-deps migrate python -m rs_migrate check
-
-      - name: Roles step is idempotent
-        run: $COMPOSE run --rm --no-deps migrate python -m rs_migrate roles
-
-      - name: Show logs on failure
-        if: failure()
-        run: $COMPOSE logs --no-color
-
-      - name: Tear down
-        if: always()
-        run: $COMPOSE down -v
+      - name: Build, start the database and run the migrate gate
+        run: scripts/smoke_compose.sh -f docker-compose.yml

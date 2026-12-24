@@ -45,6 +45,14 @@ COPY --from=builder /app/.venv /app/.venv
 # and scans the fonts into it here, not at each start.
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 MPLCONFIGDIR=/app/.matplotlib
 RUN python -c "import matplotlib.font_manager" && chown -R app:app "$MPLCONFIGDIR"
+# Which release this is: the release job passes both; a local build says it is one.
+# Last, so that a new version rebuilds nothing above.
+ARG RS_VERSION=dev
+ARG RS_REVISION=unknown
+ENV RS_VERSION=$RS_VERSION RS_REVISION=$RS_REVISION
+LABEL org.opencontainers.image.source="https://github.com/JWolf34/RocketStocks" \
+      org.opencontainers.image.version=$RS_VERSION \
+      org.opencontainers.image.revision=$RS_REVISION
 USER app
 # No default CMD. Compose picks the daemon: python -m rs_ingest |
 # rs_bot | rs_serve | rs_migrate upgrade. CMD [] clears the base image's

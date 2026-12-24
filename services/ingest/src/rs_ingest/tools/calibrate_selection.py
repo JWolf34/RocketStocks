@@ -1,10 +1,9 @@
 """Calibrate the selector on stored Popularity: what it would have posted, day by day.
 
-Read-only and self-contained: standard library plus psycopg, so it runs inside the
-deployed ingest container without rebuilding or restarting it, and it prints
-aggregates only (no ticker, no row):
+Read-only and self-contained: standard library plus psycopg, run inside the deployed
+ingest container without restarting it, and it prints aggregates only (no ticker, no row):
 
-    docker compose exec -T ingest python - < scripts/calibrate_selection.py
+    docker exec rocketstocks-v2-ingest-1 python -m rs_ingest.tools.calibrate_selection
 
 It reads `popularity_snapshot` with RS_DB_URL (ingest's role may SELECT it) in a
 read-only transaction. For each Eastern day it replays popularity-surge rule version 2
@@ -17,7 +16,7 @@ for several bar targets and reply margins.
 
 The rule, the raw score, the percentile, the bar and the verdicts are copies of
 rs_analysis.popularity_surge, rs_analysis.popularity_score, rs_analysis.strength and
-rs_ingest.selector; services/ingest/tests/test_calibration_script.py keeps them equal.
+rs_ingest.selector; services/ingest/tests/test_calibrate_selection.py keeps them equal.
 
 Output, in order: the window; score percentiles of the hits (overall and by month);
 a summary per (bar target, reply margin) setting over every day that has a reference
@@ -33,9 +32,13 @@ import os
 import sys
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 from statistics import mean, median
+from typing import Any
 from zoneinfo import ZoneInfo
+
+import psycopg
 
 EASTERN = ZoneInfo("America/New_York")
 
@@ -75,14 +78,16 @@ def day_start(day: date) -> datetime:
     return datetime.combine(day, time.min, tzinfo=EASTERN).astimezone(UTC)
 
 
-def evaluate(rank, mentions, rank_24h_ago, mentions_24h_ago) -> tuple[str, ...]:
+def evaluate(
+    rank: int, mentions: int, rank_24h_ago: int | None, mentions_24h_ago: int | None
+) -> tuple[str, ...]:
     """The sub-rules the reading fires (empty: no hit)."""
     if mentions < MIN_MENTIONS:
         return ()
     multiplier = MENTION_MULTIPLIER_TOP if rank <= TOP_RANK else MENTION_MULTIPLIER
     min_prior = MENTION_MIN_PRIOR_TAIL if rank > TAIL_RANK else MENTION_MIN_PRIOR
     gain = None if rank_24h_ago is None else rank_24h_ago - rank
-    fired = []
+    fired: list[str] = []
     if (
         mentions_24h_ago is not None
         and mentions_24h_ago >= min_prior
@@ -94,7 +99,7 @@ def evaluate(rank, mentions, rank_24h_ago, mentions_24h_ago) -> tuple[str, ...]:
     return tuple(fired)
 
 
-def raw_score(rank, mentions, normal) -> float:
+def raw_score(rank: int, mentions: int, normal: tuple[float, float, float, float]) -> float:
     """`normal` is (mentions_median, mentions_spread, rank_median, rank_spread) from `normal_of`."""
     mentions_median, mentions_spread, rank_median, rank_spread = normal
     mentions_distance = (math.log1p(mentions) - mentions_median) / mentions_spread
@@ -102,7 +107,9 @@ def raw_score(rank, mentions, normal) -> float:
     return max(mentions_distance, 0.0) + max(rank_distance, 0.0)
 
 
-def normal_of(readings, mentions_median, mentions_mad, rank_median, rank_mad):
+def normal_of(
+    readings: int, mentions_median: float, mentions_mad: float, rank_median: float, rank_mad: float
+) -> tuple[float, float, float, float] | None:
     """A Baseline from the database's medians, or None under MIN_BASELINE_READINGS readings."""
     if readings < MIN_BASELINE_READINGS:
         return None
@@ -134,7 +141,7 @@ def bar_score_for(per_day_best: list[list[float]], target: int) -> float:
     return candidates[low]
 
 
-def verdicts_of_day(hits, bar, margin, budget, max_replies) -> Counter:
+def verdicts_of_day(hits: list, bar: float, margin: float, budget: int, max_replies: int) -> Counter:
     """The selector's verdict on each hit of one day, as counts. `hits` are
     (polled_at, symbol, fired, strength) with strength None for a stock with no Baseline."""
     counts: Counter = Counter()
@@ -173,16 +180,16 @@ def eastern_days(first: datetime, last: datetime) -> list[date]:
     return days
 
 
-def load(conn, days, say):
+def load(conn: psycopg.Connection, days: list[date], say: Callable[[str], None]) -> tuple[dict, dict]:
     """Per Eastern day: the polls it had and its hits as (polled_at, symbol, fired, raw score or None)."""
     with conn.cursor() as cur:
         cur.execute(
             "SELECT (polled_at AT TIME ZONE 'America/New_York')::date, count(DISTINCT polled_at)"
             " FROM popularity_snapshot GROUP BY 1"
         )
-        polls = dict(cur.fetchall())
+        polls: dict[date, int] = dict(cur.fetchall())
         cur.execute("SELECT polled_at, max(rank) + 1 FROM popularity_snapshot GROUP BY polled_at")
-        bottoms = dict(cur.fetchall())
+        bottoms: dict[datetime, int] = dict(cur.fetchall())
         hits_by_day: dict[date, list] = {}
         for index, day in enumerate(days):
             cur.execute(
@@ -210,7 +217,7 @@ def load(conn, days, say):
     return polls, hits_by_day
 
 
-def baselines(cur, day, tickers, bottoms):
+def baselines(cur: psycopg.Cursor, day: date, tickers: set[str], bottoms: dict) -> dict:
     """Each ticker's Baseline as of the start of `day`, from medians computed by the database.
 
     A reading exists at every polled boundary of the window (`bottoms` maps each polled
@@ -244,14 +251,22 @@ def baselines(cur, day, tickers, bottoms):
     return {ticker: normal_of(n, mm, madm, mr, madr) for ticker, n, mm, madm, mr, madr in cur.fetchall()}
 
 
-def analyse(polls, hits_by_day, days, targets, margins, budget, max_replies):
+def analyse(
+    polls: dict,
+    hits_by_day: dict,
+    days: list[date],
+    targets: tuple[int, ...],
+    margins: tuple[float, ...],
+    budget: int,
+    max_replies: int,
+) -> list[dict[str, Any]]:
     """Per day with a reference: its candidates and the verdicts for every setting."""
     results = []
     for day in days:
         window = [day - timedelta(days=back) for back in range(REFERENCE_DAYS, 0, -1)]
         polled = [d for d in window if polls.get(d, 0) >= MIN_POLLS_PER_DAY]
         today = hits_by_day.get(day, [])
-        row = {
+        row: dict[str, Any] = {
             "day": day,
             "ref": len(polled),
             "hits": len(today),
@@ -290,7 +305,15 @@ def percentile(values: list[float], share: float) -> float:
     return ordered[min(len(ordered) - 1, int(share * len(ordered)))]
 
 
-def report(polls, hits_by_day, results, targets, margins, budget, default, out):
+def report(
+    hits_by_day: dict,
+    results: list[dict[str, Any]],
+    targets: tuple[int, ...],
+    margins: tuple[float, ...],
+    budget: int,
+    default: tuple[int, float],
+    out: Callable[[str], None],
+) -> None:
     scores = [hit[3] for hits in hits_by_day.values() for hit in hits if hit[3] is not None]
     every = sum(len(hits) for hits in hits_by_day.values())
     out(f"window: {min(hits_by_day)} to {max(hits_by_day)} ({len(hits_by_day)} Eastern days)")
@@ -347,8 +370,6 @@ def main(argv: list[str]) -> None:
     default = (BAR_TARGET_PER_DAY if BAR_TARGET_PER_DAY in targets else targets[0],
                REPLY_STRENGTH_MARGIN if REPLY_STRENGTH_MARGIN in margins else margins[0])
 
-    import psycopg
-
     def say(message: str) -> None:
         print(message, file=sys.stderr, flush=True)
 
@@ -357,12 +378,14 @@ def main(argv: list[str]) -> None:
         conn.read_only = True
         with conn.cursor() as cur:
             cur.execute("SELECT min(polled_at), max(polled_at) FROM popularity_snapshot")
-            first, last = cur.fetchone()
+            extent = cur.fetchone()
+            assert extent is not None  # an aggregate always answers with a row
+            first, last = extent
         days = eastern_days(first, last)
         say(f"{len(days)} Eastern days from {days[0]} to {days[-1]}")
         polls, hits_by_day = load(conn, days, say)
     results = analyse(polls, hits_by_day, days, targets, margins, args.budget, args.max_replies)
-    report(polls, hits_by_day, results, targets, margins, args.budget, default, print)
+    report(hits_by_day, results, targets, margins, args.budget, default, print)
 
 
 if __name__ == "__main__":
