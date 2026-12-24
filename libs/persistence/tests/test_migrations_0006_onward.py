@@ -1092,7 +1092,7 @@ def test_0033_adds_the_withheld_verdict_and_its_downgrade_drops_those_candidates
         engine.dispose()
 
 
-def test_0033_keys_track_records_by_kind_and_its_downgrade_drops_the_kinds(scratch_url):
+def test_0034_keys_track_records_by_kind_and_its_downgrade_drops_the_kinds(scratch_url):
     config = migration_config(scratch_url)
     engine = create_engine(scratch_url)
     record = (
@@ -1100,7 +1100,7 @@ def test_0033_keys_track_records_by_kind_and_its_downgrade_drops_the_kinds(scrat
         " outcomes, unpriced, split_excluded, no_move_size) VALUES ('{}', '1', 5, now(), 1, 0, 1, 0, 0, 0)"
     )
     try:
-        command.upgrade(config, "0032")
+        command.upgrade(config, "0033")
         with engine.begin() as conn:
             conn.execute(text(record.format("popularity_surge")))
 
@@ -1111,7 +1111,7 @@ def test_0033_keys_track_records_by_kind_and_its_downgrade_drops_the_kinds(scrat
                 conn.execute(text(record.format("volume_surge")))
                 conn.execute(text(f"UPDATE track_record SET kind = '{kind}' WHERE trigger = 'volume_surge' AND kind = ''"))
 
-        command.downgrade(config, "0032")
+        command.downgrade(config, "0033")
         with engine.connect() as conn:
             assert conn.execute(text("SELECT trigger FROM track_record")).all() == [("popularity_surge",)]
         assert "kind" not in {c["name"] for c in inspect(engine).get_columns("outcome")}

@@ -4,15 +4,15 @@ outcome and track_record gain `kind` ("" for a Trigger with one Track record), p
 track_record's key; track_record gains the rest-of-day values. The downgrade drops the rows
 of any kind, which the earlier key cannot hold; the nightly job rewrites both tables.
 
-Revision ID: 0033
-Revises: 0032
+Revision ID: 0034
+Revises: 0033
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0033"
-down_revision = "0032"
+revision = "0034"
+down_revision = "0033"
 branch_labels = None
 depends_on = None
 
