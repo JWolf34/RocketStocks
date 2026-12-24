@@ -1,6 +1,6 @@
 from datetime import UTC, date, datetime, timedelta
 
-from rs_analysis.past_hits import NoMove, PastHit, past_hits
+from rs_analysis.past_hits import NoMove, PastHit, announced_kinds, past_hits
 from rs_analysis.popularity import chart_data
 from rs_domain import Announcement, Outcome, StoredDailyBar, TrackRecord
 
@@ -141,6 +141,18 @@ def test_the_days_alert_times_the_case_and_marks_it_over_any_reply():
     (found,) = hits(announced=[reply, posted], trigger="volume_surge")
 
     assert (found.posted, found.replied, found.case_at, found.kind) == (True, False, at(day, 17), "volume_only")
+
+
+def test_without_an_alert_the_days_first_reply_times_the_case_and_names_its_kind():
+    day = date(2026, 12, 14)
+    first = alert(day, posted_at=at(day, 15), reply=True, fired=("unusual_volume",))
+    later = alert(day, posted_at=at(day, 17), reply=True, fired=("unusual_volume", "price_move"))
+
+    for announced in ([first, later], [later, first]):
+        (found,) = hits(announced=announced, trigger="volume_surge")
+
+        assert (found.case_at, found.kind) == (at(day, 15), "volume_only")
+        assert announced_kinds("volume_surge", announced, NOW) == {"volume_only"}
 
 
 def test_a_measured_case_keeps_the_kind_of_its_outcomes():

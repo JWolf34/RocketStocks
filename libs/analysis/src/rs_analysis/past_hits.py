@@ -58,8 +58,9 @@ def hit_kind(trigger: str, fired: Collection[str]) -> str:
 
 
 def _known(announced: Sequence[Announcement], as_of: datetime) -> list[Announcement]:
-    """Those posted by `as_of`, Alerts first: a day's Alert speaks for it, whatever also replied."""
-    return sorted((a for a in announced if a.posted_at <= as_of), key=lambda a: a.reply)
+    """Those posted by `as_of`, Alerts first and then the earliest hit first: a day's Alert
+    speaks for it, whatever also replied, and without one its first reply does."""
+    return sorted((a for a in announced if a.posted_at <= as_of), key=lambda a: (a.reply, a.triggered_at))
 
 
 def announced_kinds(trigger: str, announced: Sequence[Announcement], as_of: datetime) -> set[str]:
