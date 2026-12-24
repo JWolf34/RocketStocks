@@ -195,11 +195,14 @@ def against_spy(
     market_day: date | None,
 ) -> SpyComparison | None:
     """`account` against SPY from `first_fill`, the one that opened it, with SPY priced as a
-    holding is; None when that fill stored no price of SPY."""
+    holding is; None when SPY's price is missing: that fill stored none, or no reading or daily
+    close of SPY is stored."""
     start = first_fill.spy_price
     if start is None:
         return None
     # SPY's price at the opening stands where a holding's own fill would.
     opening = first_fill.model_copy(update={"symbol": BENCHMARK, "price": start})
     price = held_price(opening, readings.get(BENCHMARK), closes.get(BENCHMARK), market_day)
+    if price.unstored:
+        return None
     return SpyComparison(account_return(account.value) - (price.amount / start - 1), price)

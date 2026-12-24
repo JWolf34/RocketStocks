@@ -131,8 +131,8 @@ async def closed(session_factory, day: date, **prices: float) -> None:
 
 
 async def two_players(session_factory) -> None:
-    """Alex traded first; Sam is ahead."""
-    await filled(session_factory, ALEX, "AAPL", 10, "100", spy=ALEX_SPY)
+    """Alex joined the Wednesday before Sam; Sam is ahead."""
+    await filled(session_factory, ALEX, "AAPL", 10, "100", spy=ALEX_SPY, at=datetime(2026, 7, 1, 14, 30, tzinfo=UTC))
     await filled(session_factory, SAM, "NVDA", 10, "100", spy=SAM_SPY)
     await polled(session_factory, MARK, NVDA=284.0, AAPL=220.0, SPY=SPY_NOW)
 
@@ -275,6 +275,34 @@ async def test_an_old_price_of_spy_says_so(session_factory):
     ]
 
 
+async def test_a_missing_spy_price_is_said_and_the_player_still_shown(session_factory):
+    await filled(session_factory, SAM, "NVDA", 10, "100", spy="600")
+    await filled(session_factory, ALEX, "NVDA", 5, "100")
+    await polled(session_factory, MARK, NVDA=200.0)
+
+    assert (await board(session_factory))[2:-1] == [
+        "1  Sam   $11,000  +10.0%  vs SPY no price",
+        "2  Alex  $10,500   +5.0%  vs SPY no price",
+    ]
+
+
+async def test_equal_accounts_are_ordered_by_name_whoever_traded_first(session_factory):
+    for player in (SAM, KIM, ALEX):
+        await filled(session_factory, player, "NVDA", 10, "100", spy="600")
+    await polled(session_factory, MARK, NVDA=100.0, SPY=600.0)
+
+    rows = (await board(session_factory))[2:-1]
+
+    assert [row.split()[:2] for row in rows] == [["1", "Alex"], ["2", "Kim"], ["3", "Sam"]]
+
+
+async def test_a_hair_behind_is_not_shown_as_minus_zero(session_factory):
+    await filled(session_factory, SAM, "NVDA", 10, "100", spy="600")
+    await polled(session_factory, MARK, NVDA=99.996, SPY=600.06)
+
+    assert (await board(session_factory))[2] == "1  Sam  $9,999  +0.0%  vs SPY +0.0"
+
+
 async def test_members_who_left_the_server_are_not_shown(session_factory):
     await two_players(session_factory)
 
@@ -286,7 +314,7 @@ async def test_members_who_left_the_server_are_not_shown(session_factory):
 async def test_a_name_cannot_break_the_table(session_factory):
     await two_players(session_factory)
 
-    lines = await board(session_factory, Guild({SAM: "```@everyone and friends", ALEX: "Alex"}))
+    lines = await board(session_factory, Guild({SAM: "```@everyone and friends", ALEX: "\u202eAlex"}))
 
     assert lines[2:-1] == [
         "1  '''@every...  $11,840  +18.4%  vs SPY +6.1",

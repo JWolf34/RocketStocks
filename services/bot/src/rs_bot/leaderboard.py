@@ -44,6 +44,8 @@ SHARED_IN_PART = "Only part of the Leaderboard could be shared here."
 # Both keep a row near a phone's width, and a message of them inside Discord's 2,000 characters.
 NAME_WIDTH = 12
 PLAYERS_PER_MESSAGE = 15
+# The characters that reorder the text after them.
+BIDI_CONTROLS = dict.fromkeys(map(ord, "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
 
 
 @dataclass(frozen=True)
@@ -76,8 +78,9 @@ def _as_of(standings: Sequence[Standing], today: date) -> str:
 
 
 def _shown_name(name: str) -> str:
-    """A name that fits its column and cannot close the code block around it."""
-    return clip(name.replace("`", "'"), NAME_WIDTH)
+    """A name that fits its column, cannot close the code block around it and cannot reorder
+    its row."""
+    return clip(name.translate(BIDI_CONTROLS).replace("`", "'"), NAME_WIDTH)
 
 
 def leaderboard_pages(standings: Sequence[Standing], today: date) -> list[str]:
@@ -85,12 +88,12 @@ def leaderboard_pages(standings: Sequence[Standing], today: date) -> list[str]:
     names = [_shown_name(row.name) for row in standings]
     # Rounded down, so a value never reads as more than it is.
     values = [f"${row.account.value.quantize(Decimal(1), ROUND_FLOOR):,}" for row in standings]
-    returns = [f"{account_return(row.account.value) * 100:+.1f}%" for row in standings]
+    returns = [f"{account_return(row.account.value) * 100:+z.1f}%" for row in standings]
     ranks = len(str(len(standings)))
     name_width, value_width, return_width = (max(map(len, column)) for column in (names, values, returns))
     lines = []
     for rank, (row, name, value, change) in enumerate(zip(standings, names, values, returns, strict=True), 1):
-        versus = "n/a" if row.spy is None else f"{row.spy.excess * 100:+.1f}"
+        versus = "no price" if row.spy is None else f"{row.spy.excess * 100:+z.1f}"  # never "-0.0"
         line = (
             f"{rank:<{ranks}}  {name:<{name_width}}  {value:>{value_width}}  "
             f"{change:>{return_width}}  vs SPY {versus}"

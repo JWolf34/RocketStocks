@@ -190,7 +190,14 @@ def test_an_account_is_compared_with_spy_from_its_first_fill(minutes, spy, exces
     assert (against.price.amount, against.excess) == (Decimal(spy), Decimal(excess))
 
 
-def test_an_account_whose_first_fill_has_no_spy_price_is_not_compared():
-    first = buy("NVDA", 10, "100")
+@pytest.mark.parametrize(
+    ("start", "readings"),
+    [
+        (None, {"SPY": reading(630.0, AT)}),  # the first fill stored no price of SPY
+        (Decimal("600"), {}),  # no price of SPY is stored since
+    ],
+)
+def test_an_account_is_not_compared_when_a_price_of_spy_is_missing(start, readings):
+    first = buy("NVDA", 10, "100").model_copy(update={"spy_price": start})
 
-    assert against_spy(value_account([first], {}, {}, None), first, {}, {}, None) is None
+    assert against_spy(value_account([first], {}, {}, None), first, readings, {}, None) is None
