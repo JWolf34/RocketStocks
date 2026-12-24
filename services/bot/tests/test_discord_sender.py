@@ -100,6 +100,7 @@ async def test_an_alert_is_sent_to_the_channel_with_the_row_id_as_its_nonce():
     assert (sent["embed"], sent["nonce"], sent["content"]) == (embed, 7, None)
     allowed = sent["allowed_mentions"]
     assert (allowed.everyone, allowed.users, allowed.roles) == (False, False, [])
+    assert "view" not in sent  # an Alert has no button
 
 
 async def test_an_alert_names_its_roles_and_allows_exactly_those_mentions():
@@ -192,11 +193,13 @@ async def test_a_report_is_sent_to_the_thread_with_its_image_a_text_nonce_and_no
     thread = _Thread(555)
     embed = discord.Embed(title="x")
 
-    await _sender(_Channel(), thread).send_report(555, Report(embed, image=b"png"), alert_id=8)
+    await _sender(_Channel(), thread).send_report(555, Report(embed, "GME", image=b"png"), alert_id=8)
 
     (sent,) = thread.sent
     assert (sent["embed"], sent["nonce"]) == (embed, "report-8")  # never equal to a row id
     assert sent["file"].fp.read() == b"png"
+    (button,) = sent["view"].children
+    assert (button.label, button.custom_id) == ("Paper trade", "paper-trade:GME")
     assert sent["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
 
 
