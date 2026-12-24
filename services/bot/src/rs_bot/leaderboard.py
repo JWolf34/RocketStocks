@@ -31,7 +31,7 @@ from rs_bot.positions import record_view
 from rs_bot.render import clip, day_text, eastern_time
 from rs_bot.report_share import ShareButton, post_shared
 from rs_domain import BENCHMARK, Clock, PaperFill, PaperView, eastern_day
-from rs_persistence import PaperTradeRepository
+from rs_persistence import PaperSplitRepository, PaperTradeRepository
 from rs_query import latest_prices
 
 logger = logging.getLogger(__name__)
@@ -162,6 +162,7 @@ class LeaderboardCommand:
     async def _pages(self, guild: discord.Guild) -> list[str]:
         """The Leaderboard of the players still in `guild`; no pages when there are none."""
         async with self._session_factory() as session:
+            holds = await PaperSplitRepository(session).holds()
             players = await PaperTradeRepository(session).records_by_player()
             symbols = {symbol for record in players.values() for symbol in rebuild_account(record).holdings}
             prices = await latest_prices(session, symbols | {BENCHMARK})
@@ -170,10 +171,10 @@ class LeaderboardCommand:
         for member, record in zip(members, players.values(), strict=True):
             if member is None:
                 continue
-            account = value_account(record, prices.readings, prices.closes, prices.market_day)
+            account = value_account(record, prices.readings, prices.closes, prices.market_day, holds)
             # A closed position is no fill: the account opened with the first fill.
             opening = next(event for event in record if isinstance(event, PaperFill))
-            spy = against_spy(account, opening, prices.readings, prices.closes, prices.market_day)
+            spy = against_spy(account, opening, prices.readings, prices.closes, prices.market_day, holds)
             standings.append(Standing(member.display_name, account, spy))
         if not standings:
             return []

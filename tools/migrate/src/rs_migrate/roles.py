@@ -177,6 +177,16 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ingest": _SELECT_INSERT,
         "bot": _SELECT,
     },
+    # Splits, part of the record accounts are worked out from: only ingest writes them.
+    "paper_split": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+    },
+    # Stocks on hold while a split is suspected: ingest raises and releases them.
+    "paper_hold": {
+        "ingest": ("SELECT", "INSERT", "UPDATE"),
+        "bot": _SELECT,
+    },
     # What happened to an account without the player asking: only ingest writes it. The bot
     # sends each as a direct message and marks its delivery.
     "paper_notice": {

@@ -36,12 +36,14 @@ from rs_domain import (
     IntradayReading,
     PaperFill,
     ReadingOrigin,
+    SplitHold,
     StoredDailyBar,
     TradeSide,
 )
 from rs_persistence import (
     DailyBarRepository,
     IntradayRepository,
+    PaperSplitRepository,
     PaperTradeRepository,
     PaperViewRow,
 )
@@ -484,3 +486,19 @@ async def test_a_player_whose_only_holding_was_closed_is_ranked_with_the_cash_as
     interaction = Interaction(user=SAM)
     await PositionsCommand(session_factory, FixedClock(NOW)).run(interaction)
     assert "$11,500.00" in interaction.calls[1][1]["embed"].description
+
+
+async def test_a_stock_on_hold_is_ranked_at_its_last_good_price(session_factory):
+    await two_players(session_factory)
+    async with session_factory() as session:
+        hold = SplitHold(symbol="NVDA", day=MONDAY, price=Decimal(100), price_day=THURSDAY)
+        await PaperSplitRepository(session).hold(
+            hold, held_at=FILLED_AT, quoted=Decimal(284), previous_close=None, signs="price_ratio"
+        )
+        await session.commit()
+
+    lines = await board(session_factory)
+
+    assert lines[2].startswith("1  Alex  $11,200")
+    assert lines[3].startswith("2  Sam   $10,000")
+    assert lines[4].strip() == "old price: close of Thu Jul 2"

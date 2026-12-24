@@ -5,17 +5,26 @@ and that a rerun fetches nothing."""
 
 from collections import Counter
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from rs_analysis import popularity_surge
+from rs_analysis.paper import Holding, rebuild_account
 from rs_domain import (
     EASTERN,
+    IntradayReading,
+    NoticeKind,
+    PaperFill,
     PopularityOrigin,
     PopularitySnapshot,
+    ReadingOrigin,
+    SplitHold,
     StoredDailyBar,
+    TradeSide,
+    TradeState,
     UniverseCounts,
     UniverseListing,
     UniverseSnapshot,
@@ -29,9 +38,14 @@ from rs_ingest.daily_bars import (
 )
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.sessions import bars_stop_time
+from rs_ingest.splits import ping_unsettled_holds
 from rs_persistence import (
     DailyBarRepository,
     DailyBarRow,
+    IntradayRepository,
+    PaperNoticeRepository,
+    PaperSplitRepository,
+    PaperTradeRepository,
     PopularityRepository,
     UniverseRepository,
 )
@@ -1092,3 +1106,220 @@ async def test_a_tail_into_a_symbols_compressed_chunks_adds_only_the_new_session
     assert [c for c in schwab.calls if c[0] == "AAA"] == [("AAA", date(2026, 10, 16), date(2026, 10, 21))]
     assert await _bars(session_factory, "AAA") == _sessions(date(2024, 1, 2), date(2026, 10, 21))
     assert report.repaired == 0 and report.reused == 0
+
+
+# --- splits and paper trading ------------------------------------------------
+
+TUESDAY, WEDNESDAY, THURSDAY = date(2026, 10, 20), date(2026, 10, 21), date(2026, 10, 22)
+ALEX, SAM = 7, 8
+
+
+def _at(day: date, hour: int) -> datetime:
+    return datetime.combine(day, time(hour), tzinfo=EASTERN).astimezone(UTC)
+
+
+def _close_of(day: date) -> float:
+    """What the fake vendor closes at on `day` before any scale."""
+    return 11.0 + day.toordinal() % 17
+
+
+async def _filled(
+    session_factory, symbol: str, shares: int, at: datetime, *, player: int = ALEX, spy: str | None = None
+) -> None:
+    async with session_factory() as s:
+        trades = PaperTradeRepository(s)
+        request_id = await trades.request(player, symbol, TradeSide.BUY, shares, at)
+        await trades.fill(
+            PaperFill(
+                request_id=request_id, player_id=player, symbol=symbol, side=TradeSide.BUY, shares=shares,
+                price=Decimal(20), traded_at=at, filled_at=at, spy_price=None if spy is None else Decimal(spy),
+            )
+        )
+        await s.commit()
+
+
+async def _waiting(session_factory, symbol: str, side: TradeSide, shares: int, asked_at: datetime) -> int:
+    """A trade waiting for Wednesday's open."""
+    async with session_factory() as s:
+        trades = PaperTradeRepository(s)
+        request_id = await trades.request(ALEX, symbol, side, shares, asked_at)
+        set_aside = Decimal(20 * shares) if side is TradeSide.BUY else None
+        await trades.accept_waiting(request_id, CALENDAR.session_open(WEDNESDAY), shares, set_aside)
+        await s.commit()
+    return request_id
+
+
+async def _hold(session_factory, symbol: str, day: date = WEDNESDAY) -> None:
+    async with session_factory() as s:
+        hold = SplitHold(symbol=symbol, day=day, price=Decimal(20), price_day=TUESDAY)
+        await PaperSplitRepository(s).hold(
+            hold, held_at=_at(day, 10), quoted=Decimal(10), previous_close=None, signs="price_ratio"
+        )
+        await s.commit()
+
+
+async def _account(session_factory, player: int = ALEX):
+    async with session_factory() as s:
+        return rebuild_account(await PaperTradeRepository(s).record(player))
+
+
+async def _request(session_factory, request_id: int):
+    async with session_factory() as s:
+        return await PaperTradeRepository(s).get(request_id)
+
+
+async def _notices(session_factory, player: int = ALEX):
+    async with session_factory() as s:
+        found = await PaperNoticeRepository(s).since(player, _at(date(2026, 1, 1), 0))
+    return found[::-1]
+
+
+async def _held(session_factory) -> set[str]:
+    async with session_factory() as s:
+        return set(await PaperSplitRepository(s).holds())
+
+
+async def test_a_split_corrects_what_was_held_before_it_and_releases_the_hold(session_factory):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 10, _at(TUESDAY, 10))
+    await _filled(session_factory, "AAA", 4, _at(WEDNESDAY, 10), player=SAM)  # already at the new price
+    waiting = await _waiting(session_factory, "AAA", TradeSide.BUY, 3, _at(TUESDAY, 20))
+    await _hold(session_factory, "AAA")
+    schwab.scale["AAA"] = 0.5  # 2-for-1
+
+    await _run(session_factory, schwab, clock)
+
+    assert (await _account(session_factory)).holdings == {"AAA": Holding(20, Decimal(10))}
+    assert (await _account(session_factory, SAM)).holdings == {"AAA": Holding(4, Decimal(20))}
+    trade = await _request(session_factory, waiting)
+    assert (trade.state, trade.shares, trade.set_aside) == (TradeState.WAITING, 6, Decimal(60))
+    assert trade.opens_at == CALENDAR.session_open(THURSDAY)
+    assert await _held(session_factory) == set()
+    corrected, resized = await _notices(session_factory)
+    assert (corrected.kind, corrected.facts.shares, corrected.facts.shares_after) == (NoticeKind.SPLIT, 10, 20)
+    assert (resized.kind, resized.facts.shares, resized.facts.shares_after) == (NoticeKind.WAITING_SPLIT, 3, 6)
+    assert await _notices(session_factory, SAM) == []
+
+    clock.current = NOW + timedelta(days=2)
+    await _run(session_factory, schwab, clock)
+
+    assert (await _account(session_factory)).shares_of("AAA") == 20
+    assert len(await _notices(session_factory)) == 2
+
+
+async def test_a_reverse_split_pays_the_part_share_and_cancels_a_trade_left_with_none(session_factory):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 25, _at(TUESDAY, 10))
+    waiting = await _waiting(session_factory, "AAA", TradeSide.SELL, 5, _at(TUESDAY, 20))
+    schwab.scale["AAA"] = 10.0  # 1-for-10, and nothing held the stock first
+
+    await _run(session_factory, schwab, clock)
+
+    account = await _account(session_factory)
+    assert account.shares_of("AAA") == 2
+    part_share = Decimal(str(10 * _close_of(TUESDAY))) * 5 / 10
+    assert account.cash == Decimal(10_000) - 500 + part_share
+    assert (await _request(session_factory, waiting)).state is TradeState.CANCELLED
+    corrected, cancelled = await _notices(session_factory)
+    assert (corrected.facts.shares_after, corrected.facts.cash) == (2, part_share)
+    assert cancelled.kind is NoticeKind.WAITING_SPLIT_CANCELLED
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.8], ids=["a false alarm", "a spin-off"])
+async def test_a_hold_without_a_split_is_released_and_nothing_is_corrected(session_factory, scale):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 10, _at(TUESDAY, 10))
+    waiting = await _waiting(session_factory, "AAA", TradeSide.SELL, 5, _at(TUESDAY, 20))
+    await _hold(session_factory, "AAA")
+    schwab.scale["AAA"] = scale
+
+    report = await _run(session_factory, schwab, clock)
+
+    assert report.repaired == (scale != 1.0)
+    assert (await _account(session_factory)).shares_of("AAA") == 10
+    trade = await _request(session_factory, waiting)
+    assert (trade.state, trade.shares, trade.opens_at) == (TradeState.WAITING, 5, CALENDAR.session_open(THURSDAY))
+    assert await _held(session_factory) == set()
+    assert await _notices(session_factory) == []
+
+
+async def test_a_correction_that_fails_leaves_the_bars_to_find_the_split_again(session_factory, monkeypatch):
+    schwab, clock, before = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 10, _at(TUESDAY, 10))
+    await _hold(session_factory, "AAA")
+    schwab.scale["AAA"] = 0.5
+
+    async def crash(*args, **kwargs):
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(PaperNoticeRepository, "add", crash)
+        with pytest.raises(RuntimeError):
+            await _run(session_factory, schwab, clock)
+
+    assert await _closes(session_factory, "AAA") == before
+    assert (await _account(session_factory)).shares_of("AAA") == 10
+    assert await _held(session_factory) == {"AAA"}
+
+    await _run(session_factory, schwab, clock)
+
+    assert (await _account(session_factory)).shares_of("AAA") == 20
+
+
+async def test_bars_that_had_lagged_take_the_split_from_the_readings(session_factory):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 10, _at(WEDNESDAY, 10))  # still the old price
+    clock.current = NOW + timedelta(days=2)  # Wednesday's bars were never fetched
+    async with session_factory() as s:
+        await IntradayRepository(s).insert_readings(
+            [
+                IntradayReading(
+                    polled_at=_at(day, 16), symbol="AAA", price=price, previous_close=None, volume=1,
+                    quote_time=_at(day, 16), origin=ReadingOrigin.LIVE,
+                )
+                for day, price in ((WEDNESDAY, _close_of(WEDNESDAY)), (THURSDAY, _close_of(THURSDAY) / 2))
+            ]
+        )
+        await s.commit()
+    schwab.scale["AAA"] = 0.5
+
+    await _run(session_factory, schwab, clock)
+
+    assert (await _account(session_factory)).shares_of("AAA") == 20
+
+
+async def test_a_split_of_spy_restates_the_starting_price_of_every_account(session_factory):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "BBB", 1, _at(TUESDAY, 10), spy="600")
+    schwab.scale[BENCHMARK] = 0.5
+
+    await _run(session_factory, schwab, clock)
+
+    assert (await _account(session_factory)).spy_start == 300
+    assert await _notices(session_factory) == []  # they hold no SPY
+
+
+async def test_held_stocks_are_fetched_right_after_spy(session_factory):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "ZZZ", 1, _at(TUESDAY, 10))
+
+    await _run(session_factory, schwab, clock)
+
+    assert schwab.symbols_called() == [BENCHMARK, "ZZZ", "AAA", "BBB"]
+
+
+async def test_a_hold_two_evenings_did_not_settle_pings_once(session_factory, notices):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 10, _at(TUESDAY, 10))
+    await _hold(session_factory, "AAA")
+    schwab.broken["AAA"] = 500
+
+    for evening, pinged in ((WEDNESDAY, 0), (THURSDAY, 1), (date(2026, 10, 23), 1)):
+        clock.current = _at(evening, 19)
+        with pytest.raises(DailyBarsError):
+            await _run(session_factory, schwab, clock)
+        await ping_unsettled_holds(session_factory, CALENDAR, clock.now())
+        assert len(notices) == pinged
+
+    assert "AAA" in notices[0]
+    assert await _held(session_factory) == {"AAA"}

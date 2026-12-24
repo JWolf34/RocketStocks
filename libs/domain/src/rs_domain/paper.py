@@ -1,17 +1,18 @@
 """Paper trades: a member's request to trade, the fill of one, and what happened to it later.
 
 A request is settled once, as filled, refused or cancelled; one placed while the market is
-closed waits first. Fills and closed positions are the record an account is worked out from,
-so they are never changed.
+closed waits first. Fills, splits and closed positions are the record an account is worked out
+from, so they are never changed. A stock that may have split is on hold until that is settled.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, PositiveInt
 
 from rs_domain._types import UtcDatetime
+from rs_domain.days import eastern_day_start
 
 # A stock that last traded longer ago than this cannot be traded (most halts).
 MAX_TRADE_AGE = timedelta(minutes=15)
@@ -46,6 +47,7 @@ class TradeRefusal(StrEnum):
     NO_QUOTE = "no_quote"  # Schwab does not know the stock
     NO_STORED_PRICE = "no_stored_price"  # nothing to judge a waiting buy by
     STALE_PRICE = "stale_price"
+    ON_HOLD = "on_hold"  # it may have split, which is not yet settled
     NOT_TRADED_TODAY = "not_traded_today"
     SCHWAB_FAILING = "schwab_failing"
     SCHWAB_SIGNED_OUT = "schwab_signed_out"
@@ -117,8 +119,59 @@ class ClosedPosition(BaseModel):
     closed_at: UtcDatetime
 
 
+class PaperSplit(BaseModel):
+    """A stock's split, which corrects whatever any account held of it before `day`, the first
+    session at the new price: `old_shares` become `new_shares`. A part share left over is paid
+    out in cash at `price`, what one new share was worth before the split."""
+
+    model_config = ConfigDict(frozen=True)
+
+    symbol: str
+    day: date
+    new_shares: PositiveInt
+    old_shares: PositiveInt
+    price: Decimal
+
+    @property
+    def at(self) -> datetime:
+        """When it takes effect: before anything made on `day`, which is at the new price."""
+        return eastern_day_start(self.day)
+
+    def convert(self, shares: int) -> tuple[int, Decimal]:
+        """The whole shares that `shares` held before become, and the cash for the part share."""
+        whole, part = divmod(shares * self.new_shares, self.old_shares)
+        return whole, self.price * part / self.old_shares
+
+    def restate(self, price: Decimal) -> Decimal:
+        """A price of one share before, as the price of one share after."""
+        return price * self.old_shares / self.new_shares
+
+
+class SplitHold(BaseModel):
+    """A stock on hold because it may have split: it cannot be traded and is valued at `price`,
+    its close of `price_day`, the last before `day`, the session that raised the suspicion."""
+
+    model_config = ConfigDict(frozen=True)
+
+    symbol: str
+    day: date
+    price: Decimal
+    price_day: date
+
+
 # What an account is worked out from.
-AccountEvent = PaperFill | ClosedPosition
+AccountEvent = PaperFill | ClosedPosition | PaperSplit
+
+
+def happened_at(event: AccountEvent) -> datetime:
+    """Where `event` stands in an account's record."""
+    match event:
+        case PaperFill():
+            return event.filled_at
+        case ClosedPosition():
+            return event.closed_at
+        case PaperSplit():
+            return event.at
 
 
 class NoticeKind(StrEnum):
@@ -130,6 +183,9 @@ class NoticeKind(StrEnum):
     WAITING_NO_PRICE = "waiting_no_price"  # none before the close
     WAITING_NOT_LISTED = "waiting_not_listed"  # the stock left the listings
     POSITION_CLOSED = "position_closed"  # for the same reason
+    SPLIT = "split"  # a holding was corrected for a split
+    WAITING_SPLIT = "waiting_split"  # so were a waiting trade's shares
+    WAITING_SPLIT_CANCELLED = "waiting_split_cancelled"  # and none were left
 
 
 class NoticeFacts(BaseModel):
@@ -145,6 +201,10 @@ class NoticeFacts(BaseModel):
     price_day: date | None = None  # a closed position's price: its session,
     price_at: UtcDatetime | None = None  # and its moment, unless a daily close
     waiting_cancelled: bool | None = None  # waiting trades in the stock went with it
+    new_shares: int | None = None  # a split's ratio,
+    old_shares: int | None = None  # new shares for old,
+    shares_after: int | None = None  # what `shares` became,
+    cash: Decimal | None = None  # and what was paid for a part share
 
 
 class PaperNotice(BaseModel):

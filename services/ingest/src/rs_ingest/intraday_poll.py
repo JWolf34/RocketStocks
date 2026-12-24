@@ -4,7 +4,8 @@ The marks run from 15 minutes after the open to the close, half days included. A
 batch quotes for the latest Universe and SPY and stores, in one transaction, a reading per
 stock quoted and the record of how many were asked, read and failed. A stock without a
 reading is unobserved. A mark is polled when it is due or not at all, and once: a run that
-finds the mark recorded does nothing.
+finds the mark recorded does nothing. The readings of the stocks held in paper trading, and of
+SPY, are then judged for a split.
 """
 
 import logging
@@ -26,6 +27,7 @@ from rs_domain import (
 )
 from rs_ingest.monitored import BatchQuoteSource, finish_sweep
 from rs_ingest.rate_limit import RateLimiter
+from rs_ingest.splits import held_symbols, hold_suspects
 from rs_observability import HealthTracker, Source, SweepTally
 from rs_persistence import IntradayRepository, UniverseRepository
 from rs_sources.schwab import (
@@ -117,4 +119,8 @@ async def poll_intraday(
         "intraday poll of %s: %d asked, %d read, %d failed", mark.isoformat(), record.asked, record.read, failed
     )
     tally = SweepTally(attempted=record.asked, failed=failed, source_wide=rate_limited, unit="stock quotes")
+    # A poll that pings stops at its report, so the readings are judged first.
+    async with session_factory() as session:
+        watched = {BENCHMARK} | await held_symbols(session)
+    await hold_suspects(session_factory, calendar, [q for q in quotes if q.symbol in watched], clock.now())
     await finish_sweep(health, Source.SCHWAB_INTRADAY, tally)

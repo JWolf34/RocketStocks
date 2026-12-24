@@ -3,8 +3,9 @@
 Each run is a catch-up, not a per-day append: it works out from the stored bars and requests
 what is missing up to the last settled session and fetches only that, so the evening's run, the
 startup run and a rerun are the same code, a rerun with nothing new makes no Schwab call, and a
-pass that stopped resumes where it left off. SPY goes first, then the stocks a measured
-Trigger ever hit (the Outcomes read only those), then the rest of the Universe.
+pass that stopped resumes where it left off. SPY goes first, then the stocks held in paper
+trading, then the stocks a measured Trigger ever hit (the Outcomes read only those), then the
+rest of the Universe.
 
 A symbol with no bars asks from SEED_START and Schwab serves what it has: the seed is the same
 one call as a tail, with more rows. A symbol whose history begins after the seed is extended
@@ -27,6 +28,9 @@ are replaced by a fresh full fetch. The overlap rides on the call the tail needs
 that shares no session with the stored bars at all is a ticker reused by another company and
 replaces the history the same way; the old company's bars are not kept.
 
+The same comparison settles paper trading: a repair that is a split corrects the accounts that
+held the stock, and a hold on it ends, in the transaction that writes the bars.
+
 The pass stops at the stop time (`rs_ingest.sessions.bars_stop_time`), before the morning pass
 starts at 07:00 ET, and the next evening resumes it.
 """
@@ -40,10 +44,12 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from rs_analysis.splits import CLOSE_TOLERANCE
 from rs_domain import BENCHMARK, Clock, StoredDailyBar, TradingCalendar
 from rs_ingest.measured_triggers import MEASURED_TRIGGERS
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.sessions import last_settled_session
+from rs_ingest.splits import found_split, held_symbols, settle_split
 from rs_persistence import DailyBarRepository, UniverseRepository
 from rs_sources.schwab import (
     DailyHistory,
@@ -69,11 +75,6 @@ PRICES_ADJUSTED = True
 OVERLAP_SESSIONS = 3
 # Calendar days that always hold OVERLAP_SESSIONS sessions (holiday weeks included).
 OVERLAP_CALENDAR_DAYS = 10
-# Stored and refetched closes of one session may differ this much (a fraction of the fresh close).
-# Vendor corrections to a settled close are cents; the smallest split anyone would call one
-# (5-for-4) moves it by 20 percent, so 1 percent sits well clear of both. A false alarm costs
-# one extra call.
-CLOSE_TOLERANCE = 0.01
 
 
 class DailyHistorySource(Protocol):
@@ -113,16 +114,18 @@ async def triggered_tickers(session_factory: async_sessionmaker[AsyncSession], n
 
 
 async def bar_scope(
-    session_factory: async_sessionmaker[AsyncSession], triggered: Iterable[str]
+    session_factory: async_sessionmaker[AsyncSession], held: Iterable[str], triggered: Iterable[str]
 ) -> list[str]:
-    """Symbols to keep bars for, in fetch order: the benchmark, the Triggered stocks, then the rest
-    of the latest Universe. A Triggered stock that has left the Universe is still kept up."""
+    """Symbols to keep bars for, in fetch order: the benchmark, the stocks held in paper trading,
+    the Triggered stocks, then the rest of the latest Universe. A held or Triggered stock that
+    has left the Universe is still kept up."""
     async with session_factory() as session:
         universe = await UniverseRepository(session).latest()
     if universe is None:
         logger.warning("daily_bars: no Universe stored yet; fetching the benchmark and Triggered stocks only")
     listed = {listing.symbol for listing in universe.listings} if universe is not None else set()
-    first = [BENCHMARK, *sorted(set(triggered) - {BENCHMARK})]
+    held = set(held) - {BENCHMARK}
+    first = [BENCHMARK, *sorted(held), *sorted(set(triggered) - held - {BENCHMARK})]
     return first + sorted(listed - set(first))
 
 
@@ -201,7 +204,9 @@ async def sync_daily_bars(
     now = clock.now()
     last_session = last_settled_session(calendar, now)
     logger.info("daily_bars: replaying the Triggers to find the stocks to fetch first")
-    scope = await bar_scope(session_factory, await triggered_tickers(session_factory, now))
+    async with session_factory() as session:
+        held = await held_symbols(session)
+    scope = await bar_scope(session_factory, held, await triggered_tickers(session_factory, now))
     report = DailyBarsReport(needed=len(scope))
 
     async with session_factory() as session:
@@ -270,12 +275,13 @@ async def sync_daily_bars(
             report.fetched += 1
 
             replacing: str | None = None
+            stale: list[tuple[StoredDailyBar, float]] = []
             if symbol in stored and history.bars:
                 async with session_factory() as session:
-                    held = await DailyBarRepository(session).list_range(
+                    overlap = await DailyBarRepository(session).list_range(
                         symbol, history.bars[0].session_date, stored[symbol][1]
                     )
-                compared = _compared(held, history)
+                compared = _compared(overlap, history)
                 if not compared:
                     # Another company on a reused ticker, or a stock that was halted for the whole
                     # overlap: either way these bars cannot be told to continue the stored ones.
@@ -285,7 +291,7 @@ async def sync_daily_bars(
                         symbol, stored[symbol][1], history.bars[0].session_date, SEED_START,
                     )
                     replacing = "reused"
-                elif stale := [(bar, fresh) for bar, fresh in compared if _off(bar.close, fresh)]:
+                elif stale := [(bar, close) for bar, close in compared if _off(bar.close, close)]:
                     bar, fresh = stale[0]
                     logger.warning(
                         "%s: stored bars no longer match Schwab (%d of %d overlap sessions, %s closed %.4f stored "
@@ -305,6 +311,14 @@ async def sync_daily_bars(
 
             async with session_factory() as session:
                 repo = DailyBarRepository(session)
+                split = None
+                if replacing == "split":
+                    closes = {bar.session_date: bar.close for bar in history.bars}
+                    split = await found_split(session, calendar, symbol, stale, closes)
+                # First, so the accounts' lock is taken before anything is written.
+                if split is not None or symbol in held:
+                    through = history.bars[-1].session_date if history.bars else None
+                    await settle_split(session, calendar, symbol, split, through, clock.now())
                 if replacing is not None:
                     report.bars_inserted += await repo.replace_symbol(
                         symbol, _to_stored(history, symbol, clock.now())

@@ -14,6 +14,9 @@ A stock that has left the listings cannot be traded, so the nightly Universe job
 holding of it at its last stored price, pays its players the cash and cancels the trades
 waiting on it.
 
+A stock that may have split is on hold: nothing trades it, and the trades waiting on it neither
+fill nor run out. The evening's bars pass settles the hold.
+
 Accounts are changed one at a time under a database lock, so two changes cannot spend the same
 cash. A fill never uses a stored price.
 """
@@ -58,11 +61,13 @@ from rs_ingest.intraday_poll import QUOTE_BATCH_SIZE
 from rs_ingest.monitored import BatchQuoteSource
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.sessions import SESSION_SEARCH
+from rs_ingest.splits import hold_suspects
 from rs_ingest.wake_loop import run_on_notify
 from rs_persistence import (
     TRADE_NOTIFY_CHANNEL,
     TRADE_REQUEST_WINDOW,
     PaperNoticeRepository,
+    PaperSplitRepository,
     PaperTradeRepository,
     UniverseRepository,
 )
@@ -124,7 +129,8 @@ async def cancel_waiting_trade(
 async def close_vanished_positions(session_factory: async_sessionmaker[AsyncSession], clock: Clock) -> None:
     """See to the stocks that the latest `SNAPSHOTS_MISSING_TO_CLOSE` stored Universe snapshots
     do not list: every holding of one is closed, all at one price, the trades waiting on it are
-    cancelled, and their players are told."""
+    cancelled, and their players are told. One on hold is closed at its last good price, the
+    one its shares are still counted at, and its hold ends."""
     async with session_factory() as session:
         repo = PaperTradeRepository(session)
         await repo.lock_accounts()
@@ -133,11 +139,18 @@ async def close_vanished_positions(session_factory: async_sessionmaker[AsyncSess
         waiting = await repo.waiting_trades()
         wanted = {symbol for account in accounts.values() for symbol in account.holdings}
         wanted |= {trade.symbol for trade in waiting}
+        splits = PaperSplitRepository(session)
+        holds = await splits.holds()
+        wanted |= holds.keys()
         gone = await UniverseRepository(session).missing_from_latest(wanted, SNAPSHOTS_MISSING_TO_CLOSE)
         if not gone:
             return
         prices = await _closing_prices(session, gone, records)
         now = clock.now()
+        for symbol in gone & holds.keys():
+            hold = holds[symbol]
+            prices[symbol] = HeldPrice(hold.price, PriceSource.CLOSE, hold.price_day, None)
+            await splits.release(symbol, now)
         cancelled: list[PaperTradeRequest] = []
         for trade in waiting:
             # The player may have cancelled it since it was read.
@@ -271,6 +284,8 @@ class PaperTradeHandler:
                 await repo.cancel(request.id, now)
                 outcome = "cancelled, not settled in time"
             else:
+                if refused is None and await self._on_hold(session, request.symbol):
+                    refused = _Refused(TradeRefusal.ON_HOLD)
                 if refused is None:
                     opens_at, is_open = self._session(now)
                     # The market opened since it was looked at: the next pass has a quote for it.
@@ -308,6 +323,12 @@ class PaperTradeHandler:
     async def _check_stock(self, request: PaperTradeRequest) -> None:
         if not await self._listed(request.symbol):
             raise _Refused(TradeRefusal.UNKNOWN_STOCK)
+        async with self._session_factory() as session:
+            if await self._on_hold(session, request.symbol):
+                raise _Refused(TradeRefusal.ON_HOLD)
+
+    async def _on_hold(self, session: AsyncSession, symbol: str) -> bool:
+        return symbol in await PaperSplitRepository(session).holds()
 
     async def _listed(self, symbol: str) -> bool:
         """Whether the latest Universe lists `symbol`; a stock it does not list cannot be traded."""
@@ -332,6 +353,7 @@ class PaperTradeHandler:
             logger.warning("paper trade request %d: no quote (%s)", request.id, type(exc).__name__)
             raise _Refused(TradeRefusal.SCHWAB_FAILING) from exc
         found = {quote.symbol: quote for quote in answer.quotes}
+        await hold_suspects(self._session_factory, self._calendar, found.values(), self._clock.now())
         if request.symbol not in found:
             unusable = request.symbol in answer.unusable
             raise _Refused(TradeRefusal.SCHWAB_FAILING if unusable else TradeRefusal.NO_QUOTE)
@@ -429,9 +451,11 @@ class PaperTradeHandler:
 
     async def _see_to_waiting(self) -> None:
         """Cancel the waiting trades whose session has closed, and once a minute try to fill
-        those whose session is open."""
+        those whose session is open; one whose stock is on hold is left as it is."""
         async with self._session_factory() as session:
             waiting = await PaperTradeRepository(session).waiting_trades()
+            holds = await PaperSplitRepository(session).holds()
+        waiting = [trade for trade in waiting if trade.symbol not in holds]
         now = self._clock.now()
         due = []
         for trade in waiting:
@@ -477,6 +501,7 @@ class PaperTradeHandler:
                 logger.warning("waiting trades: no quotes (%s)", type(exc).__name__)
                 continue
             found |= {quote.symbol: quote for quote in answer.quotes}
+        await hold_suspects(self._session_factory, self._calendar, found.values(), self._clock.now())
         return found
 
     async def _fill_waiting(self, trade: PaperTradeRequest, quotes: dict[str, BatchQuote]) -> None:
@@ -494,6 +519,8 @@ class PaperTradeHandler:
             repo = PaperTradeRepository(session)
             if not await repo.lock_open(trade.id, TradeState.WAITING):
                 return  # the player cancelled it
+            if await self._on_hold(session, trade.symbol):
+                return
             now = self._clock.now()
             record = await repo.record(trade.player_id)
             account = rebuild_account(record)
@@ -541,6 +568,10 @@ class PaperTradeHandler:
         async with self._session_factory() as session:
             repo = PaperTradeRepository(session)
             if not await repo.lock_open(trade.id, TradeState.WAITING):
+                return
+            current = await repo.get(trade.id)
+            # Since it was read, its stock may have gone on hold, or a hold have moved it on.
+            if await self._on_hold(session, trade.symbol) or current is None or current.opens_at != trade.opens_at:
                 return
             await cancel_waiting_trade(session, trade, kind, now)
             await session.commit()

@@ -194,6 +194,7 @@ async def test_a_filled_sell(session_factory, typed, stored, sold):
         (TradeRefusal.STALE_PRICE, {}, "NVDA has not traded in the last 15 minutes"),
         (TradeRefusal.NOT_TRADED_TODAY, {}, "NVDA has not traded since the market opened"),
         (TradeRefusal.SCHWAB_FAILING, {}, "Schwab did not give a usable quote"),
+        (TradeRefusal.ON_HOLD, {}, "NVDA is on hold: its price looks like it may reflect a stock split"),
         (TradeRefusal.SCHWAB_SIGNED_OUT, {}, "Schwab is signed out"),
     ],
 )

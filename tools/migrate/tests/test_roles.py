@@ -120,7 +120,7 @@ def _clear_data(r: Roles) -> None:
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
             " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
             " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill, paper_trade_request,"
-            " channel_setting, paper_notice, paper_close"
+            " channel_setting, paper_notice, paper_close, paper_split, paper_hold"
             " RESTART IDENTITY"
         )
 
@@ -336,6 +336,33 @@ def test_only_ingest_closes_a_position(roles):
         _denied(conn, "DELETE FROM paper_close")
     with roles.connect("serve") as conn:
         _denied(conn, "SELECT * FROM paper_close")
+
+
+def test_only_ingest_corrects_a_split_and_holds_a_stock(roles):
+    split = (
+        "INSERT INTO paper_split (symbol, day, new_shares, old_shares, price, recorded_at)"
+        " VALUES ('AAA', current_date, 2, 1, 1, now())"
+    )
+    hold = (
+        "INSERT INTO paper_hold (symbol, day, held_at, price, price_day, quoted, signs)"
+        " VALUES ('AAA', current_date, now(), 1, current_date, 1, 'price_ratio')"
+    )
+    with roles.connect("ingest") as conn:
+        conn.execute(split)
+        conn.execute(hold)
+        conn.execute("UPDATE paper_hold SET released_at = now()")
+        _denied(conn, "UPDATE paper_split SET new_shares = 3")
+        _denied(conn, "DELETE FROM paper_split")
+        _denied(conn, "DELETE FROM paper_hold")
+    with roles.connect("bot") as conn:
+        conn.execute("SELECT * FROM paper_split")
+        conn.execute("SELECT * FROM paper_hold")
+        _denied(conn, split)
+        _denied(conn, hold)
+        _denied(conn, "UPDATE paper_hold SET released_at = now()")
+    with roles.connect("serve") as conn:
+        _denied(conn, "SELECT * FROM paper_split")
+        _denied(conn, "SELECT * FROM paper_hold")
 
 
 def test_bot_sends_notices_but_cannot_write_one(roles):

@@ -41,6 +41,7 @@ from rs_ingest.sessions import (
     evening_start,
     last_evening_session,
 )
+from rs_ingest.splits import ping_unsettled_holds
 from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_ingest.sweep import run_sweep
 from rs_ingest.track_record import run_outcomes as run_outcomes_subprocess
@@ -121,6 +122,8 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
             except DailyBarsError as exc:
                 # A few stocks failed: the next run retries them, and a stock never pings.
                 raise QuietFailure(str(exc)) from exc
+            finally:
+                await ping_unsettled_holds(deps.session_factory, deps.calendar, deps.clock.now())
 
         async def judge(error: Exception | None) -> None:
             await finish_sweep(deps.health, Source.SCHWAB, chain_tally, bar_tally, error=error)

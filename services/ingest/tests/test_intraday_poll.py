@@ -3,6 +3,7 @@ real Schwab adapter over a fake schwab-py client: the marks it polls, what it st
 failures are counted and pinged, and that a mark is polled once or not at all."""
 
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from authlib.integrations.base_client import OAuthError
@@ -10,7 +11,10 @@ from sqlalchemy import select
 
 from rs_domain import (
     EASTERN,
+    PaperFill,
     ReadingOrigin,
+    StoredDailyBar,
+    TradeSide,
     UniverseCounts,
     UniverseListing,
     UniverseSnapshot,
@@ -19,8 +23,11 @@ from rs_ingest.intraday_poll import MAX_LATE, QUOTE_BATCH_SIZE, poll_intraday
 from rs_ingest.rate_limit import RateLimiter
 from rs_observability import HealthTracker, SourceFailed
 from rs_persistence import (
+    DailyBarRepository,
     IntradayPollRow,
     IntradayReadingRow,
+    PaperSplitRepository,
+    PaperTradeRepository,
     UniverseRepository,
 )
 from rs_sources import ExchangeCalendar
@@ -298,3 +305,33 @@ async def test_a_dead_token_stores_nothing(poller, seed_universe):
 
     assert await poller.readings() == {}
     assert await poller.records() == []
+
+
+async def test_a_held_stock_that_looks_split_goes_on_hold_and_no_other(poller, seed_universe, session_factory):
+    await seed_universe("AAPL", "MSFT")
+    async with session_factory() as session:
+        trades = PaperTradeRepository(session)
+        request_id = await trades.request(7, "AAPL", TradeSide.BUY, 1, TEN)
+        await trades.fill(
+            PaperFill(
+                request_id=request_id, player_id=7, symbol="AAPL", side=TradeSide.BUY, shares=1,
+                price=Decimal(41), traded_at=TEN, filled_at=TEN,
+            )
+        )
+        await DailyBarRepository(session).insert_many(
+            [
+                StoredDailyBar(
+                    symbol=symbol, session_date=date(2026, 10, 16), open=41.0, high=41.0, low=41.0, close=41.0,
+                    volume=1, fetched_at=TEN, adjusted=True,
+                )
+                for symbol in ("AAPL", "MSFT")
+            ]
+        )
+        await session.commit()
+
+    await poller.poll()  # both quoted at 20.5, half of Friday's close
+
+    async with session_factory() as session:
+        assert set(await PaperSplitRepository(session).holds()) == {"AAPL"}
+
+

@@ -20,6 +20,7 @@ from rs_domain import (
     NoticeKind,
     PaperFill,
     ReadingOrigin,
+    SplitHold,
     StoredDailyBar,
     TradeRefusal,
     TradeSide,
@@ -37,6 +38,7 @@ from rs_persistence import (
     IntradayRepository,
     PaperFillRow,
     PaperNoticeRepository,
+    PaperSplitRepository,
     PaperTradeRepository,
     UniverseRepository,
     psycopg_conninfo,
@@ -85,6 +87,7 @@ class FakeSchwab:
         self.age = timedelta(seconds=2)
         self.traded: dict[str, datetime | None] = {}
         self.unusable: set[str] = set()
+        self.previous_close: dict[str, float] = {}  # none is given unless set
         self.failure: int | Exception | None = None
         self.during_call = None  # awaited while the answer is on its way
 
@@ -104,7 +107,7 @@ class FakeSchwab:
             traded = self.traded.get(symbol, self.clock.now() - self.age)
             quote = {
                 "lastPrice": 0 if symbol in self.unusable else self.prices[symbol],
-                "closePrice": 19.0,
+                "closePrice": self.previous_close.get(symbol),
                 "totalVolume": 1_000,
                 "quoteTime": int(self.clock.now().timestamp() * 1000),
             }
@@ -674,20 +677,20 @@ async def test_the_waiting_trades_are_quoted_in_one_call_and_filled_in_the_order
     second = await desk.buy("AAA", 150)  # sets the other $3,000 aside
     other = await desk.buy("AAA", 1, player=SAM)
     desk.schwab.calls.clear()
-    desk.schwab.prices["AAA"] = 40.0  # doubled overnight
+    desk.schwab.prices["AAA"] = 36.0  # far above overnight, but at no split ratio
 
     await open_at(desk)
 
     assert desk.schwab.calls == [["SPY", "BBB", "AAA"]]
     # The sale's $5,000 is free by the time the first buy is settled.
     assert await states(desk, sold, first, second, other) == [TradeState.FILLED] * 4
-    assert rebuild_account(await desk.fills()).cash == 0
+    assert rebuild_account(await desk.fills()).cash == 1_000
 
 
 async def test_a_buy_above_its_set_aside_cash_takes_the_free_cash(desk):
     await evening(desk)
     request = await desk.buy("AAA", 100)
-    desk.schwab.prices["AAA"] = 99.0
+    desk.schwab.prices["AAA"] = 85.0
 
     await open_at(desk)
 
@@ -1052,3 +1055,79 @@ async def test_a_rename_leaves_the_cash_to_buy_the_new_ticker(desk):
 
     account = rebuild_account(await record(desk))
     assert account.shares_of("NEW") == 10 and account.cash == Decimal(10_000) - 205
+
+
+# --- splits: what puts a stock on hold ----------------------------------------
+
+
+async def holds(desk):
+    async with desk.session_factory() as session:
+        return await PaperSplitRepository(session).holds()
+
+
+@pytest.mark.parametrize(
+    ("stored", "previous_close"),
+    [(22.0, 19.0), (41.0, 41.0), (41.0, None), (41.0, 20.5)],
+    ids=["previous close differs", "price at a split ratio", "price alone", "both"],
+)
+async def test_a_quote_that_looks_like_a_split_refuses_the_trade_and_holds_the_stock(desk, stored, previous_close):
+    await closes(desk, AAA=stored)
+    if previous_close is not None:
+        desk.schwab.previous_close["AAA"] = previous_close
+
+    refused(await desk.buy("AAA", 1), TradeRefusal.ON_HOLD)
+
+    assert (await holds(desk))["AAA"] == SplitHold(
+        symbol="AAA", day=MONDAY, price=Decimal(str(stored)), price_day=FRIDAY
+    )
+    assert await desk.all_fills() == 0
+    # Once held, it is refused without asking Schwab, for the rest of the day and after the close.
+    calls = len(desk.schwab.calls)
+    desk.schwab.previous_close.clear()
+    refused(await desk.sell("AAA", None), TradeRefusal.ON_HOLD)
+    desk.clock.current = eastern(MONDAY, 17, 0)
+    refused(await desk.buy("AAA", 1), TradeRefusal.ON_HOLD)
+    assert len(desk.schwab.calls) == calls
+
+
+async def test_a_close_older_than_the_session_before_is_no_sign_of_a_split(desk):
+    await closes(desk, date(2026, 10, 15), AAA=41.0)
+    desk.schwab.previous_close["AAA"] = 19.0
+
+    assert (await desk.buy("AAA", 1)).state is TradeState.FILLED
+
+    assert await holds(desk) == {}
+
+
+async def test_a_waiting_trade_on_a_held_stock_neither_fills_nor_runs_out(desk):
+    await desk.buy("AAA", 10)
+    await evening(desk, AAA=41.0, BBB=1000.0)
+    desk.clock.current = eastern(date(2026, 10, 19), 20, 0)
+    await closes(desk, MONDAY, AAA=41.0, BBB=1000.0)
+    sell = await desk.sell("AAA", None)
+    buy = await desk.buy("AAA", 2)
+    other = await desk.buy("BBB", 1)
+    tuesday = date(2026, 10, 20)
+
+    await open_at(desk, day=tuesday)
+    calls = len(desk.schwab.calls)
+    await open_at(desk, 10, 0, day=tuesday)
+    await open_at(desk, 17, 0, day=tuesday)
+
+    assert await states(desk, sell, buy, other) == [TradeState.WAITING, TradeState.WAITING, TradeState.FILLED]
+    assert set(await holds(desk)) == {"AAA"}
+    assert len(desk.schwab.calls) == calls  # nothing left to quote for
+    assert [notice.kind for notice in await notices(desk)] == [NoticeKind.WAITING_FILLED]
+
+
+async def test_a_held_stock_that_leaves_the_listings_is_closed_at_its_last_good_price(desk):
+    await desk.buy("AAA", 10)
+    await closes(desk, AAA=41.0)
+    refused(await desk.sell("AAA", None), TradeRefusal.ON_HOLD)
+    await snapshots_without(desk, "AAA", EVENINGS)
+
+    await close_vanished(desk)
+
+    closed = (await record(desk))[-1]
+    assert (closed.shares, closed.price, closed.price_day, closed.price_at) == (10, Decimal("41"), FRIDAY, None)
+    assert await holds(desk) == {}
