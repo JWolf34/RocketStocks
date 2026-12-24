@@ -326,18 +326,41 @@ CHART_UNAVAILABLE = "The chart is unavailable."
 MAX_SURGES = 5  # past surges a Report lists
 
 
+PAPER_TRADE_PREFIX = "paper-trade:"
+
+
+def paper_trade_button(symbol: str) -> discord.ui.Button:
+    """A Report's Paper trade button, naming its stock (`trade_button` answers a press)."""
+    return discord.ui.Button(
+        label="Paper trade", style=discord.ButtonStyle.secondary, custom_id=f"{PAPER_TRADE_PREFIX}{symbol}"
+    )
+
+
+def paper_trade_view(symbol: str) -> discord.ui.View:
+    """The button on its own, to send or edit a message with."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(paper_trade_button(symbol))
+    view.stop()  # only drawn: a view still listening would be kept for every message sent
+    return view
+
+
 @dataclass(frozen=True)
 class Report:
-    """A finished Report: its text and, when it has one, the image shown above it."""
+    """A finished Report: its stock, its text and, when it has one, the image shown above it."""
 
     embed: discord.Embed
+    symbol: str
     image: bytes | None = None
 
-    def message(self) -> dict[str, Any]:
-        """The arguments that send it. A file is read once when sent, so each call makes one."""
-        if self.image is None:
-            return {"embed": self.embed}
-        return {"embed": self.embed, "file": discord.File(io.BytesIO(self.image), filename="report.png")}
+    def message(self, view: discord.ui.View | None = None) -> dict[str, Any]:
+        """The arguments that send it, under `view` or else its Paper trade button alone. A
+        file is read once when sent, so each call makes one."""
+        if view is None:
+            view = paper_trade_view(self.symbol)
+        message: dict[str, Any] = {"embed": self.embed, "view": view}
+        if self.image is not None:
+            message["file"] = discord.File(io.BytesIO(self.image), filename="report.png")
+        return message
 
     def without_chart(self) -> "Report":
         """The same text saying the chart is unavailable, with no image."""
@@ -346,7 +369,7 @@ class Report:
         if self.embed.footer.text is not None:
             embed.set_footer(text=self.embed.footer.text)
         _add_fields(embed, [(field.name or "", field.value or "") for field in self.embed.fields])
-        return Report(embed)
+        return Report(embed, self.symbol)
 
 
 def render_report(
@@ -369,7 +392,7 @@ def render_report(
     else:
         image = draw_chart(symbol, chart)
     _add_fields(embed, fields)
-    return Report(embed, image)
+    return Report(embed, symbol, image)
 
 
 def _add_fields(embed: discord.Embed, fields: list[tuple[str, str]]) -> None:

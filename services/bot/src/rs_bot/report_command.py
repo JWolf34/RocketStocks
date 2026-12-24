@@ -58,12 +58,12 @@ class ReportCommand:
             await interaction.followup.send(FAILED, ephemeral=True)
 
     async def _answer(self, interaction: discord.Interaction, symbol: str, report: Report) -> ShareView:
-        """Sends the private answer; its Share button holds the Report that was shown."""
+        """Sends the private answer; its buttons hold the Report that was shown."""
 
         async def send(shown: Report) -> ShareView:
             view = ShareView(shown, self._uses)
             view.message = await interaction.followup.send(
-                **shown.message(), view=view, ephemeral=True, wait=True
+                **shown.message(view), ephemeral=True, wait=True
             )
             return view
 
