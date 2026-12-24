@@ -162,10 +162,18 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ingest": ("SELECT", "UPDATE"),
         "bot": ("SELECT", "INSERT", "UPDATE (state, settled_at)"),
     },
-    # The record accounts are worked out from: only ingest writes it.
+    # The record accounts are worked out from: only ingest writes it. The bot posts each fill
+    # and marks its delivery.
     "paper_fill": {
         "ingest": _SELECT_INSERT,
-        "bot": _SELECT,
+        "bot": (
+            "SELECT",
+            "UPDATE (delivery, sending_at, posted_at, message_id, post_attempts, channel_id, post_text)",
+        ),
+    },
+    # Which channel each kind of post goes to; the bot's /setup channels writes it.
+    "channel_setting": {
+        "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     },
 }
 
