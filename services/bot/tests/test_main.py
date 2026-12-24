@@ -49,7 +49,8 @@ class _Client:
 
 
 class _Daemon:
-    """A worker that returns at once: the sweep, the listener and the token notices."""
+    """A worker that returns at once: the sweep, a listener, the token notices and paper
+    trading's two deliveries."""
 
     def __init__(self, *args, **kwargs) -> None:
         self.wake = self.request_stop = lambda: None
@@ -83,6 +84,8 @@ async def test_start_up_gives_the_report_command_and_the_thread_reports_the_trad
     monkeypatch.setattr(bot_main, "SweepWorker", Sweep)
     monkeypatch.setattr(bot_main, "ListenLoop", _Daemon)
     monkeypatch.setattr(bot_main, "TokenAgeNotifier", _Daemon)
+    monkeypatch.setattr(bot_main, "FillDelivery", _Daemon)
+    monkeypatch.setattr(bot_main, "NoticeDelivery", _Daemon)
     monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", lambda *args: None)
     monkeypatch.setenv("RS_DB_URL", "postgresql+psycopg://u:p@localhost:1/none")
     monkeypatch.setenv("RS_BOT_DISCORD_TOKEN", "token")

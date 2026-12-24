@@ -31,6 +31,20 @@ BARS_STOP_AT = time(3, 0)
 SETTLE = timedelta(hours=1)
 
 
+def next_session(calendar: TradingCalendar, day: date) -> date:
+    """The first session after `day`."""
+    return calendar.sessions_in_range(day + timedelta(days=1), day + SESSION_SEARCH)[0]
+
+
+def next_open(calendar: TradingCalendar, now: datetime) -> datetime:
+    """The first session open after `now`."""
+    today = eastern_day(now)
+    for day in calendar.sessions_in_range(today, today + SESSION_SEARCH):
+        if (opens_at := calendar.session_open(day)) > now:
+            return opens_at
+    raise RuntimeError(f"no session opens in the {SESSION_SEARCH.days} days after {today}")
+
+
 def evening_start(session: date, at: time = EVENING_STARTS_AT) -> datetime:
     """The moment `session`'s evening reaches `at` (Eastern): its start unless a later time is asked."""
     return datetime.combine(session, at, tzinfo=EASTERN)

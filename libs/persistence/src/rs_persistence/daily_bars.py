@@ -64,6 +64,15 @@ class DailyBarRepository:
         )
         return [daily_bar_from_row(row) for row in rows]
 
+    async def closes_on(self, symbols: Collection[str], session_date: date) -> dict[str, float]:
+        """Each stock's close of `session_date`; symbols with no bar of it are absent."""
+        result = await self._session.execute(
+            select(DailyBarRow.symbol, DailyBarRow.close).where(
+                DailyBarRow.symbol.in_(symbols), DailyBarRow.session_date == session_date
+            )
+        )
+        return {symbol: close for symbol, close in result}
+
     async def list_many(
         self, symbols: Collection[str], start: date, end: date
     ) -> dict[str, list[StoredDailyBar]]:

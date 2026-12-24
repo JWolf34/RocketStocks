@@ -11,6 +11,7 @@ import discord
 import pytest
 from discord import app_commands
 
+from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
@@ -22,6 +23,7 @@ from rs_bot.schwab_auth import (
     looks_like_callback,
 )
 from rs_bot.testing import FixedClock
+from rs_bot.trade import TradeCommand
 from rs_domain import AuthRequestState
 from rs_persistence import AuthRequestRepository
 from rs_sources.calendar import ExchangeCalendar
@@ -118,6 +120,8 @@ def _command(session_factory, ingest: FakeIngest, admin_user_id: int | None):
         flow=_flow(session_factory, ingest),
         pings=PingRoles(session_factory),
         reports=ReportCommand(session_factory, FixedClock(), new_counters(), calendar=ExchangeCalendar()),
+        trades=TradeCommand(session_factory, FixedClock()),
+        channels=ChannelSettings(session_factory, FixedClock()),
         admin_user_id=admin_user_id,
     )
     return tree.get_command("setup").get_command("schwab")

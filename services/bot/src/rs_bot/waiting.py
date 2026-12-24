@@ -1,0 +1,86 @@
+"""The waiting trades in `/trade positions`: what each says, and cancelling one."""
+
+import logging
+from collections.abc import Sequence
+from itertools import batched
+
+import discord
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from rs_bot.paper_render import (
+    CANCEL_FAILED,
+    CANCEL_PLACEHOLDER,
+    cancel_answer,
+    cancel_option_label,
+)
+from rs_domain import Clock, PaperTradeRequest
+from rs_persistence import PaperTradeRepository
+
+logger = logging.getLogger(__name__)
+
+# A menu takes 25 options and a message five menus.
+_OPTIONS_PER_MENU = 25
+_MENUS = 5
+CANCELLABLE = _OPTIONS_PER_MENU * _MENUS
+CANCEL_SECONDS = 14 * 60.0  # Discord lets the private answer be edited for 15 minutes
+
+
+class _CancelMenu(discord.ui.Select):
+    def __init__(self, view: "CancelView", trades: Sequence[PaperTradeRequest]) -> None:
+        options = [
+            discord.SelectOption(label=cancel_option_label(trade), value=str(trade.id))
+            for trade in trades
+        ]
+        super().__init__(placeholder=CANCEL_PLACEHOLDER, options=options)
+        self._cancel_view = view
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self._cancel_view.cancel(interaction, int(self.values[0]))
+
+
+class CancelView(discord.ui.View):
+    """The menus under a member's waiting trades. A bot restart ends them."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        clock: Clock,
+        trades: Sequence[PaperTradeRequest],
+    ) -> None:
+        super().__init__(timeout=CANCEL_SECONDS)
+        self._session_factory = session_factory
+        self._clock = clock
+        # Set by the sender: the private message holding the menus.
+        self.message: discord.WebhookMessage | None = None
+        for page in batched(trades[:CANCELLABLE], _OPTIONS_PER_MENU, strict=False):
+            self.add_item(_CancelMenu(self, page))
+
+    async def cancel(self, interaction: discord.Interaction, request_id: int) -> None:
+        await interaction.response.defer()
+        try:
+            answer = await self._cancel(interaction.user.id, request_id)
+        except Exception:
+            logger.exception("could not cancel waiting trade %d", request_id)
+            answer = CANCEL_FAILED
+        await interaction.followup.send(answer, ephemeral=True)
+
+    async def _cancel(self, player_id: int, request_id: int) -> str:
+        """Cancel the trade if it is still waiting, and say where it stands. The row's lock
+        lets either this or a fill have it, never both."""
+        async with self._session_factory() as session:
+            repo = PaperTradeRepository(session)
+            trade = await repo.get(request_id)
+            if trade is None or trade.player_id != player_id or trade.shares is None:
+                return CANCEL_FAILED
+            cancelled = await repo.cancel_waiting(request_id, self._clock.now())
+            await session.commit()
+            fill = None if cancelled else await repo.fill_of(request_id)
+        return cancel_answer(trade, cancelled, fill)
+
+    async def on_timeout(self) -> None:
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(view=None)
+        except discord.HTTPException:  # the member may have dismissed it
+            logger.info("could not remove expired cancel menus", exc_info=True)

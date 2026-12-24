@@ -157,6 +157,53 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     "unpriced_symbol": {
         "ingest": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     },
+    # A trade the bot asks for and ingest settles or lets wait; the bot can only cancel one.
+    "paper_trade_request": {
+        "ingest": ("SELECT", "UPDATE"),
+        "bot": ("SELECT", "INSERT", "UPDATE (state, settled_at)"),
+    },
+    # The record accounts are worked out from: only ingest writes it. The bot posts each fill
+    # and marks its delivery.
+    "paper_fill": {
+        "ingest": _SELECT_INSERT,
+        "bot": (
+            "SELECT",
+            "UPDATE (delivery, sending_at, posted_at, message_id, post_attempts, channel_id, post_text)",
+        ),
+    },
+    # Positions closed because their stock left the listings, part of the record accounts are
+    # worked out from: only ingest writes it.
+    "paper_close": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+    },
+    # Splits, part of the record accounts are worked out from: only ingest writes them.
+    "paper_split": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+    },
+    # Stocks on hold while a split is suspected: ingest raises and releases them.
+    "paper_hold": {
+        "ingest": ("SELECT", "INSERT", "UPDATE"),
+        "bot": _SELECT,
+    },
+    # What happened to an account without the player asking: only ingest writes it. The bot
+    # sends each as a direct message and marks its delivery.
+    "paper_notice": {
+        "ingest": _SELECT_INSERT,
+        "bot": (
+            "SELECT",
+            "UPDATE (delivery, sending_at, posted_at, message_id, post_attempts, post_text)",
+        ),
+    },
+    # Which channel each kind of post goes to; the bot's /setup channels writes it.
+    "channel_setting": {
+        "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
+    },
+    # One row per opening of positions or the Leaderboard.
+    "paper_view": {
+        "bot": _SELECT_INSERT,
+    },
 }
 
 # view -> service -> privileges. schwab_token_issue exposes only when the token was

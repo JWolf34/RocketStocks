@@ -2103,7 +2103,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp" },
-    { name = "discord-py", specifier = ">=2.4" },
+    { name = "discord-py", specifier = ">=2.7" },
     { name = "matplotlib", specifier = ">=3.10" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.4" },
     { name = "pydantic", specifier = ">=2.13.4" },
@@ -2144,6 +2144,7 @@ dependencies = [
     { name = "rs-domain" },
     { name = "rs-observability" },
     { name = "rs-persistence" },
+    { name = "rs-query" },
     { name = "rs-sources" },
     { name = "schwab-py" },
     { name = "sqlalchemy", extra = ["asyncio"] },
@@ -2162,6 +2163,7 @@ requires-dist = [
     { name = "rs-domain", editable = "libs/domain" },
     { name = "rs-observability", editable = "libs/observability" },
     { name = "rs-persistence", editable = "libs/persistence" },
+    { name = "rs-query", editable = "libs/query" },
     { name = "rs-sources", editable = "libs/sources" },
     { name = "schwab-py", specifier = ">=1.5.1" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2" },

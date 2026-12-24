@@ -27,6 +27,7 @@ from rs_ingest.monitored import (
     TalliedHistory,
     finish_sweep,
 )
+from rs_ingest.paper_trades import close_vanished_positions
 from rs_ingest.popularity_poll import POLL_MINUTES, GathererFactory, PopularityPoll
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
@@ -40,6 +41,7 @@ from rs_ingest.sessions import (
     evening_start,
     last_evening_session,
 )
+from rs_ingest.splits import ping_unsettled_holds
 from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_ingest.sweep import run_sweep
 from rs_ingest.track_record import run_outcomes as run_outcomes_subprocess
@@ -193,6 +195,8 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
 
     async def universe_snapshot() -> None:
         use = await universe.take()
+        # From the stored snapshots, so a night without one of its own still does it.
+        await close_vanished_positions(deps.session_factory, deps.clock)
         if not use.fresh:
             # The source's own Ops ping (or the superseded-file log line) already covers it, so the job
             # failure stays quiet; the run still counts as failed.
@@ -268,9 +272,24 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
     )
 
     poll = _popularity_poll(deps, gatherer)
+
+    async def popularity_poll() -> None:
+        # The hold ping rides here: this job runs all day and needs no Schwab, so a signed-out
+        # Schwab or an evening with no bars pass does not keep the ping back.
+        await ping_unsettled_holds(
+            deps.session_factory, deps.calendar, deps.clock.now(), deps.daily_bars_stop_at
+        )
+        await poll.run()
+
     # Runs at startup too: a restart mid-boundary finishes that boundary's alerts.
     cron.register(
-        Job("popularity_poll", Every(POLL_MINUTES), poll.run, run_on_start=True, timeout=timedelta(minutes=20))
+        Job(
+            "popularity_poll",
+            Every(POLL_MINUTES),
+            popularity_poll,
+            run_on_start=True,
+            timeout=timedelta(minutes=20),
+        )
     )
 
 

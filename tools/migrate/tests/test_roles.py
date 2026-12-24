@@ -4,6 +4,7 @@
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 import psycopg
 import pytest
@@ -18,11 +19,14 @@ from rs_domain import (
     IntradayBackfill,
     IntradayPoll,
     IntradayReading,
+    PaperFill,
     PopularityOrigin,
     PopularitySnapshot,
     ReadingOrigin,
     StoredDailyBar,
     TrackRecord,
+    TradeSide,
+    TradeState,
 )
 from rs_migrate.__main__ import main
 from rs_migrate.roles import (
@@ -43,6 +47,7 @@ from rs_persistence import (
     Base,
     DailyBarRepository,
     IntradayRepository,
+    PaperTradeRepository,
     PopularityRepository,
     ReportDeliveryRepository,
     ReportUseRepository,
@@ -117,7 +122,9 @@ def _clear_data(r: Roles) -> None:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
             " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
-            " intraday_reading, intraday_poll, intraday_backfill, schwab_budget RESTART IDENTITY"
+            " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill, paper_trade_request,"
+            " channel_setting, paper_notice, paper_close, paper_split, paper_hold"
+            " RESTART IDENTITY"
         )
 
 
@@ -281,6 +288,123 @@ def test_bot_records_report_uses_and_can_change_only_whether_they_were_shared(ro
         with roles.connect(service) as conn:
             _denied(conn, "SELECT * FROM report_use")
             _denied(conn, "INSERT INTO report_use (discord_user_id, used_at) VALUES (1, now())")
+
+
+def test_bot_records_paper_views_and_cannot_change_them(roles):
+    with roles.connect("bot") as conn:
+        conn.execute("INSERT INTO paper_view (discord_user_id, viewed_at, view) VALUES (1, now(), 'positions')")
+        assert conn.execute("SELECT discord_user_id FROM paper_view").fetchall() == [(1,)]
+        _denied(conn, "UPDATE paper_view SET discord_user_id = 2")
+        _denied(conn, "DELETE FROM paper_view")
+    for service in ("ingest", "serve"):
+        with roles.connect(service) as conn:
+            _denied(conn, "SELECT * FROM paper_view")
+
+
+def test_bot_asks_for_paper_trades_but_cannot_write_a_fill(roles):
+    with roles.connect("bot") as conn:
+        conn.execute(
+            "INSERT INTO paper_trade_request (player_id, requested_at, symbol, side, shares)"
+            " VALUES (1, now(), 'AAA', 'buy', 1)"
+        )
+        conn.execute("UPDATE paper_trade_request SET state = 'cancelled', settled_at = now()")
+        conn.execute("SELECT * FROM paper_fill")
+        _denied(conn, "UPDATE paper_trade_request SET shares = 2")
+        _denied(conn, "DELETE FROM paper_trade_request")
+        _denied(
+            conn,
+            "INSERT INTO paper_fill (request_id, player_id, symbol, side, shares, price, traded_at, filled_at)"
+            " VALUES (1, 1, 'AAA', 'buy', 1, 1, now(), now())",
+        )
+        _denied(conn, "UPDATE paper_fill SET shares = 2")
+        _denied(conn, "DELETE FROM paper_fill")
+    with roles.connect("serve") as conn:
+        for table in ("paper_trade_request", "paper_fill"):
+            _denied(conn, f"SELECT * FROM {table}")
+
+
+def test_only_ingest_closes_a_position(roles):
+    insert = (
+        "INSERT INTO paper_close (player_id, symbol, shares, price, price_day, closed_at)"
+        " VALUES (1, 'AAA', 1, 1, current_date, now())"
+    )
+    with roles.connect("ingest") as conn:
+        conn.execute(insert)
+        _denied(conn, "UPDATE paper_close SET shares = 2")
+        _denied(conn, "DELETE FROM paper_close")
+    with roles.connect("bot") as conn:
+        conn.execute("SELECT * FROM paper_close")
+        _denied(conn, insert)
+        _denied(conn, "UPDATE paper_close SET shares = 2")
+        _denied(conn, "DELETE FROM paper_close")
+    with roles.connect("serve") as conn:
+        _denied(conn, "SELECT * FROM paper_close")
+
+
+def test_only_ingest_corrects_a_split_and_holds_a_stock(roles):
+    split = (
+        "INSERT INTO paper_split (symbol, day, new_shares, old_shares, price, recorded_at)"
+        " VALUES ('AAA', current_date, 2, 1, 1, now())"
+    )
+    hold = (
+        "INSERT INTO paper_hold (symbol, day, held_at, price, price_day, quoted, signs)"
+        " VALUES ('AAA', current_date, now(), 1, current_date, 1, 'price_ratio')"
+    )
+    with roles.connect("ingest") as conn:
+        conn.execute(split)
+        conn.execute(hold)
+        conn.execute("UPDATE paper_hold SET released_at = now()")
+        _denied(conn, "UPDATE paper_split SET new_shares = 3")
+        _denied(conn, "DELETE FROM paper_split")
+        _denied(conn, "DELETE FROM paper_hold")
+    with roles.connect("bot") as conn:
+        conn.execute("SELECT * FROM paper_split")
+        conn.execute("SELECT * FROM paper_hold")
+        _denied(conn, split)
+        _denied(conn, hold)
+        _denied(conn, "UPDATE paper_hold SET released_at = now()")
+    with roles.connect("serve") as conn:
+        _denied(conn, "SELECT * FROM paper_split")
+        _denied(conn, "SELECT * FROM paper_hold")
+
+
+def test_bot_sends_notices_but_cannot_write_one(roles):
+    with roles.connect("ingest") as conn:
+        conn.execute(
+            "INSERT INTO paper_notice (player_id, kind, symbol, happened_at, facts)"
+            " VALUES (1, 'waiting_filled', 'AAA', now(), '{}')"
+        )
+    with roles.connect("bot") as conn:
+        conn.execute(
+            "UPDATE paper_notice SET delivery = 'sending', sending_at = now(), posted_at = now(), message_id = 1,"
+            " post_attempts = 1, post_text = 'x'"
+        )
+        for column in ("kind", "symbol", "player_id", "facts", "happened_at"):
+            _denied(conn, f"UPDATE paper_notice SET {column} = {column}")
+        _denied(
+            conn,
+            "INSERT INTO paper_notice (player_id, kind, symbol, happened_at, facts)"
+            " VALUES (1, 'x', 'AAA', now(), '{}')",
+        )
+        _denied(conn, "DELETE FROM paper_notice")
+    with roles.connect("serve") as conn:
+        _denied(conn, "SELECT * FROM paper_notice")
+
+
+def test_bot_marks_fill_deliveries_and_sets_the_channel(roles):
+    with roles.connect("bot") as conn:
+        conn.execute(
+            "UPDATE paper_fill SET delivery = 'sending', sending_at = now(), posted_at = now(), message_id = 1,"
+            " post_attempts = 1, channel_id = 1, post_text = 'x'"
+        )
+        for column in ("price", "symbol", "player_id", "filled_at", "request_id"):
+            _denied(conn, f"UPDATE paper_fill SET {column} = {column}")
+        conn.execute("INSERT INTO channel_setting VALUES ('paper_trading', 1, now())")
+        conn.execute("UPDATE channel_setting SET channel_id = 2")
+        conn.execute("DELETE FROM channel_setting")
+    for service in ("ingest", "serve"):
+        with roles.connect(service) as conn:
+            _denied(conn, "SELECT * FROM channel_setting")
 
 
 def test_bot_reads_the_universe_but_writes_none_of_it(roles):
@@ -583,6 +707,27 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         uses = ReportUseRepository(s)
         await uses.mark_shared(await uses.record(42, NOW))
         await s.commit()
+
+    # the paper trade path crosses them too: bot asks, ingest fills.
+    async with bot() as s:
+        request_id = await PaperTradeRepository(s).request(42, "AAA", TradeSide.BUY, 1, NOW)
+        await s.commit()
+    async with ingest() as s:
+        trades = PaperTradeRepository(s)
+        assert [r.id for r in await trades.open_requests()] == [request_id]
+        assert await trades.lock_open(request_id)
+        assert await trades.record(42) == []
+        fill = PaperFill(
+            request_id=request_id, player_id=42, symbol="AAA", side=TradeSide.BUY, shares=1,
+            price=Decimal("1.5"), traded_at=NOW, filled_at=NOW,
+        )
+        assert await trades.fill(fill)
+        await s.commit()
+    async with bot() as s:
+        trades = PaperTradeRepository(s)
+        assert not await trades.cancel(request_id, NOW)
+        assert (await trades.get(request_id)).state is TradeState.FILLED
+        assert await trades.fill_of(request_id) == fill
 
     # ingest rewrites a Trigger version's Outcomes and Track record; the bot reads the Track record.
     async with ingest() as s:

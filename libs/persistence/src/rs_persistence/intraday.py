@@ -2,14 +2,20 @@
 of each poll and of each stock's backfill."""
 
 from collections.abc import Collection, Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import Double, Text, bindparam, case, exists, func, insert, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY, TIMESTAMP
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rs_domain import IntradayBackfill, IntradayPoll, IntradayReading, ReadingOrigin
+from rs_domain import (
+    IntradayBackfill,
+    IntradayPoll,
+    IntradayReading,
+    ReadingOrigin,
+    eastern_day,
+)
 from rs_persistence._bulk import insert_rows
 from rs_persistence.models import (
     IntradayBackfillRow,
@@ -35,6 +41,18 @@ class IntradayRepository:
             # The backfill stores thousands of rows per stock.
             as_parameters=True,
         )
+
+    async def last_prices_by_day(self, symbol: str, since: datetime) -> dict[date, float]:
+        """The stock's last reading of each Eastern day, from `since` on: the last live one,
+        and a backfilled one only for a day with none. A backfilled price may be restated for a
+        split that came later, while a live one is the price as traded."""
+        rows = await self._session.execute(
+            select(IntradayReadingRow.polled_at, IntradayReadingRow.price)
+            .where(IntradayReadingRow.symbol == symbol, IntradayReadingRow.polled_at >= since)
+            # The last of each day wins below, so the live ones go after the backfilled.
+            .order_by(IntradayReadingRow.origin == ReadingOrigin.LIVE, IntradayReadingRow.polled_at)
+        )
+        return {eastern_day(polled_at): price for polled_at, price in rows}
 
     async def record_poll(self, poll: IntradayPoll) -> None:
         await self._session.execute(insert(IntradayPollRow).values(poll.model_dump(mode="python")))

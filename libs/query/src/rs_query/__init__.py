@@ -34,6 +34,7 @@ from rs_query.popularity import (
     popularity_history,
     popularity_window,
 )
+from rs_query.prices import LatestPrices, latest_prices
 from rs_query.token_age import schwab_token_issued_at
 from rs_query.track_records import latest_track_records, stock_outcomes, track_records
 from rs_query.universe import (
@@ -52,6 +53,7 @@ __all__ = [
     "GapReason",
     "IntradayReadings",
     "LatestPopularity",
+    "LatestPrices",
     "PopularityHistory",
     "ReadingGap",
     "SettledOpenInterest",
@@ -64,6 +66,7 @@ __all__ = [
     "evening_sessions",
     "intraday_readings",
     "latest_popularity",
+    "latest_prices",
     "latest_reading",
     "latest_track_records",
     "optionable",

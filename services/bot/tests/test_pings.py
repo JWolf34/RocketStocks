@@ -11,12 +11,14 @@ import discord
 import pytest
 from discord import app_commands
 
+from rs_bot.channels import ChannelSettings
 from rs_bot.commands import SETUP_PERMISSIONS, register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import NO_MAPPINGS, PingRoles
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FakeMember, FakeRoles, FixedClock
+from rs_bot.trade import TradeCommand
 from rs_domain import POPULARITY_SURGE, VOLUME_SURGE
 from rs_persistence import TriggerRoleRepository
 from rs_sources.calendar import ExchangeCalendar
@@ -272,6 +274,8 @@ def tree(session_factory) -> app_commands.CommandTree:
         flow=SchwabAuthFlow(session_factory),
         pings=PingRoles(session_factory),
         reports=ReportCommand(session_factory, FixedClock(), new_counters(), calendar=ExchangeCalendar()),
+        trades=TradeCommand(session_factory, FixedClock()),
+        channels=ChannelSettings(session_factory, FixedClock()),
         admin_user_id=None,
     )
     return tree
@@ -283,7 +287,7 @@ def test_setup_is_hidden_from_members_and_pings_is_not(tree):
     assert SETUP_PERMISSIONS.administrator
     assert tree.get_command("pings").default_permissions is None
     assert setup.guild_only and tree.get_command("pings").guild_only
-    assert {c.name for c in setup.commands} == {"schwab", "roles"}
+    assert {c.name for c in setup.commands} == {"schwab", "roles", "channels"}
     assert {c.name for c in setup.get_command("roles").commands} == {"add", "remove", "show"}
 
 

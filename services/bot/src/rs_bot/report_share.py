@@ -1,6 +1,7 @@
-"""The Share button under a private Report, and the usage record behind it.
+"""The Share button under a private answer, the buttons beside it on a Report, and the usage
+record behind `/report`'s Share.
 
-Sharing posts the finished Report the member is looking at, without building it again.
+Sharing posts what the member is looking at, without building it again.
 The usage record holds who and when, never which stock, and failing to write it is
 logged and changes nothing the member sees.
 """
@@ -8,12 +9,12 @@ logged and changes nothing the member sees.
 import asyncio
 import logging
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.render import Report
+from rs_bot.render import Report, paper_trade_button, paper_trade_view
 from rs_bot.report import send_with_fallback
 from rs_persistence import ReportUseRepository
 
@@ -50,18 +51,28 @@ class ReportUses:
             logger.exception("could not record that a Report was shared")
 
 
-class ShareView(discord.ui.View):
-    """One Report's Share button. It works once; a bot restart ends it."""
+class ShareButton(discord.ui.View):
+    """One private answer's Share button. It works once; a bot restart ends it. A subclass
+    says what it posts, and what stays under the answer once Share goes."""
 
-    def __init__(self, report: Report, uses: ReportUses) -> None:
+    def __init__(self, failed: str) -> None:
+        """`failed` is what the member is told when the answer cannot be shared."""
         super().__init__(timeout=SHARE_SECONDS)
-        self._report = report
-        self._uses = uses
+        self._failed = failed
         self._tapped = False
-        # Set by the sender: the private message, and the row recording it. The row is
-        # written after the Report is shown, so a quick tap waits for it.
+        # Set by the sender: the private message holding the button.
         self.message: discord.WebhookMessage | None = None
-        self.use_id: asyncio.Future[int | None] = asyncio.get_running_loop().create_future()
+
+    async def _post(self, channel: discord.abc.Messageable, content: str) -> None:
+        """Posts what the answer showed, `content` above it."""
+        raise NotImplementedError
+
+    async def _shared(self) -> None:
+        """Called once the answer has been posted."""
+
+    def _left(self) -> discord.ui.View | None:
+        """What the private answer keeps once Share goes: nothing, unless a subclass says."""
+        return None
 
     @discord.ui.button(label="Share", style=discord.ButtonStyle.primary)
     async def share(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -71,39 +82,70 @@ class ShareView(discord.ui.View):
             return
         self._tapped = True
         try:
-            await interaction.response.edit_message(view=None)
+            await interaction.response.edit_message(view=self._left())
             # An ordinary message where the command was run: it shows no link back to
             # the private one.
             channel = cast(discord.abc.Messageable, interaction.channel)
             await self._post(channel, f"Shared by {interaction.user.mention}")
         except Exception:
-            logger.exception("could not share a Report")  # it was built, so no ticker
-            await interaction.followup.send(SHARE_FAILED, ephemeral=True)
+            logger.exception("could not share a private answer")  # it was built, so no ticker
+            await interaction.followup.send(self._failed, ephemeral=True)
         else:
-            use_id = await self.use_id
-            if use_id is not None:
-                await self._uses.mark_shared(use_id)
+            await self._shared()
         finally:
             self.stop()
-
-    async def _post(self, channel: discord.abc.Messageable, content: str) -> None:
-        """Posts the Report once, as text alone when Discord refuses its chart."""
-
-        async def send(report: Report) -> None:
-            await channel.send(
-                content=content,
-                allowed_mentions=discord.AllowedMentions.none(),
-                silent=True,  # no push or desktop notification for anyone
-                **report.message(),
-            )
-
-        # No ticker in the log: the Report was built.
-        await send_with_fallback(self._report, send, refusal_log="could not share a Report with its chart")
 
     async def on_timeout(self) -> None:
         if self._tapped or self.message is None:
             return
         try:
-            await self.message.edit(view=None)
+            await self.message.edit(view=self._left())
         except discord.HTTPException:  # the member may have dismissed it
             logger.info("could not remove an expired Share button", exc_info=True)
+
+
+async def post_shared(channel: discord.abc.Messageable, content: str | None, **message: Any) -> None:
+    """Posts a shared answer, or one message of it. It pings nobody."""
+    await channel.send(
+        content=content,
+        allowed_mentions=discord.AllowedMentions.none(),
+        silent=True,  # no push or desktop notification for anyone
+        **message,
+    )
+
+
+class ShareView(ShareButton):
+    """One private Report's buttons: Share, and Paper trade, which stays when Share goes."""
+
+    def __init__(self, report: Report, uses: ReportUses) -> None:
+        super().__init__(SHARE_FAILED)
+        self._report = report
+        self._uses = uses
+        # Set by the sender: the row recording the Report. It is written after the Report
+        # is shown, so a quick tap waits for it.
+        self.use_id: asyncio.Future[int | None] = asyncio.get_running_loop().create_future()
+        self._paper_trade = paper_trade_button(report.symbol)
+        self.add_item(self._paper_trade)  # after Share, which the base class declares
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        # A Paper trade press is answered elsewhere, and must not put off this view's
+        # expiry: Discord stops letting the message be edited.
+        pressed = cast(dict[str, Any], interaction.data)
+        return pressed["custom_id"] != self._paper_trade.custom_id
+
+    def _left(self) -> discord.ui.View:
+        return paper_trade_view(self._report.symbol)
+
+    async def _post(self, channel: discord.abc.Messageable, content: str) -> None:
+        """Posts the Report once, as text alone when Discord refuses its chart."""
+
+        async def send(report: Report) -> None:
+            await post_shared(channel, content, **report.message())
+
+        # No ticker in the log: the Report was built.
+        await send_with_fallback(self._report, send, refusal_log="could not share a Report with its chart")
+
+    async def _shared(self) -> None:
+        use_id = await self.use_id
+        if use_id is not None:
+            await self._uses.mark_shared(use_id)

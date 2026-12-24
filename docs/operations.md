@@ -267,9 +267,67 @@ Alerts ping by Trigger, so people opt in to what pings them:
    The menu is private to the member.
    If the bot could not change a role, the menu says which one.
 
+### The paper trading channel
+
+Each filled paper trade posts one line for everyone, such as `Sam bought 10 NVDA at $182.40 (10:42 AM ET)`, and pings nobody.
+As an administrator, choose its channel with `/setup channels add`, purpose "Paper trading".
+`/setup channels show` shows it and `/setup channels remove` clears it; a change needs no restart.
+There the bot needs View Channel, Send Messages and Read Message History, the last to check the channel before a resend; `add` refuses a channel where one is missing and names it.
+
+A trade placed while the market is closed waits, and ingest fills it from the next open, which needs ingest running and Schwab signed in; one with no price by that session's close is cancelled.
+The player gets a direct message when a waiting trade fills or is cancelled, and when a split corrects what they hold (`paper_notice`); if they block those, `/trade positions` still shows it.
+The nightly Universe job closes a held stock that five stored Universe snapshots in a row do not list, at its last stored price (`paper_close`), cancels the trades waiting on it, and tells its players the same way; it posts nothing in the channel.
+
+Without a channel, trading works and nothing is posted.
+A fill made before the channel was chosen, or one over an hour old, is never posted (`paper_fill.delivery` of `stale`).
+The choice is stored in the `channel_setting` table of the database, so the backup carries it.
+
 `/setup` is hidden from members who are not administrators (Administrator is the default member permission).
 A server administrator can widen or narrow that under Server Settings, Integrations.
 `/setup schwab` also checks that the caller is the guild owner or `RS_BOT_ADMIN_USER_ID`.
+
+### Splits and holds
+
+A **hold** is paper trading's answer to a stock that may have split: nobody can trade it, holdings of it keep their value at the close of the session before and say why (shares bought the day the hold was raised, less those sold that day, keep it at the player's fill price instead, and so does SPY for an account opened since), and trades waiting on it neither fill nor run out.
+Ingest raises one when a quote for a fill, or an intraday reading of a held stock or SPY, shows either sign against that stored close: Schwab's previous close differs from it by about a split ratio (a whole number or 3-for-2, either way), or the price is about a whole-number ratio away.
+A stock that really doubled or halved is held too.
+A 3-for-2 whose previous close Schwab did not correct raises no hold; that evening's bars pass still corrects it, sales made that day included.
+Ingest logs `<stock> is on hold, it may have split (<signs>)`, and `paper_hold` keeps the row, with what was quoted, after it is released.
+
+The same evening's bars pass settles it (see "Daily bars").
+For a split it logs `<stock> split N-for-M from <day>`, stores it in `paper_split`, which every account is worked out from, and tells the players.
+Otherwise it releases the hold unchanged, once Schwab's history reaches the day that raised it.
+Both log `<stock> is no longer on hold`.
+
+A hold that two evenings have not settled sends one Ops ping, `Paper trading: <stock> has been on hold since <day> ...`.
+It comes within half an hour of the time the second evening's bars pass has to stop (3 a.m. Central by default), with the Popularity poll, whether or not the pass ran and whether or not Schwab is signed in.
+No pass has got that stock's history up to that day: find out why with `docker logs rocketstocks-v2-ingest-1 2>&1 | grep <stock>` (a halted stock has no new bar; Schwab may be failing or refusing the symbol).
+It is released by the first evening that gets the history.
+If it cannot wait, and you have checked that the stock did not split, release it by hand; a trade that was waiting on it is then cancelled for want of a price:
+```
+psql -c "UPDATE paper_hold SET released_at = now() WHERE symbol = 'XYZ' AND released_at IS NULL"
+```
+
+#### Whether Schwab corrects the previous close on a split morning
+
+Nobody has measured it (issue #262), so a hold is raised on either sign.
+The first real split of any Universe stock after launch answers it from what is stored, held or not.
+The bars log names the stock and the two closes of one session, whose quotient is the ratio:
+```
+docker logs rocketstocks-v2-ingest-1 2>&1 | grep "stored bars no longer match Schwab"
+```
+Then read that stock's readings around the split day `D`:
+```
+psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, price, previous_close FROM intraday_reading WHERE symbol = 'XYZ' AND origin = 'live' AND (polled_at AT TIME ZONE 'America/New_York')::date BETWEEN date 'D' - 4 AND date 'D' ORDER BY 1"
+```
+Live readings only: a backfilled reading's `previous_close` is our own daily close, not Schwab's.
+Compare `previous_close` on `D` with `price` at the last mark of the session before, which is as traded.
+About the same means Schwab did not correct it that morning; about that price divided by the ratio (half of it for 2-for-1) means it did.
+`daily_bar` cannot answer this: by then its closes are the corrected ones.
+For a held stock, `paper_hold.signs` also says which sign raised the hold.
+Record the answer on #262 and in `docs/reference/schwab-facts.md`; if Schwab corrects it, the price-ratio sign can be dropped.
+
+### Alert role pings
 
 An Alert mentions only the role mapped to its Trigger, and Discord is told to ping nothing else.
 A reply in an Alert's thread never pings.
@@ -665,6 +723,28 @@ ORDER BY week DESC, uses DESC;
 SQL
 ```
 
+### Who still plays paper trading
+
+`paper_view` holds one row each time a member opened their positions or the Leaderboard: their Discord ID, the time and which of the two.
+With the fills (`paper_fill`), it answers the kill test: who besides John traded or opened a view in the last 30 days.
+Put John's Discord ID in place of `<id>`:
+```
+psql -v john=<id> <<'SQL'
+SELECT discord_user_id,
+       count(*) FILTER (WHERE what = 'trade') AS trades,
+       count(*) FILTER (WHERE what = 'view') AS views
+FROM (
+    SELECT player_id AS discord_user_id, filled_at AS at, 'trade' AS what FROM paper_fill
+    UNION ALL
+    SELECT discord_user_id, viewed_at, 'view' FROM paper_view
+) AS activity
+WHERE at >= now() - interval '30 days' AND discord_user_id <> :john
+GROUP BY discord_user_id
+ORDER BY trades DESC, views DESC;
+SQL
+```
+Each row is one friend; fewer than two rows makes paper trading a candidate for removal.
+
 ### The nightly sweep
 
 Every trading evening ingest records the whole market, and the next morning it records the settled open interest.
@@ -954,7 +1034,7 @@ Chains are stored compressed and kept indefinitely, so the tables only grow; see
 ### Daily bars
 
 The evening sweep's bars stage keeps daily bars for every listing of the latest Universe.
-SPY goes first, then every stock the Popularity Trigger ever hit (found by replaying the Trigger over all stored Popularity, and kept up even after it leaves the Universe), then the rest of the Universe in symbol order.
+SPY goes first, then the stocks held in paper trading (held, waited on or on hold), then every stock the Popularity Trigger ever hit (found by replaying the Trigger over all stored Popularity, and kept up even after it leaves the Universe), then the rest of the Universe in symbol order.
 A symbol with no bars asks Schwab from 1990-01-01 and gets what it has, about 30 years for an old listing; a later night fetches only the sessions since the last settled one.
 It starts when the evening's chains finish (so about 19:00 ET or earlier) and on start after a restart, and a rerun with nothing missing makes no Schwab call.
 It logs `daily_bars: replaying the Popularity Trigger to find the stocks to fetch first` when it starts.
@@ -976,6 +1056,7 @@ Schwab's daily history is split-adjusted as of the moment it is fetched, so bars
 A split after bars were stored leaves them at the old scale beside new bars at the new scale, and reverse splits are common among Popularity stocks.
 So a tail fetch starts 3 sessions before the newest stored bar, on the same call, and compares the closes of the overlap with the stored ones.
 If any differs by more than 1 percent, the stock's stored bars are deleted and replaced by a fresh full fetch from 1990, in one transaction, and the job logs `stored bars no longer match Schwab` with the stock and the first disagreement.
+A repair that is a split also corrects the paper trading accounts that held the stock, in the same transaction (see "Splits and holds").
 If that fetch fails the stored bars stay as they were and the next run tries again; an empty answer (a delisted or halted stock) never replaces or deletes anything.
 A stock already at the last settled session is not checked until the next session adds a bar, so a split can sit unrepaired for up to a day, and in that window the Track record job's split guard does not cover it, because its bars are marked adjusted.
 An answer that shares no session with the stored bars is a ticker reused by another company (or a stock halted for the whole overlap), and replaces the stored history the same way: the job logs `no session in common with the stored bars` and the run summary counts it in `N replaced (reused ticker)`.
@@ -1245,6 +1326,10 @@ Which pings to expect, by cause:
   It is sent only when Discord is not already reported failing.
 - `Alert #<id> ... may or may not have posted ...`: the history check above could not be read.
 - `The Report for Alert #<id> <stock> was given up: ...`: see "A given-up Report".
+- `Paper fill #<id> <stock> was not posted: ...`: the bot tried `RS_BOT_POST_MAX_ATTEMPTS` times, or could not read the channel's history for an hour.
+  The trade itself is filled.
+  Check the bot's permissions in the paper trading channel (see "The paper trading channel").
+- `Paper trading: <stock> has been on hold since <day> ...`: see "Splits and holds".
 - `The bot may not attach files, so Reports post without their charts. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
 - The evening sweep or the morning pass failing for a reason that is not Schwab (`Ingest job evening_sweep is failing ...`, `Ingest job morning_open_interest is failing ...`).
   When the Outcomes stage is what failed, the stored Track record stays as it was until the next successful run.
@@ -1269,7 +1354,8 @@ These kinds of data cannot be fetched again:
 
 - Popularity snapshots (`popularity_snapshot`): ApeWisdom serves only the current reading, so a missed poll is gone for good.
 - The `/report` usage record (`report_use`): who used it and when.
-- User state such as paper trades, settings and roles.
+- Paper trading (`paper_fill`, `paper_split`, `paper_close`, `paper_hold`, `paper_trade_request`, `paper_notice` and `paper_view`): the fills, splits and closed positions are the only record of every account, so losing them loses what each player holds; the requests include the trades still waiting for the open, the notices what each player was told, and the views who opened positions or the Leaderboard.
+- User state such as settings and roles.
   These are written by the bot and live in the same database.
 - Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 260 days, and not the record of a poll, so older readings are gone for good.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.

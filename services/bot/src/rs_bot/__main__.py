@@ -23,16 +23,20 @@ import discord
 from discord import app_commands
 from pydantic import ValidationError
 
+from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import ChannelSender
+from rs_bot.fill_delivery import DiscordFillSender, FillDelivery
 from rs_bot.listener import ListenLoop
+from rs_bot.notice_delivery import DiscordNoticeSender, NoticeDelivery
 from rs_bot.pings import DiscordGuildRoles, PingRoles
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.settings import BotSettings
 from rs_bot.sweep import SweepWorker
 from rs_bot.token_notices import TokenAgeNotifier
+from rs_bot.trade import TradeCommand
 from rs_domain import SystemClock
 from rs_observability import (
     DictCounterCollector,
@@ -43,6 +47,8 @@ from rs_observability import (
     start_metrics_server,
 )
 from rs_persistence import (
+    FILL_NOTIFY_CHANNEL,
+    NOTICE_NOTIFY_CHANNEL,
     NOTIFY_CHANNEL,
     build_engine,
     build_session_factory,
@@ -76,6 +82,7 @@ async def run_bot(settings: BotSettings) -> int:
     client = discord.Client(intents=discord.Intents.default())
     tree = app_commands.CommandTree(client)
     listen_task = sweep_task = gateway_task = notice_task = metrics_server = None
+    fill_listen_task = fill_task = dm_listen_task = dm_task = None
     try:
         # :9091 side-port, up before Discord so a wedged login is
         # scrapeable. namespace="" - the counter names are bare.
@@ -94,12 +101,14 @@ async def run_bot(settings: BotSettings) -> int:
             flow=SchwabAuthFlow(session_factory),
             pings=PingRoles(session_factory),
             reports=ReportCommand(session_factory, SystemClock(), counters, calendar=calendar),
+            trades=TradeCommand(session_factory, SystemClock()),
+            channels=ChannelSettings(session_factory, SystemClock()),
             admin_user_id=settings.admin_user_id,
         )
         try:
             await tree.sync()
         except Exception:  # alerts do not need the commands, so a failed sync must not stop the bot
-            logger.exception("could not sync slash commands - /report, /setup and /pings may be missing")
+            logger.exception("could not sync slash commands - /report, /trade, /setup and /pings may be missing")
         gateway_task = asyncio.create_task(client.connect(), name="gateway")
         try:
             channel = await client.fetch_channel(settings.alert_channel_id)
@@ -132,12 +141,13 @@ async def run_bot(settings: BotSettings) -> int:
             return 1
         guild_id = channel.guild.id
         assert client.user is not None  # set by login
+        health = HealthTracker("bot")
         worker = SweepWorker(
             session_factory,
             ChannelSender(client, channel, client.user.id),
             clock=SystemClock(),
             sweep_seconds=settings.sweep_seconds,
-            health=HealthTracker("bot"),
+            health=health,
             max_attempts=settings.post_max_attempts,
             counters=counters,
             roles=DiscordGuildRoles(lambda: client.get_guild(guild_id)),
@@ -149,20 +159,56 @@ async def run_bot(settings: BotSettings) -> int:
             session_factory, AdminDirectMessenger(client, settings.admin_user_id), SystemClock()
         )
         notice_task = asyncio.create_task(notifier.run(), name="token-notices")
+        # A worker of its own, so a fill that cannot be posted never delays an Alert.
+        fills = FillDelivery(
+            session_factory,
+            DiscordFillSender(client, client.user.id),
+            clock=SystemClock(),
+            sweep_seconds=settings.sweep_seconds,
+            health=health,
+            counters=counters,
+            max_attempts=settings.post_max_attempts,
+        )
+        fill_listener = ListenLoop(
+            psycopg_conninfo(settings.rs_db_url), fills.wake, counters=counters, channel=FILL_NOTIFY_CHANNEL
+        )
+        fill_listen_task = asyncio.create_task(fill_listener.run(), name="listen-fills")
+        dms = NoticeDelivery(
+            session_factory,
+            DiscordNoticeSender(client, client.user.id),
+            clock=SystemClock(),
+            sweep_seconds=settings.sweep_seconds,
+            health=health,
+            counters=counters,
+            max_attempts=settings.post_max_attempts,
+        )
+        dm_listener = ListenLoop(
+            psycopg_conninfo(settings.rs_db_url), dms.wake, counters=counters, channel=NOTICE_NOTIFY_CHANNEL
+        )
+        dm_listen_task = asyncio.create_task(dm_listener.run(), name="listen-notices")
 
         loop = asyncio.get_running_loop()
+        def stop() -> None:
+            worker.request_stop()
+            fills.request_stop()
+            dms.request_stop()
+
         for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, worker.request_stop)
+            loop.add_signal_handler(sig, stop)
 
         # run() opens with the unconditional initial sweep - the backlog
         # reconcile; a DB down at startup crashes it, and we exit 1 below.
         sweep_task = asyncio.create_task(worker.run(), name="sweep")
+        fill_task = asyncio.create_task(fills.run(), name="fill-posts")
+        dm_task = asyncio.create_task(dms.run(), name="paper-dms")
         done, _ = await asyncio.wait({sweep_task, gateway_task}, return_when=asyncio.FIRST_COMPLETED)
 
         if sweep_task in done:
             if (sweep_exc := sweep_task.exception()) is not None:
                 logger.error("sweep worker crashed", exc_info=sweep_exc)
                 return 1
+            await fill_task
+            await dm_task
             logger.info("shutdown requested - in-flight post finished")
             return 0
         # client.connect() returns only on close or a fatal gateway error;
@@ -170,7 +216,16 @@ async def run_bot(settings: BotSettings) -> int:
         logger.error("Discord gateway ended unexpectedly", exc_info=gateway_task.exception())
         return 1
     finally:
-        for task in (listen_task, sweep_task, gateway_task, notice_task):
+        for task in (
+            listen_task,
+            sweep_task,
+            gateway_task,
+            notice_task,
+            fill_listen_task,
+            fill_task,
+            dm_listen_task,
+            dm_task,
+        ):
             if task is None:
                 continue
             task.cancel()

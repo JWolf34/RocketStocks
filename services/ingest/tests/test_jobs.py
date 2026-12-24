@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ from rs_domain import (
     EASTERN,
     ChainPass,
     FetchStatus,
+    SplitHold,
     UniverseCounts,
     UniverseListing,
     UniverseSnapshot,
@@ -23,6 +25,7 @@ from rs_ingest.volume_surge import VolumeSurgeSettings
 from rs_observability import HealthTracker, QuietFailure, SourceFailed
 from rs_persistence import (
     ChainRepository,
+    PaperSplitRepository,
     PopularitySnapshotRow,
     UniverseRepository,
 )
@@ -189,6 +192,24 @@ async def test_a_symbol_schwab_refuses_is_not_a_failure_and_does_not_fail_the_ba
     await job.run()
 
     assert notices == []
+
+
+async def test_the_popularity_poll_pings_a_hold_two_evenings_did_not_settle(session_factory, notices):
+    # Raised Friday. No evening job runs here, as when Schwab is signed out or the daemon starts
+    # after the bars have to stop.
+    hold = SplitHold(symbol="AAA", day=date(2026, 10, 16), price=Decimal(40), price_day=date(2026, 10, 15))
+    async with session_factory() as session:
+        await PaperSplitRepository(session).hold(
+            hold, held_at=EVE.now(), quoted=Decimal(20), previous_close=None, signs="price_ratio"
+        )
+        await session.commit()
+    job = _job(session_factory, "popularity_poll", handler=lambda request: httpx.Response(400), clock=EVE)
+
+    for _ in range(2):
+        with pytest.raises(Exception):  # noqa: B017 - ApeWisdom refuses, which the ping comes before
+            await job.run()
+
+    assert len([notice for notice in notices if "AAA has been on hold since" in notice]) == 1
 
 
 class FakeClock:

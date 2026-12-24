@@ -13,6 +13,7 @@ computed by the database so it can never disagree with `triggered_at` / `hit_at`
 """
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -26,8 +27,10 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    Numeric,
     SmallInteger,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import ENUM, JSONB, TIMESTAMP
@@ -41,8 +44,11 @@ from rs_domain import (
     EarningsOrigin,
     EarningsTime,
     FetchStatus,
+    PaperView,
     PopularityOrigin,
     ReadingOrigin,
+    TradeSide,
+    TradeState,
     Verdict,
 )
 
@@ -476,6 +482,179 @@ class ReportUseRow(Base):
     discord_user_id: Mapped[int] = mapped_column(BigInteger)
     used_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     shared: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
+class PaperTradeRequestRow(Base):
+    """paper_trade_request: a trade the bot asked ingest for. `shares` is null for a sell of
+    everything held, until it waits; `refusal` and `facts` say why a refused one was refused;
+    `opens_at` is the open a waiting one waits for and `set_aside` the cash held for it, worked
+    out at a price of `price_day`, true at `price_at` unless a daily close."""
+
+    __tablename__ = "paper_trade_request"
+    __table_args__ = (
+        Index("ix_paper_trade_request_open", "id", postgresql_where=text("state = 'requested'")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    player_id: Mapped[int] = mapped_column(BigInteger)
+    requested_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    symbol: Mapped[str] = mapped_column(Text)
+    side: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in TradeSide), name="paper_trade_side", create_type=False)
+    )
+    shares: Mapped[int | None] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in TradeState), name="paper_trade_state", create_type=False),
+        server_default=text("'requested'"),
+    )
+    refusal: Mapped[str | None] = mapped_column(Text)
+    facts: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    settled_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    opens_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    set_aside: Mapped[Decimal | None] = mapped_column(Numeric)
+    price_day: Mapped[date | None] = mapped_column(Date)
+    price_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class PaperNoticeRow(Base):
+    """paper_notice: one change to an account its player did not ask for, with the delivery
+    cursor of the direct message telling them."""
+
+    __tablename__ = "paper_notice"
+    __table_args__ = (
+        Index("ix_paper_notice_player_id", "player_id", "happened_at"),
+        Index("ix_paper_notice_undelivered", "id", postgresql_where=text("delivery IN ('pending', 'sending')")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    player_id: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(Text)
+    symbol: Mapped[str] = mapped_column(Text)
+    happened_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    facts: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    delivery: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in Delivery), name="alert_delivery", create_type=False),
+        server_default=text("'pending'"),
+    )
+    sending_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    post_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class PaperViewRow(Base):
+    """paper_view: one time a member opened their positions or the Leaderboard."""
+
+    __tablename__ = "paper_view"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    discord_user_id: Mapped[int] = mapped_column(BigInteger)
+    viewed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    view: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in PaperView), name="paper_view_kind", create_type=False)
+    )
+
+
+class PaperFillRow(Base):
+    """paper_fill: one filled paper trade, the record an account is worked out from, with the
+    delivery cursor of the line posted for it: the states, sending mark and attempt count of
+    `alerts`."""
+
+    __tablename__ = "paper_fill"
+    __table_args__ = (
+        UniqueConstraint("request_id", name="uq_paper_fill_request_id"),
+        Index("ix_paper_fill_player_id", "player_id", "id"),
+        Index("ix_paper_fill_undelivered", "id", postgresql_where=text("delivery IN ('pending', 'sending')")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    request_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("paper_trade_request.id"))
+    player_id: Mapped[int] = mapped_column(BigInteger)
+    symbol: Mapped[str] = mapped_column(Text)
+    side: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in TradeSide), name="paper_trade_side", create_type=False)
+    )
+    shares: Mapped[int] = mapped_column(BigInteger)
+    price: Mapped[Decimal] = mapped_column(Numeric)
+    traded_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    filled_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    spy_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    delivery: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in Delivery), name="alert_delivery", create_type=False),
+        server_default=text("'pending'"),
+    )
+    sending_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class PaperCloseRow(Base):
+    """paper_close: one position closed because its stock left the listings, part of the
+    record an account is worked out from. `price_at` is null when `price` is a daily close."""
+
+    __tablename__ = "paper_close"
+    __table_args__ = (Index("ix_paper_close_player_id", "player_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    player_id: Mapped[int] = mapped_column(BigInteger)
+    symbol: Mapped[str] = mapped_column(Text)
+    shares: Mapped[int] = mapped_column(BigInteger)
+    price: Mapped[Decimal] = mapped_column(Numeric)
+    price_day: Mapped[date] = mapped_column(Date)
+    price_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    closed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class PaperSplitRow(Base):
+    """paper_split: a stock's split, part of the record of every account that held it."""
+
+    __tablename__ = "paper_split"
+    __table_args__ = (UniqueConstraint("symbol", "day", name="uq_paper_split_symbol_day"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    symbol: Mapped[str] = mapped_column(Text)
+    day: Mapped[date] = mapped_column(Date)
+    new_shares: Mapped[int] = mapped_column(BigInteger)
+    old_shares: Mapped[int] = mapped_column(BigInteger)
+    price: Mapped[Decimal] = mapped_column(Numeric)
+    recorded_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class PaperHoldRow(Base):
+    """paper_hold: a stock on hold while it may have split, with what raised the suspicion.
+    Rows are kept once released."""
+
+    __tablename__ = "paper_hold"
+    __table_args__ = (
+        Index("uq_paper_hold_open", "symbol", unique=True, postgresql_where=text("released_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    symbol: Mapped[str] = mapped_column(Text)
+    day: Mapped[date] = mapped_column(Date)
+    held_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    price: Mapped[Decimal] = mapped_column(Numeric)
+    price_day: Mapped[date] = mapped_column(Date)
+    quoted: Mapped[Decimal] = mapped_column(Numeric)
+    previous_close: Mapped[Decimal | None] = mapped_column(Numeric)
+    signs: Mapped[str] = mapped_column(Text)
+    released_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    pinged_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+
+
+class ChannelSettingRow(Base):
+    """channel_setting: the channel an admin chose for one kind of post. A plain id, not a
+    key: the channel lives in Discord and may be deleted there."""
+
+    __tablename__ = "channel_setting"
+
+    purpose: Mapped[str] = mapped_column(Text, primary_key=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger)
+    set_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
 
 
 class SchwabTokenRow(Base):

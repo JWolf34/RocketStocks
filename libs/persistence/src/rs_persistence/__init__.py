@@ -18,9 +18,15 @@ from rs_persistence.auth_requests import (
 )
 from rs_persistence.candidates import CandidateRepository
 from rs_persistence.chains import ChainRepository
+from rs_persistence.channel_settings import (
+    PAPER_TRADING_CHANNEL,
+    ChannelSetting,
+    ChannelSettingRepository,
+)
 from rs_persistence.daily_bars import DailyBarRepository
 from rs_persistence.earnings_snapshots import EarningsSnapshotRepository
 from rs_persistence.engine import build_engine, build_session_factory, psycopg_conninfo
+from rs_persistence.fill_delivery import FillDeliveryRepository, PendingFill
 from rs_persistence.intraday import IntradayRepository
 from rs_persistence.models import (
     AlertRow,
@@ -28,6 +34,7 @@ from rs_persistence.models import (
     Base,
     CandidateRow,
     ChainFetchRow,
+    ChannelSettingRow,
     DailyBarRow,
     EarningsSnapshotRow,
     IntradayBackfillRow,
@@ -36,6 +43,13 @@ from rs_persistence.models import (
     OptionContractRow,
     OptionOpenInterestRow,
     OutcomeRow,
+    PaperCloseRow,
+    PaperFillRow,
+    PaperHoldRow,
+    PaperNoticeRow,
+    PaperSplitRow,
+    PaperTradeRequestRow,
+    PaperViewRow,
     PopularitySnapshotRow,
     ReportDeliveryRow,
     ReportUseRow,
@@ -49,6 +63,19 @@ from rs_persistence.models import (
     UniverseSnapshotRow,
     UnpricedSymbolRow,
 )
+from rs_persistence.paper_notices import (
+    NOTICE_NOTIFY_CHANNEL,
+    PaperNoticeRepository,
+    PendingNotice,
+)
+from rs_persistence.paper_splits import PaperSplitRepository
+from rs_persistence.paper_trades import (
+    FILL_NOTIFY_CHANNEL,
+    TRADE_NOTIFY_CHANNEL,
+    TRADE_REQUEST_WINDOW,
+    PaperTradeRepository,
+)
+from rs_persistence.paper_views import PaperViewRepository
 from rs_persistence.popularity import PopularityRepository
 from rs_persistence.report_delivery import PendingReport, ReportDeliveryRepository
 from rs_persistence.report_uses import ReportUseRepository
@@ -74,6 +101,7 @@ def migration_config(db_url: str) -> Config:
 
 
 __all__ = [
+    "NOTICE_NOTIFY_CHANNEL",
     "AUTH_NOTIFY_CHANNEL",
     "AUTH_REQUEST_WINDOW",
     "NOTIFY_CHANNEL",
@@ -88,6 +116,14 @@ __all__ = [
     "CandidateRow",
     "ChainFetchRow",
     "ChainRepository",
+    "ChannelSetting",
+    "ChannelSettingRepository",
+    "ChannelSettingRow",
+    "FILL_NOTIFY_CHANNEL",
+    "FillDeliveryRepository",
+    "PAPER_TRADING_CHANNEL",
+    "PendingFill",
+    "PendingNotice",
     "TrackRecordRepository",
     "TrackRecordRow",
     "DailyBarRepository",
@@ -101,6 +137,19 @@ __all__ = [
     "OptionContractRow",
     "OptionOpenInterestRow",
     "OutcomeRow",
+    "PaperCloseRow",
+    "PaperFillRow",
+    "PaperNoticeRepository",
+    "PaperNoticeRow",
+    "PaperHoldRow",
+    "PaperSplitRepository",
+    "PaperSplitRow",
+    "PaperTradeRepository",
+    "PaperTradeRequestRow",
+    "PaperViewRepository",
+    "PaperViewRow",
+    "TRADE_NOTIFY_CHANNEL",
+    "TRADE_REQUEST_WINDOW",
     "PendingAlert",
     "PendingReport",
     "PopularityRepository",

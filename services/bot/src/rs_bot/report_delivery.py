@@ -18,18 +18,15 @@ from typing import Any, Protocol
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.discord_sender import report_discord_health
+from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS
 from rs_bot.render import Report, alert_price_field, report_marker
-from rs_bot.report import build_report, refused, send_with_fallback
+from rs_bot.report import build_report, report_unless_refused, send_with_fallback
 from rs_bot.retry_gate import RetryGate
 from rs_domain import ALERT_STALE_AFTER, Clock, Delivery, TradingCalendar
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
 from rs_persistence import PendingReport, ReportDeliveryRepository
 
 logger = logging.getLogger(__name__)
-
-# A send or a history read that hangs longer than this is a failure.
-DISCORD_TIMEOUT_SECONDS = 30.0
 
 
 class ReportSender(Protocol):
@@ -99,7 +96,7 @@ class ReportDelivery:
                 found = await self._preemptible(self._find(item.thread_id, item.alert_id, item.sending_at))
             except Exception as exc:
                 # It may have posted, so it is not sent; past the limit it is given up.
-                await self._report_discord(exc)
+                await report_unless_refused(self._health, exc)
                 logger.error("could not read history to check the Report - not posting it", exc_info=True)
                 if self._too_old(item):
                     await self._give_up_stale(item)
@@ -196,12 +193,6 @@ class ReportDelivery:
     def _too_old(self, item: PendingReport) -> bool:
         return self._clock.now() - item.alert.triggered_at > ALERT_STALE_AFTER
 
-    async def _report_discord(self, exc: Exception) -> None:
-        # A refusal (a deleted thread, a thread-only permission) is this Report's problem and not
-        # Discord failing: reported as that, the next Alert would clear it and it would flap.
-        if not (isinstance(exc, discord.HTTPException) and refused(exc)):
-            await report_discord_health(self._health, exc)
-
     async def _give_up_stale(self, item: PendingReport) -> None:
         async with self._session_factory() as session:
             settled = await ReportDeliveryRepository(session).mark_stale(item.alert_id)
@@ -215,7 +206,7 @@ class ReportDelivery:
         self._counters["report_failures_total"] += 1
         logger.error("the Report on %s failed", item.alert.symbol, exc_info=exc)
         try:
-            await self._report_discord(exc)
+            await report_unless_refused(self._health, exc)
             async with self._session_factory() as session:
                 attempts = await ReportDeliveryRepository(session).increment_post_attempts(item.alert_id)
                 await session.commit()

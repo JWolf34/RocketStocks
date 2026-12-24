@@ -70,6 +70,14 @@ The resolution is the sampling interval, so a time below means "between the two 
 - **Implied volatility** and the underlying price change at every sample, overnight included (OKUR's underlying price never moved, and its volatility still changed on a third of its contracts).
 - **New contracts** were listed at 04:00 ET (50 for AAPL, 38 for NVDA, 182 for AMD); none disappeared overnight.
 
+## Quote timeliness
+
+Measured 2026-12-23 on the production VM: six live quote rounds the volume probe took in market hours, 61 stocks each.
+
+- Every entry had `realtime` true and a `tradeTime`, so quotes on this account are real-time and carry the last trade's time.
+- In each round the newest quote was 0 seconds old, and the newest trade 0 to 1 seconds old, when the answer was saved.
+- Those ages are of the newest stock in a round, not of every stock.
+
 ## Price history
 
 - One-minute history depth is about 47 calendar days (about 33 trading days), identical for every symbol tested from SPY to illiquid names, so it is a server-side global window.

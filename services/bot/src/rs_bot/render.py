@@ -12,6 +12,8 @@ never render-poisoned.
 Discord caps an embed at 25 fields, 256-char names, 1024-char values and 6000
 characters in all. Fields are clipped and, if the total is still over, dropped
 from the end, so the same alert always renders the same embed.
+
+`paper_render`, beside this module, is the rest of the rendering layer: what paper trading says.
 """
 
 import io
@@ -20,6 +22,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -41,6 +44,7 @@ from rs_bot.chart import draw_chart
 from rs_bot.triggers import TRIGGER_LABELS, TRIGGER_LETTERS
 from rs_domain import (
     BENCHMARK,
+    EASTERN,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
     VOLUME_SURGE,
@@ -172,10 +176,10 @@ def _alert_embed(
     alert = pending.alert
     embed = discord.Embed(
         title=f"{alert.symbol} · {TRIGGER_LABELS[alert.trigger]}",
-        description=_clip(talking_point, MAX_DESCRIPTION),
+        description=clip(talking_point, MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
-    embed.set_footer(text=_clip(f"{footer_marker(pending.id)} | {alert.trigger} v{rule_version}", MAX_FOOTER))
+    embed.set_footer(text=clip(f"{footer_marker(pending.id)} | {alert.trigger} v{rule_version}", MAX_FOOTER))
     for name, value in _fit(embed, fields):
         embed.add_field(name=name, value=value, inline=False)
     return embed
@@ -210,10 +214,10 @@ def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.
         )
     if not lines:
         lines.append("It escalated; the details were not stored.")
-    lines.append(f"As of {_when(payload.polled_at)}")
+    lines.append(f"As of {when(payload.polled_at)}")
     embed = discord.Embed(
         title=f"{alert.symbol} · {label} escalated",
-        description=_clip("\n".join(lines), MAX_DESCRIPTION),
+        description=clip("\n".join(lines), MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
     embed.set_footer(text=f"{footer_marker(pending.id)} | reply to #{alert.reply_to}")
@@ -294,12 +298,12 @@ def _volume_rule_text(payload: VolumeSurgePayload) -> str:
 
 def _volume_price_line(figures: VolumeSurgeFigures) -> str:
     moved = "change n/a" if figures.change is None else f"{_percent(figures.change)} today"
-    return f"{_dollars(figures.price)}, {moved} ({BENCHMARK} {_percent(figures.benchmark_change)})"
+    return f"{dollars(figures.price)}, {moved} ({BENCHMARK} {_percent(figures.benchmark_change)})"
 
 
 def _volume_price_text(figures: VolumeSurgeFigures) -> str:
     # The mark of the reading that fired: the As-of time of its price and its volume.
-    return f"{_volume_price_line(figures)}\nAs of {_when(figures.polled_at)}"
+    return f"{_volume_price_line(figures)}\nAs of {when(figures.polled_at)}"
 
 
 def render_generic(pending: PendingAlert) -> discord.Embed:
@@ -307,20 +311,20 @@ def render_generic(pending: PendingAlert) -> discord.Embed:
     # nothing here depends on the payload's shape.
     alert = pending.alert
     embed = discord.Embed(
-        title=_clip(f"{alert.symbol} · {alert.trigger}", MAX_NAME),
-        description=_clip(str(alert.payload), MAX_DESCRIPTION),
+        title=clip(f"{alert.symbol} · {alert.trigger}", MAX_NAME),
+        description=clip(str(alert.payload), MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
     embed.set_footer(text=footer_marker(pending.id))
     return embed
 
 
-def _clip(text: str, limit: int) -> str:
+def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - len(ELLIPSIS)] + ELLIPSIS
 
 
 def _fit(embed: discord.Embed, fields: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    fitted = [(_clip(n, MAX_NAME), _clip(v, MAX_VALUE)) for n, v in fields[:MAX_FIELDS]]
+    fitted = [(clip(n, MAX_NAME), clip(v, MAX_VALUE)) for n, v in fields[:MAX_FIELDS]]
     used = len(embed.title or "") + len(embed.description or "") + len(embed.footer.text or "")
     while fitted and used + sum(len(n) + len(v) for n, v in fitted) > MAX_TOTAL:
         fitted.pop()
@@ -331,7 +335,7 @@ def _unavailable(fact: FactUnavailable) -> str:
     return f"unavailable: {fact.reason}"
 
 
-def _when(moment: datetime) -> str:
+def when(moment: datetime) -> str:
     """A moment as Discord timestamp markup, so each reader sees their own zone."""
     unix = int(moment.timestamp())
     return f"<t:{unix}:f> (<t:{unix}:R>)"
@@ -362,7 +366,7 @@ def _rule_text(payload: PopularitySurgePayload) -> str:
             )
         else:
             lines.append(f"{_rank_jump_line(payload.rank_24h_ago, payload.rank)} (gained {payload.rank_gain})")
-    lines.append(f"Popularity as of {_when(payload.polled_at)}")
+    lines.append(f"Popularity as of {when(payload.polled_at)}")
     return "\n".join(lines)
 
 
@@ -372,7 +376,7 @@ def _price_text(payload: PopularitySurgePayload) -> str:
         return _unavailable(fact)
     return (
         f"${fact.last_price:,.2f} ({fact.change_pct:+.2f}% vs previous close ${fact.previous_close:,.2f})\n"
-        f"As of {_when(fact.quote_time)}"
+        f"As of {when(fact.quote_time)}"
     )
 
 
@@ -473,18 +477,41 @@ CHART_UNAVAILABLE = "The chart is unavailable."
 MAX_PAST_HITS = 5  # past hits a Report lists
 
 
+PAPER_TRADE_PREFIX = "paper-trade:"
+
+
+def paper_trade_button(symbol: str) -> discord.ui.Button:
+    """A Report's Paper trade button, naming its stock (`trade_button` answers a press)."""
+    return discord.ui.Button(
+        label="Paper trade", style=discord.ButtonStyle.secondary, custom_id=f"{PAPER_TRADE_PREFIX}{symbol}"
+    )
+
+
+def paper_trade_view(symbol: str) -> discord.ui.View:
+    """The button on its own, to send or edit a message with."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(paper_trade_button(symbol))
+    view.stop()  # only drawn: a view still listening would be kept for every message sent
+    return view
+
+
 @dataclass(frozen=True)
 class Report:
-    """A finished Report: its text and, when it has one, the image shown above it."""
+    """A finished Report: its stock, its text and, when it has one, the image shown above it."""
 
     embed: discord.Embed
+    symbol: str
     image: bytes | None = None
 
-    def message(self) -> dict[str, Any]:
-        """The arguments that send it. A file is read once when sent, so each call makes one."""
-        if self.image is None:
-            return {"embed": self.embed}
-        return {"embed": self.embed, "file": discord.File(io.BytesIO(self.image), filename="report.png")}
+    def message(self, view: discord.ui.View | None = None) -> dict[str, Any]:
+        """The arguments that send it, under `view` or else its Paper trade button alone. A
+        file is read once when sent, so each call makes one."""
+        if view is None:
+            view = paper_trade_view(self.symbol)
+        message: dict[str, Any] = {"embed": self.embed, "view": view}
+        if self.image is not None:
+            message["file"] = discord.File(io.BytesIO(self.image), filename="report.png")
+        return message
 
     def without_chart(self) -> "Report":
         """The same text saying the chart is unavailable, with no image."""
@@ -493,7 +520,7 @@ class Report:
         if self.embed.footer.text is not None:
             embed.set_footer(text=self.embed.footer.text)
         _add_fields(embed, [(field.name or "", field.value or "") for field in self.embed.fields])
-        return Report(embed)
+        return Report(embed, self.symbol)
 
 
 def render_report(
@@ -507,16 +534,16 @@ def render_report(
     """The stock, one field per section and the chart drawn from `chart`; with none, the
     text says the chart is unavailable. Drawing blocks, so a caller with a chart runs this
     off the event loop."""
-    embed = discord.Embed(title=_clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
+    embed = discord.Embed(title=clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
     if footer is not None:
-        embed.set_footer(text=_clip(footer, MAX_FOOTER))
+        embed.set_footer(text=clip(footer, MAX_FOOTER))
     image = None
     if chart is None:
         embed.description = CHART_UNAVAILABLE
     else:
         image = draw_chart(symbol, chart)
     _add_fields(embed, fields)
-    return Report(embed, image)
+    return Report(embed, symbol, image)
 
 
 def _add_fields(embed: discord.Embed, fields: list[tuple[str, str]]) -> None:
@@ -529,18 +556,18 @@ def alert_price_field(alert: Alert) -> tuple[str, str]:
     """The price saved with the Alert and its quote time, or why the Alert has none."""
     name = "Price at the Alert"
     if alert.alert_price is not None and alert.quote_time is not None:
-        return name, f"{_dollars(alert.alert_price)}\nAs of {_when(alert.quote_time)}"
+        return name, f"{dollars(alert.alert_price)}\nAs of {when(alert.quote_time)}"
     try:
         fact = PopularitySurgePayload.model_validate(alert.payload).facts.price_move
     except ValueError:  # another Trigger's payload, or one that no longer parses
         fact = None
     if not isinstance(fact, FactUnavailable):
         fact = FactUnavailable(reason="no price was saved with the Alert")
-    return name, _clip(_unavailable(fact), MAX_VALUE)
+    return name, clip(_unavailable(fact), MAX_VALUE)
 
 
 def suggestion_label(symbol: str, name: str) -> str:
-    return _clip(f"{symbol} · {name}", MAX_CHOICE)
+    return clip(f"{symbol} · {name}", MAX_CHOICE)
 
 
 def unreadable_field(section: str) -> tuple[str, str]:
@@ -552,7 +579,7 @@ def popularity_field(latest: LatestPopularity | None, normal: Normal | None) -> 
     polls say what that is."""
     if latest is None:
         return "Popularity", "No Popularity is stored for this stock."
-    lines = [f"As of {_when(latest.polled_at)}"]
+    lines = [f"As of {when(latest.polled_at)}"]
     if latest.listed:
         now = f"#{latest.last.rank:,} with {_mentions(latest.last.mentions)}"
         if normal is None:
@@ -563,7 +590,7 @@ def popularity_field(latest: LatestPopularity | None, normal: Normal | None) -> 
             lines.append(f"{now}, {latest.last.mentions / normal.mentions:.1f}x its normal {normal.mentions:,}")
     else:
         lines.append("Not listed at the latest poll.")
-        lines.append(f"Last listed {_when(latest.last.polled_at)}")
+        lines.append(f"Last listed {when(latest.last.polled_at)}")
         if normal is None:
             lines.append(f"{_NO_NORMAL.capitalize()}.")
         elif normal.mentions == 0:
@@ -581,7 +608,7 @@ def _mentions(count: int) -> str:
 
 def _today_head(day: date) -> str:
     # The date, not only "today": a thread Report is read on later days.
-    return f"Today ({_day(day)}): "
+    return f"Today ({day_text(day)}): "
 
 
 def _clock_time(moment: datetime) -> str:
@@ -603,8 +630,8 @@ def price_today_line(day: date, reading: IntradayReading, today: PriceToday, *, 
         moved += f" ({BENCHMARK} {_percent(against)})"
     # A stock that has not traded today still carries an earlier quote, which needs its date.
     quoted = reading.quote_time
-    when = _clock_time(quoted) if eastern_day(quoted) == day else _when(quoted)
-    return f"{_today_head(day)}{_dollars(reading.price)}, {moved}, as of {when}{_old(stale)}"
+    quoted_at = _clock_time(quoted) if eastern_day(quoted) == day else when(quoted)
+    return f"{_today_head(day)}{dollars(reading.price)}, {moved}, as of {quoted_at}{_old(stale)}"
 
 
 def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *, stale: bool) -> str:
@@ -659,8 +686,8 @@ def price_field(reading: PriceReading | None, today: str | None = None) -> tuple
     if reading.sessions_behind:
         plural = "" if reading.sessions_behind == 1 else "s"
         lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
-    name = f"Price (closed {_day(reading.session)} at {_dollars(reading.close)})"
-    return name, _clip(_lines(*lines, today), MAX_VALUE)
+    name = f"Price (closed {day_text(reading.session)} at {dollars(reading.close)})"
+    return name, clip(_lines(*lines, today), MAX_VALUE)
 
 
 def _lines(*lines: str | None) -> str:
@@ -681,7 +708,7 @@ def volume_field(reading: VolumeReading | None, today: str | None = None) -> tup
         text += "; its normal is no shares at all, so there is no multiple"
     else:
         text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
-    return f"Volume ({_day(reading.session)})", _lines(text, today)
+    return f"Volume ({day_text(reading.session)})", _lines(text, today)
 
 
 class NoOptions(StrEnum):
@@ -718,11 +745,11 @@ def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
         lines.append(_most_traded_heading(activity))
         for contract in activity.most_traded:
             lines.append(_contract_text(contract, session) + _held_text(activity.before, contract))
-    return _options_name(session), _clip("\n".join(lines), MAX_VALUE)
+    return _options_name(session), clip("\n".join(lines), MAX_VALUE)
 
 
 def _options_name(session: date | None) -> str:
-    return "Options" if session is None else f"Options (session of {_day(session)})"
+    return "Options" if session is None else f"Options (session of {day_text(session)})"
 
 
 def _open_interest_text(activity: OptionsActivity) -> str:
@@ -730,11 +757,11 @@ def _open_interest_text(activity: OptionsActivity) -> str:
     if isinstance(interest, NoOpenInterest):
         return f"Open interest: unavailable, {_no_open_interest_text(interest, session)}"
     assert session is not None  # a session's rows name it
-    return f"Open interest ({_day(session)}): {interest.calls:,} calls, {interest.puts:,} puts"
+    return f"Open interest ({day_text(session)}): {interest.calls:,} calls, {interest.puts:,} puts"
 
 
 def _no_open_interest_text(why: NoOpenInterest, session: date | None) -> str:
-    day = "" if session is None else _day(session)  # None only with no session before
+    day = "" if session is None else day_text(session)  # None only with no session before
     match why:
         case NoOpenInterest.NO_SESSION:
             return "the session before is not known"
@@ -751,7 +778,7 @@ def _most_traded_heading(activity: OptionsActivity) -> str:
     if isinstance(before, NoOpenInterest):
         return f"Most traded (open interest unavailable: {_no_open_interest_text(before, session)})"
     assert session is not None  # a session's rows name it
-    return f"Most traded (open interest of {_day(session)})"
+    return f"Most traded (open interest of {day_text(session)})"
 
 
 def _held_text(before: Mapping[str, int] | NoOpenInterest, contract: OptionContract) -> str:
@@ -764,7 +791,7 @@ def _held_text(before: Mapping[str, int] | NoOpenInterest, contract: OptionContr
 
 
 def _priced_in_text(priced: PricedIn) -> str:
-    by = "" if priced.expiry is None else f" by {_day(priced.expiry)}"
+    by = "" if priced.expiry is None else f" by {day_text(priced.expiry)}"
     match priced.move:
         case NoPricedIn.NO_EXPIRY:
             why = "no expiry at least 7 days out"
@@ -848,15 +875,29 @@ def track_record_field(trigger: str, records: Sequence[TrackRecord], kind: str =
     name = f"Track record: {TRIGGER_LABELS[trigger]}"
     if kind:
         name += f" ({_KIND_LABELS[VolumeKind(kind)]})"
-    return name, _clip(_track_record_text(records, False), MAX_VALUE)
+    return name, clip(_track_record_text(records, False), MAX_VALUE)
 
 
 def _percent(value: float | Gap | None) -> str:
     return _signed_percent(value) if isinstance(value, float) else "n/a"
 
 
-def _dollars(price: float) -> str:
+def eastern_time(moment: datetime) -> str:
+    """A time of day in New York, where a reader's own zone cannot be shown."""
+    return f"{moment.astimezone(EASTERN):%I:%M %p} ET".lstrip("0")
+
+
+def dollars(price: float | Decimal) -> str:
     return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
+
+
+def cents(amount: Decimal, rounding: str = ROUND_HALF_UP) -> str:
+    """A sum of money to the cent."""
+    return f"${amount.quantize(Decimal('0.01'), rounding=rounding):,.2f}"
+
+
+def share_count(count: int) -> str:
+    return f"{count:,} share" if count == 1 else f"{count:,} shares"
 
 
 def _why(gap: Gap) -> str:
@@ -864,9 +905,9 @@ def _why(gap: Gap) -> str:
         case Missing.TOO_FEW_SESSIONS:
             return "too few sessions stored"
         case Missing.NO_BAR:
-            return f"no bar stored for {_day(gap.day)}"
+            return f"no bar stored for {day_text(gap.day)}"
         case Missing.NO_BENCHMARK_BAR:
-            return f"no {BENCHMARK} bar stored for {_day(gap.day)}"
+            return f"no {BENCHMARK} bar stored for {day_text(gap.day)}"
         case Missing.SUSPECTED_SPLIT:
             return "suspected unadjusted split"
         case Missing.SHORT_MOVE_HISTORY:
@@ -885,7 +926,7 @@ def _why(gap: Gap) -> str:
             return "its five-minute volume has no scale factor"
 
 
-def _day(day: date | None) -> str:
+def day_text(day: date | None) -> str:
     """A session date as a date, never as timestamp markup."""
     assert day is not None
     return f"{day:%a %b} {day.day}"

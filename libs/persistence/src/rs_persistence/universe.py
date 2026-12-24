@@ -1,5 +1,6 @@
 """universe_snapshot and universe_listing: the daily Universe, stored whole by session date."""
 
+from collections.abc import Collection
 from datetime import UTC, date
 
 from sqlalchemy import func, select
@@ -91,6 +92,31 @@ class UniverseRepository:
             .order_by(UniverseListingRow.symbol)
         )
         return list(symbols)
+
+    async def lists(self, symbol: str, day: date) -> bool:
+        """Whether the snapshot of `day` lists `symbol`."""
+        return await self._session.get(UniverseListingRow, (day, symbol)) is not None
+
+    async def missing_from_latest(self, symbols: Collection[str], snapshots: int) -> set[str]:
+        """Those of `symbols` that none of the newest `snapshots` stored lists; none while
+        fewer are stored."""
+        if not symbols:
+            return set()
+        days = list(
+            await self._session.scalars(
+                select(UniverseSnapshotRow.snapshot_date)
+                .order_by(UniverseSnapshotRow.snapshot_date.desc())
+                .limit(snapshots)
+            )
+        )
+        if len(days) < snapshots:
+            return set()
+        listed = await self._session.scalars(
+            select(UniverseListingRow.symbol).where(
+                UniverseListingRow.snapshot_date.in_(days), UniverseListingRow.symbol.in_(symbols)
+            )
+        )
+        return set(symbols) - set(listed)
 
     async def optionable_symbols(self, day: date) -> set[str]:
         """The symbols flagged optionable in the snapshot of `day`."""
