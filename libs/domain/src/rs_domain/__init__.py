@@ -10,7 +10,13 @@ from rs_domain.chains import (
     QuotedContract,
 )
 from rs_domain.clock import SystemClock
-from rs_domain.days import EASTERN, eastern_day, eastern_day_start
+from rs_domain.days import (
+    EASTERN,
+    SESSION_SEARCH,
+    eastern_day,
+    eastern_day_start,
+    previous_session,
+)
 from rs_domain.earnings import EarningsOrigin, EarningsTime, StoredEarnings
 from rs_domain.intraday import INTRADAY_POLL_MINUTES, session_marks
 from rs_domain.models import (
@@ -54,6 +60,8 @@ from rs_domain.universe import (
 )
 
 __all__ = [
+    "SESSION_SEARCH",
+    "previous_session",
     "ALERT_STALE_AFTER",
     "BENCHMARK",
     "EASTERN",

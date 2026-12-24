@@ -47,6 +47,7 @@ from rs_persistence import (
     build_session_factory,
     psycopg_conninfo,
 )
+from rs_sources.calendar import ExchangeCalendar
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +87,12 @@ async def run_bot(settings: BotSettings) -> int:
             logger.error("Discord login failed - check RS_BOT_DISCORD_TOKEN: %s", exc)
             return 1
         session_factory = build_session_factory(engine)
+        calendar = ExchangeCalendar()
         register_commands(
             tree,
             flow=SchwabAuthFlow(session_factory),
             pings=PingRoles(session_factory),
-            reports=ReportCommand(session_factory, SystemClock(), counters),
+            reports=ReportCommand(session_factory, SystemClock(), counters, calendar=calendar),
             admin_user_id=settings.admin_user_id,
         )
         try:
@@ -138,6 +140,7 @@ async def run_bot(settings: BotSettings) -> int:
             max_attempts=settings.post_max_attempts,
             counters=counters,
             roles=DiscordGuildRoles(lambda: client.get_guild(guild_id)),
+            calendar=calendar,
         )
         listener = ListenLoop(psycopg_conninfo(settings.rs_db_url), worker.wake, counters=counters)
         listen_task = asyncio.create_task(listener.run(), name="listen")

@@ -32,6 +32,7 @@ from rs_domain import (
 from rs_observability import HealthTracker, OpsSettings, configure_ops
 from rs_observability.testing import captured_json_stream, json_records
 from rs_persistence import AlertRepository, TrackRecordRepository
+from rs_sources.calendar import ExchangeCalendar
 
 
 def _worker(session_factory, discord_fake: FakeDiscord, **overrides) -> SweepWorker:
@@ -41,7 +42,7 @@ def _worker(session_factory, discord_fake: FakeDiscord, **overrides) -> SweepWor
         "health": HealthTracker("bot"),
         "counters": new_counters(),
     } | overrides
-    return SweepWorker(session_factory, discord_fake, **options)
+    return SweepWorker(session_factory, discord_fake, calendar=ExchangeCalendar(), **options)
 
 
 async def _insert(session_factory, *alerts: Alert) -> list[int]:

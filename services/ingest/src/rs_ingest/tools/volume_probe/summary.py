@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from rs_analysis.intraday import share_traded
 from rs_domain import EASTERN, TradingCalendar, eastern_day
 from rs_ingest.tools.record_dir import PLAN_FILE
 from rs_ingest.tools.sweep_probe.store import slug
@@ -390,12 +391,8 @@ class _Summary:
             "  elapsed | half days, full-day curve",
         )
         spreads = _spreads(rows)
-        points = [(0.0, 0.0), *_points(curve)]
-        full = np.interp(
-            [(n + 1) / len(spreads) for n in range(len(spreads))],
-            [elapsed for elapsed, _ in points],
-            [share for _, share in points],
-        )
+        points = _points(curve)
+        full = [share_traded(points, (n + 1) / len(spreads)) for n in range(len(spreads))]
         for index, (half, whole) in enumerate(zip(spreads, full, strict=True)):
             self._add(f"  {(index + 1) / len(spreads):7.3f} | {half}, {_percent(whole)}")
 

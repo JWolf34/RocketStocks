@@ -19,6 +19,7 @@ from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FakeMember, FakeRoles, FixedClock
 from rs_domain import POPULARITY_SURGE
 from rs_persistence import TriggerRoleRepository
+from rs_sources.calendar import ExchangeCalendar
 
 SURGE_ROLE = 501
 OTHER_ROLE = 502
@@ -270,7 +271,7 @@ def tree(session_factory) -> app_commands.CommandTree:
         tree,
         flow=SchwabAuthFlow(session_factory),
         pings=PingRoles(session_factory),
-        reports=ReportCommand(session_factory, FixedClock(), new_counters()),
+        reports=ReportCommand(session_factory, FixedClock(), new_counters(), calendar=ExchangeCalendar()),
         admin_user_id=None,
     )
     return tree

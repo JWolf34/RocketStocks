@@ -47,6 +47,7 @@ from rs_domain import (
     Clock,
     Delivery,
     TrackRecord,
+    TradingCalendar,
 )
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
 from rs_persistence import (
@@ -92,6 +93,7 @@ class SweepWorker:
         retry_gap_seconds: float | None = None,
         counters: dict[str, int] | None = None,
         roles: GuildRoles | None = None,
+        calendar: TradingCalendar,
     ) -> None:
         self._session_factory = session_factory
         self._sender = sender
@@ -120,6 +122,7 @@ class SweepWorker:
             counters=self.counters,
             wake=self.wake,
             stopping=self._stopping,
+            calendar=calendar,
         )
 
     def request_stop(self) -> None:

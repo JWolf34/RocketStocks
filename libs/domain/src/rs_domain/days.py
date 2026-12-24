@@ -1,9 +1,18 @@
 """The US Eastern calendar day: the day for one Alert per stock and for the budget."""
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from rs_domain.ports import TradingCalendar
+
 EASTERN = ZoneInfo("America/New_York")
+# Calendar days that always hold a session (the longest market closure is four days).
+SESSION_SEARCH = timedelta(days=10)
+
+
+def previous_session(calendar: TradingCalendar, day: date) -> date:
+    """The last session before `day`."""
+    return calendar.sessions_in_range(day - SESSION_SEARCH, day - timedelta(days=1))[-1]
 
 
 def eastern_day(moment: datetime) -> date:
