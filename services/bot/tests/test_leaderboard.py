@@ -47,6 +47,7 @@ from rs_persistence import (
     PaperTradeRepository,
     PaperViewRow,
 )
+from rs_sources.calendar import ExchangeCalendar
 
 # Monday 6 July 2026; New York is four hours behind, and Friday 3 July was a holiday.
 NOW = datetime(2026, 7, 6, 18, 20, tzinfo=UTC)  # 14:20 Eastern
@@ -449,7 +450,7 @@ async def test_leaderboard_is_a_trade_subcommand_for_every_member(session_factor
         tree,
         flow=SchwabAuthFlow(session_factory),
         pings=PingRoles(session_factory),
-        reports=ReportCommand(session_factory, FixedClock(NOW), new_counters()),
+        reports=ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(session_factory, FixedClock(NOW)),
         channels=ChannelSettings(session_factory, FixedClock(NOW)),
         admin_user_id=None,

@@ -18,7 +18,7 @@ from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_nonce
 from rs_bot.render import CHART_UNAVAILABLE, report_marker
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FixedClock
+from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert, volume_figures
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_bot.tools.stage_alert import stage
@@ -26,20 +26,27 @@ from rs_domain import (
     Alert,
     Delivery,
     FactUnavailable,
+    IntradayPoll,
+    IntradayReading,
     PopularityOrigin,
     PopularitySnapshot,
     PriceMoveFact,
+    ReadingOrigin,
     StoredDailyBar,
     SurgeFacts,
+    TrackRecord,
 )
 from rs_observability import HealthTracker, Source
 from rs_persistence import (
     AlertRepository,
     DailyBarRepository,
+    IntradayRepository,
     PopularityRepository,
     ReportDeliveryRepository,
     ReportDeliveryRow,
+    TrackRecordRepository,
 )
+from rs_sources.calendar import ExchangeCalendar
 
 SOON = HIT + timedelta(minutes=5)
 
@@ -50,6 +57,7 @@ def _worker(session_factory, fake: FakeDiscord, *, clock: FixedClock | None = No
         "health": HealthTracker("bot"),
         "counters": new_counters(),
         "retry_gap_seconds": 0,
+        "calendar": ExchangeCalendar(),
     } | overrides
     return SweepWorker(session_factory, fake, clock=clock or FixedClock(SOON), **options)
 
@@ -347,8 +355,10 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
     await stage(session_factory)
     fake = FakeDiscord()
 
-    # The staged Alert is hit at the real time, so the clock is the real one's near past.
-    await _worker(session_factory, fake, clock=FixedClock(datetime.now(UTC))).sweep()
+    # The staged Alert is hit at the real time, so the clock is the real one's near past. No day
+    # is a session, or whether the run is in market hours would change the Report.
+    closed = SimpleNamespace(is_session=lambda day: False)
+    await _worker(session_factory, fake, clock=FixedClock(datetime.now(UTC)), calendar=closed).sweep()
 
     (report,) = fake.reports
     assert report.embed.title.startswith("TEST-")
@@ -358,7 +368,7 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
         "Price": "No daily bars are stored for this stock.",
         "Volume": "No daily bars are stored for this stock.",
         "Options": "No options chain is stored for this stock.",
-        "Past surges": "No past surge is stored.",
+        "Past hits": "P Popularity surge: none stored\nV Volume surge: none stored",
     }
 
 
@@ -385,11 +395,66 @@ async def test_a_thread_report_leaves_out_its_own_alert_and_the_track_record(ses
     (report,) = fake.reports
     fields = {f.name: f.value for f in report.embed.fields}
     assert [name for name in fields if name.startswith("Track record")] == []
-    name = "Past surges (1, moves vs SPY after each)"
-    rows = fields[name].split("\n")[2:-2]
-    assert [row.split()[:3] for row in rows] == [[f"{earlier:%b}", str(earlier.day), "*"]]
+    name = "Past hits (moves vs SPY after each)"
+    rows = fields[name].split("\n")[4:-2]
+    assert [row.split()[:3] for row in rows] == [["P", f"{earlier:%b}", f"{earlier.day}*"]]
     (data,) = drawn
-    assert [(surge.day, surge.posted) for surge in data.surges] == [(earlier.date(), True)]
+    assert [(hit.day, hit.posted) for hit in data.hits] == [(earlier.date(), True)]
+
+
+async def test_a_thread_report_shows_another_triggers_hit_from_an_earlier_day(session_factory):
+    earlier = HIT - timedelta(days=4)
+    (old,) = await _insert(session_factory, _surge_alert().model_copy(update={"symbol": "ABCD", "triggered_at": earlier}))
+    async with session_factory() as s:
+        await AlertRepository(s).mark_posted(old, 9, earlier)
+        await s.execute(text("DELETE FROM report_delivery"))
+        await s.commit()
+    await _insert(session_factory, volume_alert())
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=5))).sweep()
+
+    (report,) = fake.reports
+    fields = {f.name: f.value for f in report.embed.fields}
+    assert [name for name in fields if name.startswith("Track record")] == []
+    lines = fields["Past hits (moves vs SPY after each)"].split("\n")
+    # Its own Alert's case is left out, so Volume surge has none.
+    assert lines[0].startswith("P Popularity surge: 1")
+    assert lines[1].startswith("V Volume surge: none")
+    assert [line.split()[:3] for line in lines[4:-2]] == [["P", f"{earlier:%b}", f"{earlier.day}*"]]
+
+
+@pytest.mark.parametrize(("price_move", "label"), [(False, "volume only"), (True, "volume with a price move")])
+async def test_a_volume_surge_alert_posts_with_the_track_record_of_its_kind(session_factory, price_move, label):
+    async with session_factory() as s:
+        await TrackRecordRepository(s).upsert(
+            [
+                TrackRecord(
+                    trigger=trigger, rule_version="1", kind=kind, horizon=horizon, computed_at=HIT - timedelta(days=1),
+                    cases=cases, live_cases=3, outcomes=cases, median_excess=0.01, rest_of_day_cases=cases,
+                    rest_of_day_median_excess=0.002, rest_of_day_share_beating=0.6,
+                )
+                for trigger, kind, cases in (
+                    ("volume_surge", "volume_only", 41), ("volume_surge", "price_move", 57),
+                    ("popularity_surge", "", 99),
+                )
+                for horizon in (1, 5, 20)
+            ]
+        )
+        await s.commit()
+    await _insert(session_factory, volume_alert(volume_figures(price_move=price_move)))
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=5))).sweep()
+
+    (message,) = [m for m in fake.history if m.where == 0]
+    shown = next(f.value for f in message.embed.fields if f.name == "Track record").split("\n")
+    count = 57 if price_move else 41
+    assert shown[:3] == [
+        f"({label})",
+        f"{count} cases, 3 live (the rest replayed from history)",
+        f"Rest of that day: median +0.2% vs SPY, 60% beat it ({count} cases)",
+    ]
 
 
 # -- threads and crashes --------------------------------------------------------------------
@@ -555,7 +620,7 @@ async def test_a_thread_report_has_every_section_its_footer_and_the_chart(sessio
 
     (report,) = fake.reports
     assert [f.name for f in report.embed.fields] == [
-        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past surges"
+        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past hits"
     ]
     assert report.embed.description is None
     assert _is_png(report.image)
@@ -700,3 +765,86 @@ async def test_a_new_alert_does_not_wait_for_a_chart_being_drawn(session_factory
         row = await _row(session_factory, alert_id)
         assert (row.delivery, row.post_attempts) == (Delivery.POSTED, 0)
     assert notices == []
+
+
+@pytest.mark.parametrize(
+    ("hit", "mark", "shown"),
+    [
+        # HIT's own session, Mon Jul 6: before the open, mid-session and after the close.
+        (datetime(2026, 7, 6, 12, 0, tzinfo=UTC), None, None),
+        (datetime(2026, 7, 6, 15, 0, tzinfo=UTC), datetime(2026, 7, 6, 15, 0, tzinfo=UTC), "Mon Jul 6"),
+        (datetime(2026, 7, 6, 20, 30, tzinfo=UTC), datetime(2026, 7, 6, 20, 0, tzinfo=UTC), "Mon Jul 6"),
+        # A half day, closed at 13:00 Eastern.
+        (datetime(2026, 11, 27, 16, 0, tzinfo=UTC), datetime(2026, 11, 27, 16, 0, tzinfo=UTC), "Fri Nov 27"),
+    ],
+)
+async def test_a_thread_report_shows_the_reading_at_its_alerts_time(session_factory, hit, mark, shown):
+    later = hit + timedelta(minutes=15)
+    async with session_factory() as s:
+        repository = IntradayRepository(s)
+        for at, volume in ((mark, 1_000_000), (later, 9_000_000)):
+            if at is None:
+                continue
+            await repository.insert_readings(
+                [
+                    IntradayReading(
+                        polled_at=at, symbol="GME", price=12.0, previous_close=10.0, volume=volume,
+                        quote_time=at, origin=ReadingOrigin.LIVE,
+                    )
+                ]
+            )
+            await repository.record_poll(IntradayPoll(polled_at=at, asked=1, read=1, failed=0, completed_at=at))
+        await s.commit()
+    await _insert(session_factory, _surge_alert().model_copy(update={"triggered_at": hit}))
+    fake = FakeDiscord()
+
+    worker = _worker(session_factory, fake, clock=FixedClock(later + timedelta(minutes=5)))
+    await worker.sweep()
+
+    (report,) = fake.reports
+    lines = [
+        line for f in report.embed.fields for line in f.value.split("\n") if line.startswith("Today")
+    ]
+    if shown is None:
+        assert lines == []
+    else:
+        assert lines[0].startswith(f"Today ({shown}): $12.00, +20.0%")
+        assert lines[1].startswith(f"Today ({shown}): 1.0M shares by <t:{int(mark.timestamp())}:t>")
+
+
+async def test_a_volume_surge_alert_posts_with_its_report_as_of_the_reading_that_fired(session_factory):
+    later = HIT + timedelta(minutes=15)
+    async with session_factory() as s:
+        repository = IntradayRepository(s)
+        for at, volume in ((HIT, 2_100_000), (later, 9_000_000)):
+            await repository.insert_readings(
+                [
+                    IntradayReading(
+                        polled_at=at, symbol="ABCD", price=20.14, previous_close=20.06, volume=volume,
+                        quote_time=at, origin=ReadingOrigin.LIVE,
+                    )
+                ]
+            )
+            await repository.record_poll(IntradayPoll(polled_at=at, asked=1, read=1, failed=0, completed_at=at))
+        await s.commit()
+    await _insert(session_factory, volume_alert())
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, clock=FixedClock(later + timedelta(minutes=5))).sweep()
+
+    (message,) = [m for m in fake.history if m.where == 0]
+    assert message.embed.title == "ABCD · Volume surge"
+    (report,) = fake.reports
+    values = [f.value for f in report.embed.fields]
+    assert values[0].startswith(f"$20.14\nAs of <t:{int(HIT.timestamp())}:f>")
+    today = [line for value in values for line in value.split("\n") if line.startswith("Today")]
+    assert today[1].startswith(f"Today (Mon Jul 6): 2.1M shares by <t:{int(HIT.timestamp())}:t>")
+
+
+async def test_a_volume_surge_alert_older_than_an_hour_is_not_posted(session_factory):
+    await _insert(session_factory, volume_alert())
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=61))).sweep()
+
+    assert fake.sent == [] and fake.reports == []

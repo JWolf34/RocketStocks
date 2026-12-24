@@ -62,13 +62,16 @@ from rs_persistence import (
 )
 from rs_persistence.testing import migrated_db_url  # noqa: F401
 from rs_query import (
+    announcements,
     chain,
     daily_bars,
     daily_bars_as_of,
     evening_sessions,
+    latest_reading,
     latest_track_records,
+    polled_on_day,
     popularity_begins,
-    posted_alerts,
+    readings_begin,
     search_universe,
     settled_open_interest_as_of,
     stock_outcomes,
@@ -424,8 +427,8 @@ async def test_bot_reads_the_chains_compressed_or_not_and_writes_none_of_them(ro
         )
         conn.execute(
             "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call, bid,"
-            " ask, last, mark, bid_size, ask_size, last_size, volume, open_interest)"
-            " VALUES ('2026-07-06', 'A', 'A1', '2026-07-17', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 3, 4)"
+            " ask, last, mark, bid_size, ask_size, last_size, volume)"
+            " VALUES ('2026-07-06', 'A', 'A1', '2026-07-17', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 3)"
         )
         conn.execute("INSERT INTO option_open_interest VALUES ('2026-07-06', 'A', 'A1', 5)")
         for table in ("option_contract", "option_open_interest"):
@@ -436,7 +439,7 @@ async def test_bot_reads_the_chains_compressed_or_not_and_writes_none_of_them(ro
         assert [c.volume for c in (await chain(s, "A", day)).contracts] == [3]
         (fetched,) = await evening_sessions(s, "A", read_at, limit=2)
         assert (fetched.session_date, fetched.contracts_traded) == (day, 3)
-        (settled,) = await settled_open_interest_as_of(s, "A", day, read_at)
+        (settled,) = (await settled_open_interest_as_of(s, "A", day, read_at)).open_interest
         assert settled.open_interest == 5
 
     with roles.connect("bot") as conn:
@@ -747,8 +750,11 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         assert await daily_bars_as_of(s, "AAA", NOW) == ()
         assert [r.horizon for r in await latest_track_records(s, "surge")] == [5]
         assert await stock_outcomes(s, "surge", "1", "AAA") == []
-        assert await posted_alerts(s, "surge", "AAA") != []
+        assert await announcements(s, "surge", "AAA") != []
         assert await popularity_begins(s, NOW) == NOW
+        assert await latest_reading(s, "AAA", NOW) == reading
+        assert await polled_on_day(s, NOW)
+        assert await readings_begin(s, NOW) is None  # SPY has none here
 
     # serve: its read, over a hypertable chunk created after the grants.
     bar = StoredDailyBar(

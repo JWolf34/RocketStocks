@@ -26,6 +26,7 @@ from rs_bot.testing import FixedClock
 from rs_bot.trade import TradeCommand
 from rs_domain import AuthRequestState
 from rs_persistence import AuthRequestRepository
+from rs_sources.calendar import ExchangeCalendar
 
 ADMIN = 111
 OWNER = 222
@@ -118,7 +119,7 @@ def _command(session_factory, ingest: FakeIngest, admin_user_id: int | None):
         tree,
         flow=_flow(session_factory, ingest),
         pings=PingRoles(session_factory),
-        reports=ReportCommand(session_factory, FixedClock(), new_counters()),
+        reports=ReportCommand(session_factory, FixedClock(), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(session_factory, FixedClock()),
         channels=ChannelSettings(session_factory, FixedClock()),
         admin_user_id=admin_user_id,

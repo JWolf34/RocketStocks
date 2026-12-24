@@ -241,6 +241,11 @@ class TestFiveMinuteHistory:
         assert len(history.bars) == 1
         assert history.broken_days == {date(2026, 7, 6)}
 
+    async def test_of_a_repeated_start_the_last_candle_is_kept(self):
+        _, history = await self.history([self.bar(10), self.bar(10, volume=250)])
+
+        assert [bar.volume for bar in history.bars] == [250]
+
     async def test_non_ok_status_raises_with_status_code(self):
         client = FakeFiveMinuteClient(FakeResponse({}, status_code=429))
 

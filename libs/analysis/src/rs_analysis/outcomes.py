@@ -255,6 +255,32 @@ def measure_case(
     return results
 
 
+def rest_of_day_excess(first: float, last: float, benchmark_first: float, benchmark_last: float) -> float | None:
+    """The stock's move from the `first` price to the `last`, less the benchmark's over the
+    same readings; None when a price is not usable."""
+    if not all(usable(price) for price in (first, last, benchmark_first, benchmark_last)):
+        return None
+    return (last / first - 1.0) - (benchmark_last / benchmark_first - 1.0)
+
+
+class RestOfDaySummary(BaseModel):
+    """What the rest of the day came to over the cases that have one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    cases: int
+    median_excess: float | None
+    share_beating: float | None
+
+
+def summarize_rest_of_day(excesses: Sequence[float]) -> RestOfDaySummary:
+    return RestOfDaySummary(
+        cases=len(excesses),
+        median_excess=median(excesses) if excesses else None,
+        share_beating=fmean(x > 0 for x in excesses) if excesses else None,
+    )
+
+
 class HorizonSummary(BaseModel):
     """What one horizon's results come to. Shares and medians are None when nothing backs them."""
 

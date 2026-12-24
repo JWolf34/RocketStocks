@@ -3,9 +3,11 @@
 No symbols, prices or volumes, so the output can be pasted into an issue. It reads whatever
 a run (or a partial run) left and says what is missing.
 
-A volume curve is the median, over stock-days, of the share of the daily bar's volume that
-the five-minute bars had reached by each 15-minute mark. Marks are placed by the share of the
-session elapsed. SPY is compared live but is not part of a curve.
+A volume curve is the median, over stock-days, of the share of a day's volume traded by each
+15-minute mark, as the code takes it: a stock-day's five-minute bars scaled to its daily bar,
+which is their share of the day's pre-market, regular hours and bar at the close, and the mark
+at the close holds all of it. Marks are placed by the share of the session elapsed. SPY is
+compared live but is not part of a curve.
 """
 
 import statistics
@@ -17,14 +19,17 @@ from pathlib import Path
 
 import numpy as np
 
-from rs_domain import EASTERN, TradingCalendar, eastern_day
+from rs_analysis.intraday import SMALL_STOCK_DOLLAR_VOLUME, share_traded
+from rs_domain import EASTERN, TradingCalendar, eastern_day, session_marks
+from rs_ingest.tools.intraday_backfill import volumes_by_mark
 from rs_ingest.tools.record_dir import PLAN_FILE
 from rs_ingest.tools.sweep_probe.store import slug
 from rs_ingest.tools.volume_probe.payloads import (
     BUCKET,
     Candle,
     by_day,
-    candles,
+    daily_candles,
+    five_minute_days,
     quote_volumes,
     volume_until,
 )
@@ -35,19 +40,24 @@ from rs_ingest.tools.volume_probe.store import (
     Record,
     VolumeProbeDir,
 )
-from rs_sources.schwab import schwab_symbol
+from rs_sources.schwab import FiveMinuteBar, five_minute_candles, schwab_symbol
 
-MARK = timedelta(minutes=15)
 FULL_SESSION = timedelta(hours=6, minutes=30)
 # A median ratio this close to 1 counts as the two counting volume the same way.
 AGREES_WITHIN = 0.02
 EVERY_SIZE = tuple(name for name, _ in SIZE_GROUPS)
 # Size groups whose stocks a Volume surge could be about.
-TRIGGER_GROUPS = tuple(name for name, least in SIZE_GROUPS if least >= 1e6)
-# The curves offered in code form: what each is called, the size groups in it, and what it covers.
+TRIGGER_GROUPS = tuple(name for name, least in SIZE_GROUPS if least >= SMALL_STOCK_DOLLAR_VOLUME)
+# The curves the code takes: what each is called, its name in the code, the size groups in it,
+# and what it is for.
 CURVES = (
-    ("all sizes", EVERY_SIZE, "every sampled stock, those under $1M included"),
-    ("$1M and over", TRIGGER_GROUPS, "the Trigger's floor; stocks under $1M left out"),
+    ("$1M and over", "VOLUME_CURVE", TRIGGER_GROUPS, "every hit is judged on it"),
+    (
+        "under $1M",
+        "SMALL_STOCK_VOLUME_CURVE",
+        tuple(name for name in EVERY_SIZE if name not in TRIGGER_GROUPS),
+        "shown on a stock under $1M; nothing is judged on it",
+    ),
 )
 
 LIVE_SUMS = ("regular hours", "with extended hours")
@@ -67,15 +77,15 @@ def _spread(values: Sequence[float]) -> str:
     )
 
 
-def _verdict(ratios: dict[str, list[float]]) -> tuple[str | None, str]:
-    """The sum whose median ratio is closest to 1, and the line that says so."""
+def _verdict(ratios: dict[str, list[float]]) -> str:
+    """The line saying which sum's median ratio is closest to 1."""
     measured = {name: statistics.median(values) for name, values in ratios.items() if values}
     if not measured:
-        return None, "  Agrees: not measured"
+        return "  Agrees: not measured"
     best = min(measured, key=lambda name: abs(measured[name] - 1))
     if abs(measured[best] - 1) <= AGREES_WITHIN:
-        return best, f"  Agrees: {best}"
-    return best, f"  Agrees: none within {_percent(AGREES_WITHIN)}; closest is {best}"
+        return f"  Agrees: {best}"
+    return f"  Agrees: none within {_percent(AGREES_WITHIN)}; closest is {best}"
 
 
 @dataclass
@@ -88,16 +98,14 @@ class _Histories:
     sessions: list[int] = field(default_factory=list)
     holes: list[int] = field(default_factory=list)  # sessions missing inside the span
     first_bars: dict[str, datetime] = field(default_factory=dict)
-    # Per sum and (size group, half day): each stock-day's share traded by each mark.
-    shares: dict[str, dict[tuple[str, bool], list[list[float]]]] = field(
-        default_factory=lambda: {name: {} for name in LIVE_SUMS}
-    )
+    # Per (size group, half day): each stock-day's share traded by each mark.
+    shares: dict[tuple[str, bool], list[list[float]]] = field(default_factory=dict)
     # The sessions and stocks behind the rows, per (size group, half day).
     days: dict[tuple[str, bool], set[date]] = field(default_factory=dict)
     stocks: dict[tuple[str, bool], set[str]] = field(default_factory=dict)
 
-    def rows(self, summed: str, groups: Sequence[str], *, half: bool) -> list[list[float]]:
-        return [row for group in groups for row in self.shares[summed].get((group, half), [])]
+    def rows(self, groups: Sequence[str], *, half: bool) -> list[list[float]]:
+        return [row for group in groups for row in self.shares.get((group, half), [])]
 
     def curve_days(self, groups: Sequence[str], *, half: bool) -> set[date]:
         return set[date]().union(*(self.days.get((group, half), set()) for group in groups))
@@ -134,18 +142,22 @@ class _Summary:
         record = self._out.latest(key)
         return record if record is not None and record.ok else None
 
-    def _bars(self, key: str) -> dict[date, list[Candle]]:
+    def _bars(self, key: str) -> dict[date, list[FiveMinuteBar]]:
         record = self._ok(key)
-        return {} if record is None else by_day(candles(self._out.payload(record)))
+        return {} if record is None else five_minute_days(self._out.payload(record))
+
+    def _daily_bars(self, key: str) -> dict[date, list[Candle]]:
+        record = self._ok(key)
+        return {} if record is None else by_day(daily_candles(self._out.payload(record)))
 
     def build(self) -> str:
         self.header()
         self.batch()
         histories = self._scan_histories()
         self.history(histories)
-        live = self.live()
+        self.live()
         self.day_end()
-        self.curves(histories, live)
+        self.curves(histories)
         return "\n".join(self.lines) + "\n"
 
     def header(self) -> None:
@@ -191,24 +203,26 @@ class _Summary:
             record = self._ok(f"history/{slug(symbol)}")
             if record is None:
                 continue
-            history = self._bars(record.key)
-            days = sorted(history)
-            if not days:
+            fetched, _ = five_minute_candles(self._out.payload(record))
+            if not fetched.bars:
                 continue
+            history = by_day(fetched.bars)
+            # What Schwab returned, days with a bad bar included; the curve leaves those out.
+            days = sorted(history.keys() | fetched.broken_days)
             kept.sizes.append((record.bytes or 0) / 1e6)
             kept.times.append(record.latency_s or 0.0)
             kept.depths.append((eastern_day(datetime.fromisoformat(record.at)) - days[0]).days)
             kept.sessions.append(len(days))
             kept.holes.append(len(set(self._calendar.sessions_in_range(days[0], days[-1])) - set(days)))
-            kept.first_bars[symbol] = history[days[0]][0].start
+            kept.first_bars[symbol] = fetched.bars[0].start
             daily = self._ok(f"daily/{slug(symbol)}")
             if symbol not in groups or daily is None:
                 continue
             before = eastern_day(datetime.fromisoformat(daily.at))
-            totals = {d: found[-1].volume for d, found in self._bars(daily.key).items() if d < before}
+            # Only a day with a daily bar can be scaled, so only such a day is in a curve.
+            scalable = {d for d, found in self._daily_bars(daily.key).items() if d < before and found[-1].volume}
             for day, bars in history.items():
-                total = totals.get(day)
-                if not total:
+                if day not in scalable or day in fetched.broken_days:
                     continue
                 if day not in hours:
                     hours[day] = (
@@ -219,15 +233,14 @@ class _Summary:
                 if (session := hours[day]) is None:
                     continue
                 opens, closes = session
+                marks = session_marks(self._calendar, day)
+                volumes = volumes_by_mark(bars, marks, closes)
+                if not volumes[-1]:
+                    continue
                 half = closes - opens < FULL_SESSION
                 kept.days.setdefault((groups[symbol], half), set()).add(day)
                 kept.stocks.setdefault((groups[symbol], half), set()).add(symbol)
-                marks = [opens + MARK * n for n in range(1, (closes - opens) // MARK + 1)]
-                for name, first in zip(LIVE_SUMS, (opens, None), strict=True):
-                    counted = [b for b in bars if first is None or b.start >= first]
-                    kept.shares[name].setdefault((groups[symbol], half), []).append(
-                        _shares_by(counted, marks, total)
-                    )
+                kept.shares.setdefault((groups[symbol], half), []).append([v / volumes[-1] for v in volumes])
         return kept
 
     def history(self, kept: _Histories) -> None:
@@ -249,7 +262,7 @@ class _Summary:
             if older is None or (first := kept.first_bars.get(symbol)) is None:
                 continue
             answered += 1
-            more += any(bar.start < first for bar in candles(self._out.payload(older)))
+            more += any(bar.start < first for bar in five_minute_candles(self._out.payload(older))[0].bars)
         if not answered:
             self._add("  One call returns the whole history: not checked")
         else:
@@ -258,7 +271,7 @@ class _Summary:
                 f"({more} of {answered} older windows held earlier bars)"
             )
 
-    def _sums(self, bars: list[Candle], moment: datetime) -> dict[str, float]:
+    def _sums(self, bars: list[FiveMinuteBar], moment: datetime) -> dict[str, float]:
         opens = self._calendar.session_open(self._plan.session_day)
         return dict(
             zip(LIVE_SUMS, (volume_until([b for b in bars if b.start >= opens], moment), volume_until(bars, moment)), strict=True)
@@ -282,7 +295,7 @@ class _Summary:
                     ratios[name].append(volume / total)
         return ratios
 
-    def live(self) -> str | None:
+    def live(self) -> None:
         ratios: dict[str, list[float]] = {name: [] for name in LIVE_SUMS}
         taken = []
         for number, quote in enumerate(self._out.rounds(self._plan), start=1):
@@ -294,15 +307,13 @@ class _Summary:
         self._add("", "In market hours: live quote volume / five-minute bars summed to the same moment")
         self._add(f"  Rounds compared: {len(taken)}" + (f" (ET {', '.join(taken)})" if taken else ""))
         self._add(*(f"  {name}: {_spread(values)}" for name, values in ratios.items()))
-        best, line = _verdict(ratios)
-        self._add(line)
+        self._add(_verdict(ratios))
 
         close = self._calendar.session_close(self._plan.session_day)
         self._add("", "At the close: quote just after it / five-minute bars summed to the close")
         for moment, label in ((close, ""), (close + BUCKET, ", with the bar at the close")):
             at_close = self._compare("close/quote", "after/bars", moment)
             self._add(*(f"  {name}{label}: {_spread(values)}" for name, values in at_close.items()))
-        return best
 
     def day_end(self) -> None:
         day = self._plan.session_day
@@ -315,7 +326,7 @@ class _Summary:
             if (record := self._ok(self._plan.key(key))) is not None
         }
         for symbol in self._plan.compared:
-            daily = self._bars(self._plan.key(f"after/daily/{slug(symbol)}")).get(day)
+            daily = self._daily_bars(self._plan.key(f"after/daily/{slug(symbol)}")).get(day)
             if not daily or daily[-1].volume <= 0:
                 continue
             total = daily[-1].volume
@@ -338,50 +349,42 @@ class _Summary:
         self._add(
             f"  quote just after the close: {_spread(quotes['close/quote'])}",
             f"  quote after extended hours: {_spread(quotes['evening/quote'])}",
-            _verdict(ratios)[1],
+            _verdict(ratios),
         )
 
-    def curves(self, kept: _Histories, live: str | None) -> None:
-        chosen = live or LIVE_SUMS[0]
-        self._add("", "Share of the daily bar's volume traded by each mark (median over stock-days)")
-        built = {label: kept.rows(chosen, groups, half=False) for label, groups, _ in CURVES}
+    def curves(self, kept: _Histories) -> None:
+        self._add("", "Share of the day's volume traded by each mark (median over stock-days)")
+        built = {label: kept.rows(groups, half=False) for label, _, groups, _ in CURVES}
         if not any(built.values()):
             self._add("  no stock-days captured")
             return
-        for label, groups, _ in CURVES:
+        for label, _, groups, _ in CURVES:
             if rows := built[label]:
                 days = kept.curve_days(groups, half=False)
                 self._add(
                     f"  Full days, {label}: {len(days)} sessions, {min(days)} to {max(days)}; "
                     f"{len(rows)} stock-days ({kept.stock_count(groups, half=False)} stocks)"
                 )
-        other = LIVE_SUMS[1 - LIVE_SUMS.index(chosen)]
-        columns = {
-            "$1M and over": kept.rows(chosen, TRIGGER_GROUPS, half=False),
-            f"$1M and over, {other}": kept.rows(other, TRIGGER_GROUPS, half=False),
-            "all sizes": built["all sizes"],
-        }
-        columns |= {name: kept.rows(chosen, (name,), half=False) for name in EVERY_SIZE}
+        columns = {"$1M and over": built["$1M and over"]}
+        columns |= {name: kept.rows((name,), half=False) for name in EVERY_SIZE}
         cells = {name: _spreads(rows) for name, rows in columns.items() if rows}
-        why = "the sum that agrees best with the live quote" if live else "no live comparison to choose by"
         self._add(
-            f"  Summed: {chosen} ({why}); each cell is median (p25-p75)",
+            "  Five-minute bars scaled to each day's daily bar, the bar at the close counted at the close;",
+            "  each cell is median (p25-p75)",
             f"  elapsed | {' | '.join(cells)}",
         )
-        marks = len(cells["all sizes"])
+        marks = len(next(iter(cells.values())))
         for index in range(marks):
             row = " | ".join(column[index] for column in cells.values())
             self._add(f"  {(index + 1) / marks:7.3f} | {row}")
-        for label, groups, _ in CURVES:
+        for label, _, groups, _ in CURVES:
             if rows := built[label]:
-                self._half_days(label, kept, chosen, groups, _medians(rows))
-        self._code(kept, chosen, built)
+                self._half_days(label, kept, groups, _medians(rows))
+        self._code(kept, built)
 
-    def _half_days(
-        self, label: str, kept: _Histories, summed: str, groups: Sequence[str], curve: list[float]
-    ) -> None:
+    def _half_days(self, label: str, kept: _Histories, groups: Sequence[str], curve: list[float]) -> None:
         self._add("", f"Half days, {label}, against its full-day curve at the same share of the session elapsed")
-        rows = kept.rows(summed, groups, half=True)
+        rows = kept.rows(groups, half=True)
         if not rows:
             self._add("  none in the history")
             return
@@ -390,22 +393,16 @@ class _Summary:
             "  elapsed | half days, full-day curve",
         )
         spreads = _spreads(rows)
-        points = [(0.0, 0.0), *_points(curve)]
-        full = np.interp(
-            [(n + 1) / len(spreads) for n in range(len(spreads))],
-            [elapsed for elapsed, _ in points],
-            [share for _, share in points],
-        )
+        points = _points(curve)
+        full = [share_traded(points, (n + 1) / len(spreads)) for n in range(len(spreads))]
         for index, (half, whole) in enumerate(zip(spreads, full, strict=True)):
             self._add(f"  {(index + 1) / len(spreads):7.3f} | {half}, {_percent(whole)}")
 
-    def _code(self, kept: _Histories, summed: str, built: dict[str, list[list[float]]]) -> None:
-        self._add("", "Curves in code form, one per coverage; the code takes one of them.")
+    def _code(self, kept: _Histories, built: dict[str, list[list[float]]]) -> None:
+        self._add("", "Curves in code form; the code takes both.")
         if missing := [label for label, rows in built.items() if not rows]:
             self._add(f"Only one can be built: no stock-days captured for the {', '.join(missing)} curve.")
-        elif not kept.rows(summed, tuple(set(EVERY_SIZE) - set(TRIGGER_GROUPS)), half=False):
-            self._add("No stock-days under $1M were captured, so the two curves are the same.")
-        for label, groups, covers in CURVES:
+        for label, name, groups, covers in CURVES:
             if not (rows := built[label]):
                 continue
             days = kept.curve_days(groups, half=False)
@@ -413,23 +410,12 @@ class _Summary:
                 "",
                 f"# Volume probe, {label} ({covers}):",
                 f"# {len(rows)} stock-days of {kept.stock_count(groups, half=False)} stocks, "
-                f"{min(days)} to {max(days)}, {summed}.",
+                f"{min(days)} to {max(days)}, scaled five-minute volume.",
                 "# (share of the session elapsed, share of the day's volume traded by then)",
-                "VOLUME_CURVE: tuple[tuple[float, float], ...] = (",
+                f"{name}: tuple[tuple[float, float], ...] = (",
                 *(f"    ({elapsed:.4f}, {share:.4f})," for elapsed, share in _points(_medians(rows))),
                 ")",
             )
-
-
-def _shares_by(bars: Sequence[Candle], marks: Sequence[datetime], total: int) -> list[float]:
-    """The share of `total` the bars (in time order) had traded by each mark."""
-    shares, summed, index = [], 0, 0
-    for mark in marks:
-        while index < len(bars) and bars[index].start < mark:
-            summed += bars[index].volume
-            index += 1
-        shares.append(summed / total)
-    return shares
 
 
 def _points(curve: Sequence[float]) -> list[tuple[float, float]]:

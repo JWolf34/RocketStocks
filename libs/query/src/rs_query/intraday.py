@@ -8,6 +8,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import (
+    BENCHMARK,
     INTRADAY_POLL_MINUTES,
     IntradayPoll,
     IntradayReading,
@@ -119,6 +120,39 @@ async def intraday_readings(
     if not readings and not gaps:
         return None
     return IntradayReadings(start=start, end=end, readings=readings, gaps=gaps)
+
+
+async def latest_reading(session: AsyncSession, symbol: str, as_of: datetime) -> IntradayReading | None:
+    """`symbol`'s latest reading at or before `as_of`, of `as_of`'s Eastern day; None with none."""
+    reading = IntradayReadingRow
+    found = await session.scalar(
+        select(reading)
+        .where(
+            reading.symbol == symbol,
+            reading.polled_at >= eastern_day_start(eastern_day(as_of)),
+            reading.polled_at <= as_of,
+        )
+        .order_by(reading.polled_at.desc())
+        .limit(1)
+    )
+    return None if found is None else IntradayReading.model_validate(found, from_attributes=True)
+
+
+async def readings_begin(session: AsyncSession, as_of: datetime) -> datetime | None:
+    """The first mark up to `as_of` with stored readings, backfilled or live; None with none.
+    Told by the benchmark, which every poll and backfill reads: the first reading of any stock
+    at all would take a scan of compressed chunks."""
+    reading = IntradayReadingRow
+    return await session.scalar(
+        select(func.min(reading.polled_at)).where(reading.symbol == BENCHMARK, reading.polled_at <= as_of)
+    )
+
+
+async def polled_on_day(session: AsyncSession, as_of: datetime) -> bool:
+    """Whether a poll of `as_of`'s Eastern day, at or before `as_of`, is recorded."""
+    poll = IntradayPollRow
+    start = eastern_day_start(eastern_day(as_of))
+    return bool(await session.scalar(select(exists().where(poll.polled_at >= start, poll.polled_at <= as_of))))
 
 
 def _sessions(calendar: TradingCalendar, first: date, last: date) -> tuple[date, ...]:

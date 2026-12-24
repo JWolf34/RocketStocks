@@ -76,6 +76,10 @@ _Avoid_: result, return
 Outcomes summarised for one Trigger, or one kind of its hits (and later common Trigger combinations), saying "too few cases" when that is true.
 _Avoid_: base rate, confidence
 
+**Past hit**:
+A day on which a Trigger hit a stock, listed in its Report with what the stock did afterwards, marked when that Trigger posted an Alert, or only a Reply.
+_Avoid_: past surge
+
 **Catalyst**:
 A scheduled event that could move a stock; today only the earnings date.
 _Avoid_: event, news
@@ -115,5 +119,6 @@ A stock missing from a Popularity listing that was fetched is an observation (ze
 - A **Trigger** decides a stock is worth attention now; an **Alert** carries its **Triggers** as the reasons.
 - Every **Trigger** hit is a **Candidate**; one whose **Strength** clears the **Bar** posts as an **Alert** while the **Budget** lasts, and a later one on an alerted stock that day may become a **Reply**.
 - An **Alert** carries a talking point, the **Track record** and the next **Catalyst**, and comes with a **Report**.
-- An **Outcome** is what a stock did after a **Trigger** hit, posted or not; a **Track record** summarises **Outcomes** for one **Trigger**.
+- An **Outcome** is what a stock did after a **Trigger** hit, posted or not; a **Track record** summarises **Outcomes** for one **Trigger**, or one kind of its hits (**Volume surge** keeps one for volume only and one for volume with a price move).
+- A **Report** lists a stock's **Past hits** of every **Trigger**, one for each **Trigger** and day.
 - An **Alert** is only ever about a stock; a message to the operator is an **Ops ping**.

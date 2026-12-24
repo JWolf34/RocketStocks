@@ -51,6 +51,7 @@ from rs_persistence import (
     PaperTradeRequestRow,
     UniverseRepository,
 )
+from rs_sources.calendar import ExchangeCalendar
 
 NOW = datetime(2026, 7, 6, 14, 42, tzinfo=UTC)  # Monday, 10:42 Eastern
 PLAYER = 7
@@ -327,7 +328,7 @@ async def test_trade_is_a_server_command_with_the_ticker_search_of_report(sessio
             )
         )
         await session.commit()
-    reports = ReportCommand(session_factory, FixedClock(NOW), new_counters())
+    reports = ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar())
     tree = registered(session_factory, FakeIngest(session_factory))
 
     group = tree.get_command("trade")
@@ -354,7 +355,7 @@ def registered(session_factory, ingest: FakeIngest) -> app_commands.CommandTree:
         tree,
         flow=SchwabAuthFlow(session_factory),
         pings=PingRoles(session_factory),
-        reports=ReportCommand(session_factory, FixedClock(NOW), new_counters()),
+        reports=ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         trades=command(session_factory, ingest),
         channels=ChannelSettings(session_factory, FixedClock(NOW)),
         admin_user_id=None,

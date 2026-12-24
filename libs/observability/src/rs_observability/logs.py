@@ -98,6 +98,15 @@ def configure_logging(service: str) -> None:
         logging.getLogger(name).setLevel(max(level, logging.WARNING))
 
 
+def log_version() -> None:
+    """Say which release is running: the image carries both, a source run has neither."""
+    logging.getLogger(__name__).info(
+        "version %s, commit %s",
+        os.environ.get("RS_VERSION", "dev"),
+        os.environ.get("RS_REVISION", "unknown"),
+    )
+
+
 @contextmanager
 def unit_of_work(**fields: Any) -> Iterator[str]:
     """Bind a fresh opaque UUID as `correlation_id` plus the given domain-key

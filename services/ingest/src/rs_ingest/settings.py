@@ -15,12 +15,30 @@ from datetime import time
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-LOGIN_HINT = "run /setup schwab in Discord, or: python -m rs_ingest.tools.login"
+LOGIN_HINT = "run /setup schwab in Discord, or: python -m rs_ingest.tools.login --manual"
 
 
-class IngestSettings(BaseSettings):
+class VolumeSurgeVariables(BaseSettings):
+    """The Volume surge variables, apart so that the nightly Track record run and the launch
+    test, which hold no Schwab secrets, read them as the daemon does."""
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # The least last price and normal dollar volume a stock needs, how long after the open
+    # judging starts, whether its hits may post and whether those without a price move may.
+    # While it posts, it shares the daily budget with Popularity surge.
+    volume_surge_min_price: float = Field(1.0, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_MIN_PRICE")
+    volume_surge_min_dollar_volume: float = Field(
+        1_000_000.0, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME"
+    )
+    volume_surge_start_minutes: int = Field(30, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_START_MINUTES")
+    volume_surge_posting: bool = Field(False, validation_alias="RS_INGEST_VOLUME_SURGE_POSTING")
+    volume_surge_volume_only_posting: bool = Field(
+        True, validation_alias="RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING"
+    )
+
+
+class IngestSettings(VolumeSurgeVariables):
     rs_db_url: str
     schwab_api_key: str
     schwab_api_secret: SecretStr

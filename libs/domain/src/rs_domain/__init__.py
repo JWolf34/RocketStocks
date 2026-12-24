@@ -7,9 +7,16 @@ from rs_domain.chains import (
     FetchStatus,
     OpenInterest,
     OptionContract,
+    QuotedContract,
 )
 from rs_domain.clock import SystemClock
-from rs_domain.days import EASTERN, eastern_day, eastern_day_start
+from rs_domain.days import (
+    EASTERN,
+    SESSION_SEARCH,
+    eastern_day,
+    eastern_day_start,
+    previous_session,
+)
 from rs_domain.earnings import EarningsOrigin, EarningsTime, StoredEarnings
 from rs_domain.intraday import INTRADAY_POLL_MINUTES, session_marks
 from rs_domain.models import (
@@ -17,7 +24,9 @@ from rs_domain.models import (
     BENCHMARK,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
+    VOLUME_SURGE,
     Alert,
+    Announcement,
     AuthRequestState,
     BackfillStatus,
     Candidate,
@@ -28,13 +37,13 @@ from rs_domain.models import (
     Outcome,
     PopularityOrigin,
     PopularitySnapshot,
-    PostedAlert,
     ReadingOrigin,
     SchwabAuthRequest,
     StoredDailyBar,
     TrackRecord,
     UnpricedSymbol,
     Verdict,
+    VolumeKind,
 )
 from rs_domain.paper import (
     MAX_TRADE_AGE,
@@ -60,9 +69,13 @@ from rs_domain.payloads import (
     EscalationPayload,
     FactUnavailable,
     NextEarningsFact,
+    PopularityFigures,
     PopularitySurgePayload,
     PriceMoveFact,
     SurgeFacts,
+    VolumeSurgeFigures,
+    VolumeSurgePayload,
+    fired_rules,
 )
 from rs_domain.ports import Clock, TradingCalendar
 from rs_domain.universe import (
@@ -80,13 +93,19 @@ __all__ = [
     "SplitHold",
     "SplitTrade",
     "happened_at",
+    "VolumeSurgeFigures",
+    "VolumeSurgePayload",
+    "SESSION_SEARCH",
+    "previous_session",
     "ALERT_STALE_AFTER",
     "BENCHMARK",
     "EASTERN",
     "INTRADAY_POLL_MINUTES",
     "MAX_TRADE_AGE",
     "POPULARITY_SURGE",
+    "VOLUME_SURGE",
     "Alert",
+    "Announcement",
     "PopularitySurgePayload",
     "AuthRequestState",
     "BackfillStatus",
@@ -103,6 +122,7 @@ __all__ = [
     "FactUnavailable",
     "FetchStatus",
     "NextEarningsFact",
+    "PopularityFigures",
     "OpenInterest",
     "OptionContract",
     "NoticeFacts",
@@ -115,6 +135,7 @@ __all__ = [
     "TradeRefusal",
     "TradeSide",
     "TradeState",
+    "QuotedContract",
     "Outcome",
     "IntradayBackfill",
     "IntradayPoll",
@@ -122,7 +143,6 @@ __all__ = [
     "PopularityOrigin",
     "PopularitySnapshot",
     "ReadingOrigin",
-    "PostedAlert",
     "PriceMoveFact",
     "SchwabAuthRequest",
     "StoredDailyBar",
@@ -137,7 +157,9 @@ __all__ = [
     "UnpricedSymbol",
     "UtcDatetime",
     "Verdict",
+    "VolumeKind",
     "eastern_day",
     "eastern_day_start",
+    "fired_rules",
     "session_marks",
 ]

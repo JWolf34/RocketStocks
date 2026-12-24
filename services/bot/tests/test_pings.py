@@ -19,8 +19,9 @@ from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FakeMember, FakeRoles, FixedClock
 from rs_bot.trade import TradeCommand
-from rs_domain import POPULARITY_SURGE
+from rs_domain import POPULARITY_SURGE, VOLUME_SURGE
 from rs_persistence import TriggerRoleRepository
+from rs_sources.calendar import ExchangeCalendar
 
 SURGE_ROLE = 501
 OTHER_ROLE = 502
@@ -99,12 +100,12 @@ async def test_remove_drops_the_mapping_and_says_when_there_was_none(pings, role
 
 
 async def test_show_lists_the_role_or_says_the_trigger_is_not_mapped(pings, roles, session_factory):
-    assert await pings.show(roles) == "Popularity surge: not mapped"
+    assert await pings.show(roles) == "Popularity surge: not mapped\nVolume surge: not mapped"
 
     roles.add(SURGE_ROLE)
     await _map(session_factory)
 
-    assert await pings.show(roles) == f"Popularity surge: <@&{SURGE_ROLE}>"
+    assert await pings.show(roles) == f"Popularity surge: <@&{SURGE_ROLE}>\nVolume surge: not mapped"
 
 
 async def test_show_flags_a_deleted_role_and_one_the_bot_can_no_longer_manage(pings, roles, session_factory):
@@ -272,7 +273,7 @@ def tree(session_factory) -> app_commands.CommandTree:
         tree,
         flow=SchwabAuthFlow(session_factory),
         pings=PingRoles(session_factory),
-        reports=ReportCommand(session_factory, FixedClock(), new_counters()),
+        reports=ReportCommand(session_factory, FixedClock(), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(session_factory, FixedClock()),
         channels=ChannelSettings(session_factory, FixedClock()),
         admin_user_id=None,
@@ -302,7 +303,7 @@ async def test_setup_roles_add_remove_and_show_reply_privately(tree, session_fac
 
     assert [r["ephemeral"] for r in replies.sent] == [True, True, True]
     assert f"<@&{SURGE_ROLE}>" in replies.sent[0]["content"]
-    assert replies.sent[1]["content"] == f"Popularity surge: <@&{SURGE_ROLE}>"
+    assert replies.sent[1]["content"] == f"Popularity surge: <@&{SURGE_ROLE}>\nVolume surge: not mapped"
     assert await _mapped(session_factory) == {}
 
 
@@ -329,7 +330,10 @@ async def test_setup_roles_add_refuses_any_role_while_the_bot_lacks_manage_roles
 async def test_the_trigger_choices_are_the_known_triggers(tree):
     add = tree.get_command("setup").get_command("roles").get_command("add")
     (trigger,) = [p for p in add.parameters if p.name == "trigger"]
-    assert [(c.name, c.value) for c in trigger.choices] == [(("Popularity surge"), POPULARITY_SURGE)]
+    assert [(c.name, c.value) for c in trigger.choices] == [
+        ("Popularity surge", POPULARITY_SURGE),
+        ("Volume surge", VOLUME_SURGE),
+    ]
 
 
 async def test_pings_opens_a_private_menu_with_the_members_current_choices_selected(tree, session_factory):

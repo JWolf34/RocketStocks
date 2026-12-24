@@ -197,6 +197,7 @@ class IntradayReadingRow(Base):
         ENUM(*(m.value for m in ReadingOrigin), name="reading_origin", create_type=False)
     )
     suspected_split: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    volume_scale: Mapped[float | None] = mapped_column(Double)
 
 
 class IntradayBackfillRow(Base):
@@ -309,7 +310,6 @@ class OptionContractRow(Base):
     ask_size: Mapped[int] = mapped_column(Integer)
     last_size: Mapped[int] = mapped_column(Integer)
     volume: Mapped[int] = mapped_column(BigInteger)
-    open_interest: Mapped[int] = mapped_column(BigInteger)
     quote_time: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     trade_time: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     iv: Mapped[float | None] = mapped_column(Double)
@@ -402,15 +402,17 @@ class OutcomeRow(Base):
     typical_move: Mapped[float | None] = mapped_column(Double)
     move_multiple: Mapped[float | None] = mapped_column(Double)
     ordinary_share: Mapped[float | None] = mapped_column(Double)
+    kind: Mapped[str] = mapped_column(Text, server_default=text("''"))
 
 
 class TrackRecordRow(Base):
-    """track_record: one row per Trigger version and horizon, rewritten by the nightly job."""
+    """track_record: one row per Trigger version, kind and horizon, rewritten by the nightly job."""
 
     __tablename__ = "track_record"
 
     trigger: Mapped[str] = mapped_column(Text, primary_key=True)
     rule_version: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("''"))
     horizon: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
     computed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     cases: Mapped[int] = mapped_column(Integer)
@@ -423,6 +425,9 @@ class TrackRecordRow(Base):
     ordinary_share: Mapped[float | None] = mapped_column(Double)
     median_multiple: Mapped[float | None] = mapped_column(Double)
     median_excess: Mapped[float | None] = mapped_column(Double)
+    rest_of_day_cases: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    rest_of_day_median_excess: Mapped[float | None] = mapped_column(Double)
+    rest_of_day_share_beating: Mapped[float | None] = mapped_column(Double)
 
 
 class SchwabAuthRequestRow(Base):

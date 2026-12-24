@@ -30,12 +30,12 @@ from rs_domain import (
     eastern_day,
     eastern_day_start,
     happened_at,
+    previous_session,
 )
 from rs_ingest.sessions import (
     last_settled_session,
     next_open,
     next_session,
-    previous_session,
 )
 from rs_observability import notify_ops
 from rs_persistence import (

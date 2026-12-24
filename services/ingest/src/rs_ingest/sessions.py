@@ -11,10 +11,8 @@ otherwise.
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from rs_domain import EASTERN, TradingCalendar, eastern_day
+from rs_domain import EASTERN, SESSION_SEARCH, TradingCalendar, eastern_day
 
-# Calendar days that always hold a session (the longest market closure is four days).
-SESSION_SEARCH = timedelta(days=10)
 # The evening's start: the Universe snapshot and the evening sweep's slot.
 EVENING_STARTS_AT = time(18, 5)
 # The evening chain pass is owed until then: past it Schwab's volume for the session starts to be
@@ -31,11 +29,6 @@ BARS_STOP_AT = time(3, 0)
 # A session's candle is trusted this long after the close; the bars pass starts once the evening's
 # chains are done, well after it.
 SETTLE = timedelta(hours=1)
-
-
-def previous_session(calendar: TradingCalendar, day: date) -> date:
-    """The last session before `day`."""
-    return calendar.sessions_in_range(day - SESSION_SEARCH, day - timedelta(days=1))[-1]
 
 
 def next_session(calendar: TradingCalendar, day: date) -> date:

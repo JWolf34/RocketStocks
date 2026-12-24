@@ -10,19 +10,27 @@ import discord
 import pytest
 
 import rs_bot.render
+from rs_analysis.past_hits import PastHit
+from rs_analysis.price import Move, PriceReading
 from rs_bot.render import (
     CHART_UNAVAILABLE,
     MAX_TOTAL,
     marked_row_id,
+    past_hits_field,
+    price_field,
     render,
     render_generic,
     render_report,
 )
+from rs_bot.testing import HIT, volume_alert, volume_figures
 from rs_domain import (
+    POPULARITY_SURGE,
+    VOLUME_SURGE,
     Alert,
     EscalationPayload,
     FactUnavailable,
     NextEarningsFact,
+    PopularityFigures,
     PopularitySurgePayload,
     PriceMoveFact,
     SurgeFacts,
@@ -230,7 +238,16 @@ def test_the_track_record_shows_both_measures_at_every_horizon_and_how_many_case
 def test_the_track_record_is_a_compact_block_a_phone_can_show():
     block = _fields(render(_pending(), _track_record()))["Track record"].split("```")[1]
 
-    assert max(len(line) for line in block.splitlines()) <= 32
+    assert max(len(line) for line in block.splitlines()) <= 30
+
+
+def test_a_track_record_with_large_moves_fits_a_phone():
+    records = [record.model_copy(update={"median_excess": -0.123}) for record in _track_record()]
+
+    block = _fields(render(_pending(), records))["Track record"].split("```")[1]
+
+    assert re.search(r"vs SPY\s+-12.3%\s+-12.3%\s+-12.3%", block)
+    assert max(len(line) for line in block.splitlines()) <= 30
 
 
 def test_a_horizon_below_thirty_outcomes_says_too_few_cases_and_shows_no_numbers_for_it():
@@ -259,7 +276,7 @@ def test_a_horizon_with_few_move_sizes_shows_few_for_the_shares_but_keeps_the_ex
     assert re.search(r"vs SPY\s+-1.2%\s+-1.2%\s+-1.2%", block)  # direction rests on every Outcome
     assert re.search(r"Outcomes\s+40\s+40\s+40", block)
     assert "few: too few cases (30 needed) with a known typical move." in value
-    assert max(len(line) for line in block.splitlines()) <= 32
+    assert max(len(line) for line in block.splitlines()) <= 30
 
 
 def test_exactly_thirty_sized_outcomes_are_enough_for_the_shares():
@@ -556,3 +573,171 @@ def test_taking_the_chart_off_a_full_report_keeps_it_inside_discords_limit(monke
     assert (full.image, len(full.embed)) == (b"png", MAX_TOTAL)
     assert bare.embed.description == CHART_UNAVAILABLE and len(bare.embed) <= MAX_TOTAL
     assert len(full.embed.fields) == 6  # the original is untouched
+
+
+# --- Volume surge ---------------------------------------------------------------------------
+
+
+def _volume(figures=None) -> PendingAlert:
+    return PendingAlert(id=44, alert=volume_alert(figures))
+
+
+def test_a_volume_only_alert_follows_the_layout():
+    embed = render(_volume())
+
+    assert embed.title == "ABCD · Volume surge"
+    assert embed.description == (
+        "ABCD has traded 6.2x its normal volume for this time of day,\nwhile its price is little changed."
+    )
+    at = _unix(HIT)
+    assert _fields(embed) == {
+        "Why it fired": (
+            f"Trigger: Volume surge v1\n- Unusual volume: 2.1M shares by <t:{at}:t> vs a normal 340.0K"
+        ),
+        "Price": f"$20.14, +0.4% today (SPY +0.2%)\nAs of <t:{at}:f> (<t:{at}:R>)",
+        "Track record": "(volume only)\nNot measured yet for this Trigger version.",
+        "Next Catalyst": "Earnings on Feb 4, 2027, estimated",
+    }
+    assert embed.footer.text == "alert #44 | volume_surge v1"
+    _assert_within_discord_limits(embed)
+
+
+def _volume_record(kind: str = "volume_only", *, outcomes: int = 45, rest: int = 120) -> list[TrackRecord]:
+    update = {
+        "trigger": "volume_surge", "rule_version": "1", "kind": kind, "rest_of_day_cases": rest,
+        "rest_of_day_median_excess": 0.004 if rest else None, "rest_of_day_share_beating": 0.55 if rest else None,
+    }
+    return [record.model_copy(update=update) for record in _track_record(outcomes)]
+
+
+@pytest.mark.parametrize(("price_move", "label"), [(False, "volume only"), (True, "volume with a price move")])
+def test_a_volume_alert_shows_the_track_record_of_its_kind_with_the_rest_of_the_day(price_move, label):
+    pending = _volume(volume_figures(price_move=price_move))
+
+    embed = render(pending, _volume_record("price_move" if price_move else "volume_only"))
+
+    lines = _fields(embed)["Track record"].split("\n")
+    assert lines[0] == f"({label})"
+    assert re.fullmatch(r"\d+ cases, \d+ live \(the rest replayed from history\)", lines[1])
+    assert lines[2] == "Rest of that day: median +0.4% vs SPY, 55% beat it (120 cases)"
+    table = lines[lines.index("```") + 1 : lines.index("```", lines.index("```") + 1)]
+    assert table[0].split() == ["1d", "5d", "20d"] and max(len(row) for row in table) <= 30
+    _assert_within_discord_limits(embed)
+    assert not any(field.value.endswith("...") for field in embed.fields)
+
+
+@pytest.mark.parametrize("rest", [0, 29])
+def test_a_volume_track_record_says_too_few_cases_below_thirty(rest):
+    text = _fields(render(_volume(), _volume_record(outcomes=29, rest=rest)))["Track record"]
+
+    assert f"Rest of that day: too few cases ({rest} cases, 30 needed)" in text
+    assert "1d: too few cases (29 Outcomes, 30 needed)" in text and "```" not in text
+
+
+def test_a_popularity_track_record_has_no_rest_of_day_line():
+    assert "Rest of that day" not in _fields(render(_pending(), _track_record()))["Track record"]
+
+
+def test_an_alert_with_a_price_move_says_how_far_and_against_spy():
+    embed = render(_volume(volume_figures(price_move=True)))
+
+    assert embed.description.endswith("while its price is up 7.1%.")
+    fields = _fields(embed)
+    assert fields["Why it fired"].endswith("\n- Price move: +6.9% against SPY, 2.3x its typical daily move")
+    assert fields["Track record"] == "(volume with a price move)\nNot measured yet for this Trigger version."
+
+
+@pytest.mark.parametrize(
+    ("overrides", "said"),
+    [
+        # Moved with the market: little against SPY, but the price itself is not.
+        ({"change": -0.052, "benchmark_change": -0.05, "move_multiple": 0.1}, "is down 5.2%"),
+        ({"move_multiple": None, "typical_move": None, "price_missing": "no_typical_move"}, "is up 0.4%"),
+        (
+            {"move_multiple": None, "typical_move": None, "change": 0.0, "price_missing": "no_typical_move"},
+            "is unchanged",
+        ),
+        ({"move_multiple": None, "change": None, "price_missing": "no_previous_close"}, "change is unknown"),
+    ],
+)
+def test_the_talking_point_says_only_what_was_measured(overrides, said):
+    embed = render(_volume(volume_figures(**overrides)))
+
+    assert embed.description.endswith(f"while its price {said}.")
+    if "price_missing" in overrides:
+        assert "- Price move: not checked, " in _fields(embed)["Why it fired"]
+
+
+def test_a_volume_alert_never_advises():
+    for price_move in (False, True):
+        text = _text(render(_volume(volume_figures(price_move=price_move)))).lower()
+        assert not re.search(r"\b(buy|sell|bullish|bearish|breakout)\b", text)
+
+
+def test_a_volume_reply_on_another_triggers_alert_says_which_trigger_and_why():
+    reply = _reply(first_of_trigger=True, new_rules=("unusual_volume",), figures=volume_figures())
+    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": "volume_surge"})})
+
+    embed = render(reply)
+
+    assert embed.title == "GME · Volume surge escalated"
+    assert embed.description.startswith("Volume surge also fired on GME today.\nGME has traded 6.2x")
+    assert "- Unusual volume: 2.1M shares by " in embed.description
+    assert "$20.14, +0.4% today (SPY +0.2%)" in embed.description
+
+
+def test_a_popularity_reply_on_another_triggers_alert_says_why():
+    figures = PopularityFigures(rank=12, mentions=150, rank_24h_ago=70, mentions_24h_ago=40)
+
+    embed = render(_reply(first_of_trigger=True, new_rules=("mention_surge", "rank_jump"), figures=figures))
+
+    assert embed.title == "GME · Popularity surge escalated"
+    assert embed.description.startswith(
+        "Popularity surge also fired on GME today.\n"
+        "- Mention surge: 150 mentions vs 40 a day ago\n- Rank jump: #70 to #12\n"
+    )
+
+
+def test_a_price_move_reply_within_volume_surge_gives_its_numbers():
+    figures = volume_figures(price_move=True)
+    reply = _reply(new_rules=("price_move",), figures=figures)
+    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": "volume_surge"})})
+
+    description = render(reply).description
+
+    assert description.startswith("The price move rule also fired now; the Alert did not carry it.\n")
+    assert "- Price move: +6.9% against SPY, 2.3x its typical daily move" in description
+
+
+def _widest_row(value: str) -> int:
+    return max(len(row) for row in value.split("```")[1].split("\n"))
+
+
+def test_past_hits_with_large_moves_fit_a_phone():
+    hits = [
+        PastHit(trigger, day, T0, "", posted, replied, moves)
+        for trigger, day, posted, replied, moves in [
+            (VOLUME_SURGE, date(2026, 12, 17), True, False, (-0.123, 0.456, -0.789)),
+            (VOLUME_SURGE, date(2026, 12, 16), False, True, (1.5, -0.999, 12.34)),
+            (POPULARITY_SURGE, date(2026, 11, 3), False, False, (1.5, -0.999, 12.34)),
+        ]
+    ]
+
+    _, value = past_hits_field(hits, {POPULARITY_SURGE: None, VOLUME_SURGE: None}, T0)
+
+    assert _widest_row(value) <= 30
+    assert [row.split() for row in value.split("```")[1].split("\n")[1:-1]] == [
+        ["1d", "5d", "20d"],
+        ["V", "Dec", "17*", "-12.3%", "+45.6%", "-78.9%"],
+        ["V", "Dec", "16+", "+150%", "-99.9%", "+1234%"],
+        ["P", "Nov", "3", "+150%", "-99.9%", "+1234%"],
+    ]
+
+
+def test_a_price_table_with_large_moves_fits_a_phone():
+    moves = tuple(Move(horizon, 1.234, -0.123, 12.3) for horizon in (1, 5, 20))
+
+    _, value = price_field(PriceReading(date(2026, 12, 21), 42.1, 0, False, moves))
+
+    assert _widest_row(value) <= 30
+    assert value.split("\n")[2].split() == ["1d", "+123%", "-12.3%", "12.3x"]

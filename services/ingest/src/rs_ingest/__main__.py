@@ -27,11 +27,13 @@ from rs_ingest.paper_trades import PaperTradeHandler
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
 from rs_ingest.settings import LOGIN_HINT, IngestSettings
+from rs_ingest.volume_surge import VolumeSurgeSettings
 from rs_observability import (
     HealthTracker,
     configure_logging,
     configure_ops,
     install_excepthooks,
+    log_version,
     start_metrics_server,
 )
 from rs_persistence import (
@@ -81,6 +83,7 @@ async def run_daemon(settings: IngestSettings) -> int:
                 trip_token_gate=gate.trip,
                 health=health,
                 daily_bars_stop_at=settings.daily_bars_stop_at,
+                volume_surge=VolumeSurgeSettings.of(settings),
             ),
         )
         daemon = Daemon(
@@ -151,6 +154,7 @@ async def run_daemon(settings: IngestSettings) -> int:
 
 def main() -> int:
     configure_logging("ingest")
+    log_version()
     install_excepthooks()  # sys/threading; the asyncio half joins in run_daemon
     try:
         settings = IngestSettings()

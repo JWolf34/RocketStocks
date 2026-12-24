@@ -8,7 +8,10 @@ from rs_ingest.selector import (
     DAILY_BUDGET,
     MAX_REPLIES_PER_STOCK_DAY,
     REPLY_STRENGTH_MARGIN,
+    SHARED_BUDGET,
+    Budget,
     DayState,
+    Said,
     StockDay,
     announce,
     escalation,
@@ -18,6 +21,8 @@ from rs_ingest.selector import (
 HIT_AT = datetime(2026, 10, 19, 14, 0, tzinfo=UTC)
 NOW = HIT_AT + timedelta(seconds=20)
 BAR = 0.9
+POPULARITY = "popularity_surge"
+VOLUME = "volume_surge"
 
 
 def hit(*fired: SubRule) -> SurgeEvent:
@@ -45,14 +50,24 @@ def verdict(
     alerts: int = 0,
     stock: StockDay | None = None,
     decided_at: datetime = NOW,
+    trigger: str = POPULARITY,
+    budget: Budget | None = None,
+    of_trigger: int = 0,
 ) -> Verdict:
     return select(
-        event or hit(), strength=strength, bar=BAR, day=DayState(alerts_posted=alerts, stock=stock), decided_at=decided_at
+        event or hit(),
+        trigger=trigger,
+        strength=strength,
+        bar=BAR,
+        day=DayState(alerts_posted=alerts, stock=stock, trigger_posted=of_trigger),
+        decided_at=decided_at,
+        budget=budget,
     )
 
 
 def alerted(strength: float | None = 0.95, *carried: str, replies: int = 0) -> StockDay:
-    return StockDay(carried=frozenset(carried or {"mention_surge"}), highest_strength=strength, replies=replies)
+    said = Said(frozenset(carried or {"mention_surge"}), strength)
+    return StockDay(said={POPULARITY: said}, replies=replies)
 
 
 class TestAStockWithoutAnAlertToday:
@@ -113,9 +128,9 @@ class TestAStockAlreadyAlertedToday:
         assert verdict(0.80 + REPLY_STRENGTH_MARGIN - 0.001, stock=stock) is Verdict.REPEAT
 
     def test_strength_up_is_measured_from_the_highest_announced_so_far(self):
-        after_a_reply = announce(alerted(0.70), ["mention_surge"], 0.81, reply=True)
+        after_a_reply = announce(alerted(0.70), POPULARITY, ["mention_surge"], 0.81, reply=True)
 
-        assert after_a_reply.highest_strength == 0.81
+        assert after_a_reply.said[POPULARITY].highest_strength == 0.81
         assert verdict(0.81 + REPLY_STRENGTH_MARGIN - 0.001, stock=after_a_reply) is Verdict.REPEAT
 
     def test_a_stock_announced_before_strength_was_stored_escalates_only_by_sub_rule(self):
@@ -158,7 +173,7 @@ class TestEscalation:
     def test_names_the_new_rules_and_what_the_strength_rose_from(self):
         both = hit(SubRule.MENTION_SURGE, SubRule.RANK_JUMP)
 
-        found = escalation(both, 0.99, alerted(0.80))
+        found = escalation(both, POPULARITY, 0.99, alerted(0.80))
 
         assert found is not None
         assert found.new_rules == (SubRule.RANK_JUMP,)
@@ -166,17 +181,47 @@ class TestEscalation:
         assert found.strength_up
 
     def test_is_none_when_nothing_is_added(self):
-        assert escalation(hit(), 0.9, alerted(0.9)) is None
+        assert escalation(hit(), POPULARITY, 0.9, alerted(0.9)) is None
 
 
 class TestAnnounce:
     def test_the_alert_starts_the_stock_day(self):
-        after = announce(None, ["mention_surge"], 0.93, reply=False)
+        after = announce(None, POPULARITY, ["mention_surge"], 0.93, reply=False)
 
-        assert after == StockDay(carried=frozenset({"mention_surge"}), highest_strength=0.93, replies=0)
+        assert after == StockDay(said={POPULARITY: Said(frozenset({"mention_surge"}), 0.93)}, replies=0)
 
     def test_a_reply_adds_its_rules_keeps_the_highest_strength_and_counts_itself(self):
-        after = announce(alerted(0.95), ["rank_jump"], 0.91, reply=True)
+        after = announce(alerted(0.95), POPULARITY, ["rank_jump"], 0.91, reply=True)
 
-        assert after == StockDay(carried=frozenset({"mention_surge", "rank_jump"}), highest_strength=0.95, replies=1)
+        assert after == StockDay(said={POPULARITY: Said(frozenset({"mention_surge", "rank_jump"}), 0.95)}, replies=1)
 
+
+
+class TestTwoTriggers:
+    def test_at_most_six_post_a_day_and_four_from_one_trigger(self):
+        assert verdict(alerts=5, of_trigger=3, budget=SHARED_BUDGET) is Verdict.POSTED
+        assert verdict(alerts=6, of_trigger=2, budget=SHARED_BUDGET) is Verdict.OVER_BUDGET
+        assert verdict(alerts=4, of_trigger=4, budget=SHARED_BUDGET) is Verdict.OVER_BUDGET
+
+    def test_another_triggers_hit_replies_only_when_it_clears_its_own_bar(self):
+        assert verdict(BAR, trigger=VOLUME, stock=alerted(0.99)) is Verdict.REPLY
+        assert verdict(0.89, trigger=VOLUME, stock=alerted(0.1)) is Verdict.BELOW_BAR
+        assert verdict(None, trigger=VOLUME, stock=alerted(0.1)) is Verdict.BELOW_BAR
+
+    def test_a_triggers_later_hits_are_compared_only_with_its_own(self):
+        both = announce(alerted(0.99), VOLUME, ["mention_surge"], 0.70, reply=True)
+        # Up by the margin on its own 0.70, though far under the other Trigger's 0.99.
+        assert verdict(0.81, trigger=VOLUME, stock=both) is Verdict.REPLY
+        assert verdict(0.75, trigger=VOLUME, stock=both) is Verdict.REPEAT
+
+    def test_the_reply_limit_covers_both_triggers(self):
+        spent = alerted(0.95, replies=MAX_REPLIES_PER_STOCK_DAY)
+        assert verdict(0.99, trigger=VOLUME, stock=spent) is Verdict.REPEAT
+
+    def test_replies_never_use_the_budget(self):
+        assert verdict(0.95, trigger=VOLUME, alerts=6, stock=alerted(), budget=SHARED_BUDGET) is Verdict.REPLY
+
+    def test_another_triggers_first_escalation_carries_no_strength_to_compare(self):
+        found = escalation(hit(), VOLUME, 0.99, alerted(0.5))
+        assert found is not None and found.first_of_trigger and not found.strength_up
+        assert found.previous_strength is None

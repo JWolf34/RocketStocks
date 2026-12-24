@@ -52,6 +52,13 @@ async def get_intraday_readings(
     `quote_time` when the price was true. `origin` says whether a reading was polled `live`
     or `backfilled` from five-minute bars.
 
+    `volume` is what the source said. Five-minute bars hold less than the daily bar, so a
+    backfilled reading also carries `volume_scale`: that day's daily bar volume over its
+    five-minute total. `volume` times `volume_scale` is then an estimate of the real count,
+    never a count itself. `volume_scale` is null on a live reading, whose `volume` is the real
+    count, and on a backfilled reading that could not be scaled (no daily bar, no volume or a
+    suspected split).
+
     `data.gaps` lists every other mark of those sessions, which means "no observation",
     never zero. `not_read` is a mark that was polled without a reading of this stock: its
     quote failed, the source did not know it or it was not in the Universe; `poll` counts

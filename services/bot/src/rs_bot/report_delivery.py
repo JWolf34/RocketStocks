@@ -22,7 +22,7 @@ from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS
 from rs_bot.render import Report, alert_price_field, report_marker
 from rs_bot.report import build_report, report_unless_refused, send_with_fallback
 from rs_bot.retry_gate import RetryGate
-from rs_domain import ALERT_STALE_AFTER, Clock, Delivery
+from rs_domain import ALERT_STALE_AFTER, Clock, Delivery, TradingCalendar
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
 from rs_persistence import PendingReport, ReportDeliveryRepository
 
@@ -54,6 +54,7 @@ class ReportDelivery:
         counters: dict[str, int],
         wake: asyncio.Event,
         stopping: asyncio.Event,
+        calendar: TradingCalendar,
     ) -> None:
         self._session_factory = session_factory
         self._sender = sender
@@ -64,6 +65,7 @@ class ReportDelivery:
         self._counters = counters
         self._wake = wake
         self._stopping = stopping
+        self._calendar = calendar
         self._attach_files_pinged = False
 
     async def deliver(self) -> None:
@@ -118,6 +120,7 @@ class ReportDelivery:
                 item.alert.symbol,
                 item.alert.triggered_at,  # the Alert's poll: nothing newer is read, however late it is sent
                 counters=self._counters,
+                calendar=self._calendar,
                 at_alert=alert_price_field(item.alert),
                 footer=report_marker(item.alert_id),
             )

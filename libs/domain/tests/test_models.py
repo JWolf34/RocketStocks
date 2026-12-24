@@ -6,8 +6,10 @@ from pydantic import ValidationError
 from rs_domain import (
     Alert,
     Candidate,
+    IntradayReading,
     PopularityOrigin,
     PopularitySnapshot,
+    ReadingOrigin,
     Verdict,
     eastern_day,
     eastern_day_start,
@@ -109,8 +111,9 @@ class TestCandidate:
         )
         assert candidate.alert_id is None
 
-    def test_verdicts_are_the_six_the_selector_can_give(self):
-        assert [v.value for v in Verdict] == ["posted", "reply", "below_bar", "over_budget", "repeat", "stale"]
+    def test_verdicts_are_the_selectors_six_and_withheld(self):
+        verdicts = ["posted", "reply", "below_bar", "over_budget", "repeat", "stale", "withheld"]
+        assert [v.value for v in Verdict] == verdicts
 
     def test_rejects_naive_times(self):
         with pytest.raises(ValidationError, match="naive"):
@@ -160,3 +163,22 @@ class TestEasternDayStart:
         spring, fall = date(2026, 3, 8), date(2026, 11, 1)
         assert eastern_day_start(spring + timedelta(days=1)) - eastern_day_start(spring) == timedelta(hours=23)
         assert eastern_day_start(fall + timedelta(days=1)) - eastern_day_start(fall) == timedelta(hours=25)
+
+
+def _reading(**values) -> IntradayReading:
+    mark = datetime(2026, 12, 21, 17, 45, tzinfo=UTC)
+    return IntradayReading(polled_at=mark, symbol="ABCD", price=20.0, volume=1_000, quote_time=mark, **values)
+
+
+def test_the_volume_to_judge_by_is_a_live_readings_own_and_a_backfilled_ones_scaled():
+    live = _reading(origin=ReadingOrigin.LIVE)
+    scaled = _reading(origin=ReadingOrigin.BACKFILLED, volume_scale=1.2504)
+    unscaled = _reading(origin=ReadingOrigin.BACKFILLED)
+
+    assert [r.judged_volume for r in (live, scaled, unscaled)] == [1_000, 1_250, None]
+    assert scaled.volume == 1_000
+
+
+def test_a_live_reading_cannot_carry_a_factor():
+    with pytest.raises(ValidationError, match="live reading"):
+        _reading(origin=ReadingOrigin.LIVE, volume_scale=1.25)

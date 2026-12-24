@@ -1,5 +1,6 @@
 """The job registry: what register_jobs schedules and how a job reaches Schwab."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -17,8 +18,10 @@ from rs_domain import (
     UniverseSnapshot,
 )
 from rs_ingest.cron import CronTable, Daily, Every
-from rs_ingest.jobs import Dependencies, register_jobs
+from rs_ingest.jobs import Dependencies, _popularity_poll, register_jobs
 from rs_ingest.rate_limit import RateLimiter
+from rs_ingest.selector import SHARED_BUDGET
+from rs_ingest.volume_surge import VolumeSurgeSettings
 from rs_observability import HealthTracker, QuietFailure, SourceFailed
 from rs_persistence import (
     ChainRepository,
@@ -138,6 +141,14 @@ async def test_the_intraday_poll_is_a_quarter_hourly_schwab_job_that_never_catch
     assert job.time_limit < timedelta(minutes=15)
 
 
+async def test_volume_surge_is_judged_every_minute_in_a_job_of_its_own(session_factory):
+    job = _job(session_factory, "volume_surge")
+
+    assert job.schedule == Every(1)
+    assert job.needs_schwab is False
+    assert job.time_limit == timedelta(minutes=10)
+
+
 async def test_a_run_uses_the_client_current_at_run_time_not_registration_time(session_factory):
     old, rebuilt = RecordingClient(), RecordingClient()
     session = SwappableSession(old)
@@ -240,6 +251,7 @@ async def test_these_are_all_the_scheduled_jobs_and_none_snapshots_earnings(sess
         "universe_snapshot",
         "popularity_poll",
         "intraday_poll",
+        "volume_surge",
     }
 
 
@@ -533,3 +545,13 @@ async def test_an_empty_apewisdom_listing_is_the_source_failing_and_stores_no_bo
     assert notices == ["ApeWisdom is failing (ApeWisdomError). See the ingest logs."]
     async with session_factory() as session:
         assert await session.scalar(select(func.count()).select_from(PopularitySnapshotRow)) == 0
+
+
+@pytest.mark.parametrize(("posting", "budget", "bar_target"), [(False, None, 5), (True, SHARED_BUDGET, 3)])
+async def test_popularity_shares_the_budget_only_while_volume_surge_posts(session_factory, posting, budget, bar_target):
+    deps = replace(_deps(session_factory, None), volume_surge=VolumeSurgeSettings(posting=posting))
+
+    poll = _popularity_poll(deps, lambda: None)
+
+    assert poll._hit_path._budget == budget
+    assert poll._hit_path._scorer._bar_target == bar_target

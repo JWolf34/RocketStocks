@@ -4,16 +4,16 @@ paper_trade_request is how the bot asks ingest for a trade, and how ingest answe
 paper_fill is the record an account is worked out from, one row per filled request, so no
 request can fill twice. Both are user state the operator's backup carries.
 
-Revision ID: 0032
-Revises: 0031
+Revision ID: 0036
+Revises: 0035
 """
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import ENUM, JSONB
 
-revision = "0032"
-down_revision = "0031"
+revision = "0036"
+down_revision = "0035"
 branch_labels = None
 depends_on = None
 

@@ -4,16 +4,16 @@ A trade placed while the market is closed waits, holding cash or shares, for the
 paper_notice holds what a player is told afterwards, with the delivery cursor of the direct
 message. It is user state the operator's backup carries.
 
-Revision ID: 0035
-Revises: 0034
+Revision ID: 0039
+Revises: 0038
 """
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import ENUM, JSONB
 
-revision = "0035"
-down_revision = "0034"
+revision = "0039"
+down_revision = "0038"
 branch_labels = None
 depends_on = None
 

@@ -12,7 +12,7 @@ For each one it shows its own data, including how similar alerts played out befo
 The goal is an educated decision, not a guaranteed edge.
 
 **The one job:** post a small number of stocks per day that are worth talking about, in a private Discord server.
-Each Alert is short, with a talking point and an honest Track record, and comes with a Report of RocketStocks' own data: Popularity, price and volume, past Trigger hits and, later, options.
+Each Alert is short, with a talking point and an honest Track record, and comes with a Report of RocketStocks' own data: Popularity, price and volume, past Trigger hits and options.
 `/report` adds the Track record; in a thread the Alert already shows it.
 Its collected data is available to John's own AI research for any stock; its judgments (Alerts, Outcomes, Track records) stay in Discord, and the analysis belongs to the research agent.
 
@@ -234,8 +234,12 @@ Each ends in something used; there are no dates.
 7. **Paper trading experiment.**
    `/trade buy|sell`, a Paper trade button on Reports, positions and a Leaderboard; trades fill at live prices, and accounts are valued from the 15-minute intraday readings.
    Done when friends place trades; removed at a later kill-test review if they stop.
+8. **Releases.**
+   Pushing a version tag publishes a tested image and its compose file as a GitHub release, which portainer pulls and runs without the repo.
+   It touches none of the bot's behaviour, so it is built beside milestone 5, an exception to one milestone in flight; it carries the number 8 only so that 6 and 7 keep theirs.
+   Done when portainer runs a numbered release with its existing data and has been upgraded once by changing the version.
 
-Follow-ups after milestone 7:
+Follow-ups after the milestones:
 
 - the backtesting framework over stored history;
 - earnings, after the rewrite: the calendar (dates, EPS estimates and actuals) stored as collected history, next earnings in the Report, and the Earnings preview, a weekly post ranking the coming week's reporters by implied move, Popularity and past earnings reactions (done when friends use it to pick what to watch that week);

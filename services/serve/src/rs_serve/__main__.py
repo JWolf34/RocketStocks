@@ -15,6 +15,7 @@ from rs_observability import (
     LabeledDictCounterCollector,
     configure_logging,
     install_excepthooks,
+    log_version,
     start_metrics_server,
 )
 from rs_serve.app import create_app
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 def main() -> int:
     configure_logging("serve")
+    log_version()
     install_excepthooks()  # sys/threading; the asyncio half joins in the app's lifespan
     try:
         settings = ServeSettings()
