@@ -55,9 +55,10 @@ It is an experiment, kept small, and it is removed if friends stop using it.
 
 ### Splits
 - Each quote for a fill, and each intraday reading of a held stock or of SPY, is checked against the close stored for the session before, for two signs of a split. Either one puts the stock **on hold**:
-  - Schwab's previous close no longer matches that close (by more than 1 percent).
-  - The price differs from that close by about a split ratio (within 5 percent of any whole number either way, or of 3-for-2). This is for the case that Schwab does not correct its previous close on the morning of a split.
-- Which of the two Schwab's behaviour calls for has not been measured, so both are checked; the second can be dropped if the check after launch (#262) shows it is not needed. It will sometimes hold a stock that really doubled or halved, or rose by half or fell by a third.
+  - Schwab's previous close differs from that close by about a split ratio (within 5 percent of any whole number either way, or of 3-for-2). A smaller difference is no sign: the evening corrects nothing else, and how closely the two sources agree has not been measured.
+  - The price differs from that close by about a whole-number ratio (within 5 percent, either way). This is for the case that Schwab does not correct its previous close on the morning of a split. 3-for-2 is left out: real moves of a half or a third are common and such splits are rare.
+- Which of the two Schwab's behaviour calls for has not been measured, so both are checked; the second can be dropped if the check after launch (#262) shows it is not needed. It will sometimes hold a stock that really doubled or halved.
+- A split the morning misses, such as a 3-for-2 with an uncorrected previous close, is put right that evening from the split day on, sales included.
 - With no close stored for the session before (a new listing, a missing bar), nothing is checked: a different previous close is then no sign of a split.
 - A stock on hold cannot be traded, by anyone, keeps its value at that last good close and says why. Waiting trades on it are held too: they neither fill nor are cancelled at the close. A player can still cancel one.
 - That evening the daily bars job, which already compares Schwab's history with ours, settles it. It does held stocks right after SPY. For a split (any whole number either way, or 3-for-2) it corrects the shares and the purchase price; otherwise it releases the hold unchanged. A price adjustment that is not a split (a spin-off) is ignored, as dividends are. A split it finds in a stock that was never on hold is corrected the same way.

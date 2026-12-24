@@ -12,7 +12,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from rs_analysis import popularity_surge
-from rs_analysis.paper import Holding, rebuild_account
+from rs_analysis.paper import STARTING_CASH, Holding, rebuild_account
 from rs_domain import (
     EASTERN,
     IntradayReading,
@@ -1125,15 +1125,16 @@ def _close_of(day: date) -> float:
 
 
 async def _filled(
-    session_factory, symbol: str, shares: int, at: datetime, *, player: int = ALEX, spy: str | None = None
+    session_factory, symbol: str, shares: int, at: datetime, *, player: int = ALEX, spy: str | None = None,
+    side: TradeSide = TradeSide.BUY, price: int = 20,
 ) -> None:
     async with session_factory() as s:
         trades = PaperTradeRepository(s)
-        request_id = await trades.request(player, symbol, TradeSide.BUY, shares, at)
+        request_id = await trades.request(player, symbol, side, shares, at)
         await trades.fill(
             PaperFill(
-                request_id=request_id, player_id=player, symbol=symbol, side=TradeSide.BUY, shares=shares,
-                price=Decimal(20), traded_at=at, filled_at=at, spy_price=None if spy is None else Decimal(spy),
+                request_id=request_id, player_id=player, symbol=symbol, side=side, shares=shares,
+                price=Decimal(price), traded_at=at, filled_at=at, spy_price=None if spy is None else Decimal(spy),
             )
         )
         await s.commit()
@@ -1207,6 +1208,22 @@ async def test_a_split_corrects_what_was_held_before_it_and_releases_the_hold(se
 
     assert (await _account(session_factory)).shares_of("AAA") == 20
     assert len(await _notices(session_factory)) == 1
+
+
+async def test_a_3_for_2_the_morning_missed_is_corrected_with_a_sale_made_that_day(session_factory):
+    # No hold: the previous close was left as it was, and a price a third lower is no sign alone.
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 10, _at(TUESDAY, 10), price=30)
+    await _filled(session_factory, "AAA", 6, _at(WEDNESDAY, 10), side=TradeSide.SELL)  # at the new price
+    schwab.scale["AAA"] = 2 / 3
+
+    await _run(session_factory, schwab, clock)
+
+    account = await _account(session_factory)
+    assert account.holdings == {"AAA": Holding(9, Decimal(20))}
+    assert account.cash == STARTING_CASH - 300 + 120
+    [notice] = await _notices(session_factory)
+    assert (notice.facts.shares, notice.facts.shares_after) == (10, 15)
 
 
 async def test_a_reverse_split_pays_the_part_share_and_cancels_a_trade_left_with_none(session_factory):

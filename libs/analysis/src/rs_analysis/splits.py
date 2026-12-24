@@ -45,11 +45,22 @@ class SplitSign(StrEnum):
 
 def split_signs(price: float, previous_close: float | None, stored_close: float) -> frozenset[SplitSign]:
     """What suggests a split: `price` and the vendor's `previous_close` against `stored_close`,
-    the close stored for the session before."""
+    the close stored for the session before.
+
+    The previous close counts only when it differs by a ratio a split is corrected for: nothing
+    says the vendor's one agrees closely with the stored one. The price counts only at a whole
+    number, since a stock often enough just moves by half.
+    """
     signs = set()
-    if previous_close is not None and abs(stored_close - previous_close) > CLOSE_TOLERANCE * previous_close:
+    if (
+        previous_close is not None
+        and usable(previous_close)
+        and split_ratio(stored_close / previous_close, SPLIT_TOLERANCE) is not None
+    ):
         signs.add(SplitSign.PREVIOUS_CLOSE)
     # For a vendor that leaves its previous close as it was on the morning of a split.
-    if usable(price) and split_ratio(stored_close / price, SPLIT_TOLERANCE) is not None:
-        signs.add(SplitSign.PRICE_RATIO)
+    if usable(price):
+        ratio = split_ratio(stored_close / price, SPLIT_TOLERANCE)
+        if ratio is not None and 1 in (ratio.new_shares, ratio.old_shares):
+            signs.add(SplitSign.PRICE_RATIO)
     return frozenset(signs)

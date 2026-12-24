@@ -30,13 +30,33 @@ def test_a_split_is_any_whole_number_or_3_for_2_either_way(shares_per_share, exp
     [
         (100.5, 100.0, set()),
         (100.5, None, set()),
-        (110.0, 90.0, {SplitSign.PREVIOUS_CLOSE}),
+        (100.5, 98.5, set()),
+        (100.5, 90.0, set()),
+        (100.5, 120.0, set()),
+        (66.0, 66.67, {SplitSign.PREVIOUS_CLOSE}),  # a 3-for-2
+        (150.0, 150.0, {SplitSign.PREVIOUS_CLOSE}),  # a 2-for-3
+        (150.0, 100.0, set()),  # a rise of half
+        (67.0, 100.0, set()),  # a fall of a third
         (51.0, 100.0, {SplitSign.PRICE_RATIO}),  # the previous close left as it was
         (980.0, None, {SplitSign.PRICE_RATIO}),  # a 1-for-10
         (50.0, 50.0, {SplitSign.PREVIOUS_CLOSE, SplitSign.PRICE_RATIO}),
         (80.0, 100.0, set()),
     ],
-    ids=["a quiet day", "no previous close", "adjusted", "unadjusted", "reverse", "both", "a fall"],
+    ids=[
+        "a quiet day",
+        "no previous close",
+        "a small difference",
+        "10 percent apart",
+        "20 percent apart",
+        "3-for-2 previous close",
+        "2-for-3 previous close",
+        "up by half",
+        "down by a third",
+        "unadjusted",
+        "reverse",
+        "both",
+        "a fall",
+    ],
 )
 def test_each_sign_stands_alone(price, previous_close, signs):
     assert split_signs(price, previous_close, 100.0) == signs

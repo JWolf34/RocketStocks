@@ -1067,8 +1067,8 @@ async def holds(desk):
 
 @pytest.mark.parametrize(
     ("stored", "previous_close"),
-    [(22.0, 19.0), (41.0, 41.0), (41.0, None), (41.0, 20.5)],
-    ids=["previous close differs", "price at a split ratio", "price alone", "both"],
+    [(30.0, 20.0), (41.0, 41.0), (41.0, None), (41.0, 20.5)],
+    ids=["previous close 3-for-2 away", "price at a split ratio", "price alone", "both"],
 )
 async def test_a_quote_that_looks_like_a_split_refuses_the_trade_and_holds_the_stock(desk, stored, previous_close):
     await closes(desk, AAA=stored)
@@ -1088,6 +1088,20 @@ async def test_a_quote_that_looks_like_a_split_refuses_the_trade_and_holds_the_s
     desk.clock.current = eastern(MONDAY, 17, 0)
     refused(await desk.buy("AAA", 1), TradeRefusal.ON_HOLD)
     assert len(desk.schwab.calls) == calls
+
+
+@pytest.mark.parametrize(
+    ("stored", "previous_close"),
+    [(20.3, 20.0), (23.0, 20.0), (30.0, 30.0), (13.4, 13.4)],
+    ids=["a small difference", "15 percent apart", "down by a third", "up by half"],
+)
+async def test_a_quote_without_a_sign_of_a_split_fills(desk, stored, previous_close):
+    await closes(desk, AAA=stored)
+    desk.schwab.previous_close["AAA"] = previous_close
+
+    assert (await desk.buy("AAA", 1)).state is TradeState.FILLED
+
+    assert await holds(desk) == {}
 
 
 async def test_a_close_older_than_the_session_before_is_no_sign_of_a_split(desk):
