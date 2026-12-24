@@ -38,6 +38,7 @@ from rs_domain import (
     PaperFill,
     ReadingOrigin,
     SplitHold,
+    SplitTrade,
     StoredDailyBar,
     TradeSide,
     TradeState,
@@ -673,23 +674,21 @@ async def test_a_holding_on_hold_keeps_its_last_good_value_and_says_why(session_
     assert "on hold, AAA may have split" in waiting["embed"].description
 
 
-async def test_a_split_is_listed_among_the_changes(session_factory):
+async def test_a_split_is_listed_among_the_changes_as_one_message(session_factory):
     await filled(session_factory, "AAA", 25, "2")
+    waiting = (
+        SplitTrade(side=TradeSide.BUY, shares=30, shares_after=3),
+        SplitTrade(side=TradeSide.SELL, shares=5, shares_after=0),
+    )
     await noticed(
         session_factory, NoticeKind.SPLIT, "AAA", FILLED_AT,
-        shares=25, shares_after=2, new_shares=1, old_shares=10, cash=Decimal("10.5"),
-    )
-    await noticed(
-        session_factory, NoticeKind.WAITING_SPLIT, "AAA", FILLED_AT,
-        side=TradeSide.SELL, shares=5, shares_after=10, new_shares=2, old_shares=1,
-    )
-    await noticed(
-        session_factory, NoticeKind.WAITING_SPLIT_CANCELLED, "AAA", FILLED_AT,
-        side=TradeSide.SELL, shares=5, shares_after=0, new_shares=1, old_shares=10,
+        shares=25, shares_after=2, new_shares=1, old_shares=10, cash=Decimal("10.5"), waiting=waiting,
     )
 
     changes = (await positions(session_factory))[-1]["embed"].description
 
-    assert "AAA split 1-for-10: your 25 shares became 2 shares. You received $10.50 in cash for the part share." in changes
-    assert "Your waiting sell of 5 AAA is now for 10 shares: AAA split 2-for-1." in changes
-    assert "Your waiting sell of 5 AAA was cancelled: AAA split 1-for-10, which leaves it no whole share." in changes
+    assert changes.endswith(
+        "AAA split 1-for-10. Your 25 shares became 2 shares. You received $10.50 in cash for the part share."
+        " Your waiting buy of 30 AAA is now for 3 shares."
+        " Your waiting sell of 5 AAA was cancelled: no whole share is left of it."
+    )

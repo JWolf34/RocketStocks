@@ -48,7 +48,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # A release without splits cannot read their notices.
-    op.execute("DELETE FROM paper_notice WHERE kind IN ('split', 'waiting_split', 'waiting_split_cancelled')")
+    # A release without splits cannot read their notices, or a trade refused for a hold.
+    op.execute("DELETE FROM paper_notice WHERE kind = 'split'")
+    op.execute("DELETE FROM paper_trade_request WHERE refusal = 'on_hold'")
     op.drop_table("paper_hold")
     op.drop_table("paper_split")

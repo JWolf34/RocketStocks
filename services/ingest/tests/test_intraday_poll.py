@@ -307,7 +307,8 @@ async def test_a_dead_token_stores_nothing(poller, seed_universe):
     assert await poller.records() == []
 
 
-async def test_a_held_stock_that_looks_split_goes_on_hold_and_no_other(poller, seed_universe, session_factory):
+@pytest.mark.parametrize("stored", [41.0, 2.05], ids=["a split", "a reverse split"])
+async def test_a_held_stock_that_looks_split_goes_on_hold_and_no_other(poller, seed_universe, session_factory, stored):
     await seed_universe("AAPL", "MSFT")
     async with session_factory() as session:
         trades = PaperTradeRepository(session)
@@ -321,7 +322,7 @@ async def test_a_held_stock_that_looks_split_goes_on_hold_and_no_other(poller, s
         await DailyBarRepository(session).insert_many(
             [
                 StoredDailyBar(
-                    symbol=symbol, session_date=date(2026, 10, 16), open=41.0, high=41.0, low=41.0, close=41.0,
+                    symbol=symbol, session_date=date(2026, 10, 16), open=stored, high=stored, low=stored, close=stored,
                     volume=1, fetched_at=TEN, adjusted=True,
                 )
                 for symbol in ("AAPL", "MSFT")
@@ -329,7 +330,7 @@ async def test_a_held_stock_that_looks_split_goes_on_hold_and_no_other(poller, s
         )
         await session.commit()
 
-    await poller.poll()  # both quoted at 20.5, half of Friday's close
+    await poller.poll()  # both quoted at 20.5, half of or ten times Friday's close
 
     async with session_factory() as session:
         assert set(await PaperSplitRepository(session).holds()) == {"AAPL"}

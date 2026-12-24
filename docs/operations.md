@@ -225,6 +225,8 @@ About the same means Schwab did not correct it that morning; about that price di
 For a held stock, `paper_hold.signs` also says which sign raised the hold.
 Record the answer on #262 and in `docs/reference/schwab-facts.md`; if Schwab corrects it, the price-ratio sign can be dropped.
 
+### Alert role pings
+
 An Alert mentions only the role mapped to its Trigger, and Discord is told to ping nothing else.
 A reply in an Alert's thread never pings.
 If the role mapped to an Alert's Trigger was deleted, the Alert posts without the mention and the operator gets one Ops ping per missing role, `Alert #<id> ... posted without its role ping`; run `/setup roles add` again with a new role.

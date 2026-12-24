@@ -183,9 +183,18 @@ class NoticeKind(StrEnum):
     WAITING_NO_PRICE = "waiting_no_price"  # none before the close
     WAITING_NOT_LISTED = "waiting_not_listed"  # the stock left the listings
     POSITION_CLOSED = "position_closed"  # for the same reason
-    SPLIT = "split"  # a holding was corrected for a split
-    WAITING_SPLIT = "waiting_split"  # so were a waiting trade's shares
-    WAITING_SPLIT_CANCELLED = "waiting_split_cancelled"  # and none were left
+    SPLIT = "split"  # a holding, waiting trades or both were corrected for a split
+
+
+class SplitTrade(BaseModel):
+    """A waiting trade a split corrected: `shares` became `shares_after`, and it was cancelled
+    if that is none."""
+
+    model_config = ConfigDict(frozen=True)
+
+    side: TradeSide
+    shares: int
+    shares_after: int
 
 
 class NoticeFacts(BaseModel):
@@ -205,6 +214,7 @@ class NoticeFacts(BaseModel):
     old_shares: int | None = None  # new shares for old,
     shares_after: int | None = None  # what `shares` became,
     cash: Decimal | None = None  # and what was paid for a part share
+    waiting: tuple[SplitTrade, ...] = ()  # the waiting trades the split corrected
 
 
 class PaperNotice(BaseModel):

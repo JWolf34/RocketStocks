@@ -63,25 +63,26 @@ def rebuild_account(record: Iterable[AccountEvent]) -> Account:
                     holdings[event.symbol] = Holding(shares, event.restate(before.average_price))
             continue
         held = holdings.get(event.symbol, Holding(0, Decimal(0)))
-        amount = event.price * event.shares
         if isinstance(event, ClosedPosition):
             # It pays out as a sale would, and nothing of the position is left.
-            cash += amount
+            cash += event.price * event.shares
             holdings.pop(event.symbol, None)
             continue
         # Only the fill that opens the account is compared with SPY.
         if not opened:
             spy_start, opened = event.spy_price, True
         if event.side is TradeSide.BUY:
+            amount = event.price * event.shares
             cash -= amount
             shares = held.shares + event.shares
             holdings[event.symbol] = Holding(shares, (held.average_price * held.shares + amount) / shares)
         else:
-            cash += amount
-            # A sale at the new price of a split not yet corrected can be of more than the
-            # correction leaves.
-            shares = held.shares - event.shares
-            if shares > 0:
+            # A sale made at a split's new price before the holding was corrected can be of more
+            # shares than the correction leaves. It pays for those left and no more.
+            sold = min(event.shares, held.shares)
+            cash += event.price * sold
+            shares = held.shares - sold
+            if shares:
                 holdings[event.symbol] = Holding(shares, held.average_price)
             else:
                 holdings.pop(event.symbol, None)

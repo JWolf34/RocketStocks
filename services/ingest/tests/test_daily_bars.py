@@ -22,6 +22,7 @@ from rs_domain import (
     PopularitySnapshot,
     ReadingOrigin,
     SplitHold,
+    SplitTrade,
     StoredDailyBar,
     TradeSide,
     TradeState,
@@ -1183,7 +1184,8 @@ async def test_a_split_corrects_what_was_held_before_it_and_releases_the_hold(se
     schwab, clock, _ = await _stored_then_next_session(session_factory)
     await _filled(session_factory, "AAA", 10, _at(TUESDAY, 10))
     await _filled(session_factory, "AAA", 4, _at(WEDNESDAY, 10), player=SAM)  # already at the new price
-    waiting = await _waiting(session_factory, "AAA", TradeSide.BUY, 3, _at(TUESDAY, 20))
+    # 08:00 Eastern on the split day, before the stock first trades at the new shares.
+    waiting = await _waiting(session_factory, "AAA", TradeSide.BUY, 3, _at(WEDNESDAY, 8))
     await _hold(session_factory, "AAA")
     schwab.scale["AAA"] = 0.5  # 2-for-1
 
@@ -1195,22 +1197,23 @@ async def test_a_split_corrects_what_was_held_before_it_and_releases_the_hold(se
     assert (trade.state, trade.shares, trade.set_aside) == (TradeState.WAITING, 6, Decimal(60))
     assert trade.opens_at == CALENDAR.session_open(THURSDAY)
     assert await _held(session_factory) == set()
-    corrected, resized = await _notices(session_factory)
-    assert (corrected.kind, corrected.facts.shares, corrected.facts.shares_after) == (NoticeKind.SPLIT, 10, 20)
-    assert (resized.kind, resized.facts.shares, resized.facts.shares_after) == (NoticeKind.WAITING_SPLIT, 3, 6)
+    [notice] = await _notices(session_factory)  # one message for the holding and the waiting trade
+    assert (notice.kind, notice.facts.shares, notice.facts.shares_after) == (NoticeKind.SPLIT, 10, 20)
+    assert notice.facts.waiting == (SplitTrade(side=TradeSide.BUY, shares=3, shares_after=6),)
     assert await _notices(session_factory, SAM) == []
 
     clock.current = NOW + timedelta(days=2)
     await _run(session_factory, schwab, clock)
 
     assert (await _account(session_factory)).shares_of("AAA") == 20
-    assert len(await _notices(session_factory)) == 2
+    assert len(await _notices(session_factory)) == 1
 
 
 async def test_a_reverse_split_pays_the_part_share_and_cancels_a_trade_left_with_none(session_factory):
     schwab, clock, _ = await _stored_then_next_session(session_factory)
     await _filled(session_factory, "AAA", 25, _at(TUESDAY, 10))
     waiting = await _waiting(session_factory, "AAA", TradeSide.SELL, 5, _at(TUESDAY, 20))
+    buy = await _waiting(session_factory, "AAA", TradeSide.BUY, 25, _at(TUESDAY, 20))  # $500 set aside
     schwab.scale["AAA"] = 10.0  # 1-for-10, and nothing held the stock first
 
     await _run(session_factory, schwab, clock)
@@ -1220,9 +1223,14 @@ async def test_a_reverse_split_pays_the_part_share_and_cancels_a_trade_left_with
     part_share = Decimal(str(10 * _close_of(TUESDAY))) * 5 / 10
     assert account.cash == Decimal(10_000) - 500 + part_share
     assert (await _request(session_factory, waiting)).state is TradeState.CANCELLED
-    corrected, cancelled = await _notices(session_factory)
-    assert (corrected.facts.shares_after, corrected.facts.cash) == (2, part_share)
-    assert cancelled.kind is NoticeKind.WAITING_SPLIT_CANCELLED
+    trade = await _request(session_factory, buy)
+    assert (trade.shares, trade.set_aside) == (2, Decimal(400))  # two shares at ten times the price
+    [notice] = await _notices(session_factory)
+    assert (notice.facts.shares_after, notice.facts.cash) == (2, part_share)
+    assert notice.facts.waiting == (
+        SplitTrade(side=TradeSide.SELL, shares=5, shares_after=0),
+        SplitTrade(side=TradeSide.BUY, shares=25, shares_after=2),
+    )
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.8], ids=["a false alarm", "a spin-off"])

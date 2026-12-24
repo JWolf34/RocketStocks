@@ -62,7 +62,8 @@ It is an experiment, kept small, and it is removed if friends stop using it.
 - A stock on hold cannot be traded, by anyone, keeps its value at that last good close and says why. Waiting trades on it are held too: they neither fill nor are cancelled at the close. A player can still cancel one.
 - That evening the daily bars job, which already compares Schwab's history with ours, settles it. It does held stocks right after SPY. For a split (any whole number either way, or 3-for-2) it corrects the shares and the purchase price; otherwise it releases the hold unchanged. A price adjustment that is not a split (a spin-off) is ignored, as dividends are. A split it finds in a stock that was never on hold is corrected the same way.
 - Only what was held before the split is corrected; a fill made on the split day or later is already at the new price. SPY's starting price is corrected for every account.
-- A part-share left by a split is paid out in cash, at what one new share was worth at the close before it. A waiting trade placed before the split has its shares corrected and rounded down; if none are left it is cancelled. Held waiting trades then wait for the next open.
+- A part-share left by a split is paid out in cash, at what one new share was worth at the close before it. A waiting trade placed before the stock first traded at the new shares (the open of the split day) has its shares corrected and rounded down, and a buy sets aside that much less cash; if none are left it is cancelled. Held waiting trades then wait for the next open.
+- A player a split changes anything for gets one direct message about it, and positions lists it.
 - The correction, the bars it is worked out from and the end of the hold are committed together.
 - A held stock that leaves the listings while on hold is closed at its last good close.
 - A position still on hold after two evenings sends an Ops ping.

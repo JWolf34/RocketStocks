@@ -197,9 +197,10 @@ class PaperTradeRepository:
         self._session.add(PaperCloseRow(**closed.model_dump()))
         await self._session.flush()
 
-    async def resize_waiting(self, request_id: int, shares: int) -> bool:
-        """Change a waiting trade's shares; False when it no longer waits."""
-        return await self._move(request_id, (TradeState.WAITING,), shares=shares)
+    async def resize_waiting(self, request_id: int, shares: int, set_aside: Decimal | None) -> bool:
+        """Change a waiting trade's shares and the cash set aside for it; False when it no
+        longer waits."""
+        return await self._move(request_id, (TradeState.WAITING,), shares=shares, set_aside=set_aside)
 
     async def defer_waiting(self, symbol: str, before: datetime, opens_at: datetime) -> None:
         """Let the trades waiting on `symbol` for an open up to `before` wait for `opens_at`."""

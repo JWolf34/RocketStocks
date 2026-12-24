@@ -24,6 +24,7 @@ from rs_domain import (
     NoticeKind,
     PaperSplit,
     SplitHold,
+    SplitTrade,
     StoredDailyBar,
     TradingCalendar,
     eastern_day,
@@ -175,8 +176,7 @@ async def settle_split(
     if split is not None:
         records = await trades.records_by_player()
         if await splits.record(split, now):
-            await _correct_holdings(session, split, records, now)
-            await _correct_waiting(session, split, now)
+            await _correct(session, calendar, split, records, now)
             logger.info(
                 "%s split %d-for-%d from %s: the accounts that held it are corrected",
                 split.symbol, split.new_shares, split.old_shares, split.day,
@@ -187,53 +187,62 @@ async def settle_split(
         logger.info("%s is no longer on hold", symbol)
 
 
-async def _correct_holdings(
-    session: AsyncSession, split: PaperSplit, records: Mapping[int, list[AccountEvent]], now: datetime
+async def _correct(
+    session: AsyncSession,
+    calendar: TradingCalendar,
+    split: PaperSplit,
+    records: Mapping[int, list[AccountEvent]],
+    now: datetime,
 ) -> None:
-    """Tell each player whose shares `split` changes; the split itself corrects their account,
-    which is worked out from it. `records` are the accounts without it."""
+    """Correct the waiting trades for `split`, and tell each player it changes anything for, in
+    one message. The split itself corrects their account, which is worked out from it;
+    `records` are the accounts without it."""
+    waiting = await _correct_waiting(session, split, calendar.session_open(split.day), now)
+    held = {
+        player_id: rebuild_account(e for e in record if happened_at(e) < split.at).shares_of(split.symbol)
+        for player_id, record in records.items()
+    }
+    players = {player_id for player_id, shares in held.items() if shares} | waiting.keys()
     notices = PaperNoticeRepository(session)
-    for player_id, record in records.items():
-        before = rebuild_account(event for event in record if happened_at(event) < split.at)
-        held = before.shares_of(split.symbol)
-        if not held:
-            continue
-        shares_after, cash = split.convert(held)
+    for player_id in sorted(players):
+        shares = held.get(player_id) or None
+        shares_after, cash = (None, None) if shares is None else split.convert(shares)
         facts = NoticeFacts(
-            shares=held,
+            shares=shares,
             shares_after=shares_after,
             new_shares=split.new_shares,
             old_shares=split.old_shares,
             cash=cash or None,
+            waiting=tuple(waiting.get(player_id, ())),
         )
         await notices.add(player_id, NoticeKind.SPLIT, split.symbol, now, facts)
 
 
-async def _correct_waiting(session: AsyncSession, split: PaperSplit, now: datetime) -> None:
-    """Correct the shares of the trades that were waiting on the stock before it split, rounding
-    down, and cancel one left with none."""
+async def _correct_waiting(
+    session: AsyncSession, split: PaperSplit, first_traded: datetime, now: datetime
+) -> dict[int, list[SplitTrade]]:
+    """Correct the shares of the trades placed before the stock `first_traded` at the new shares
+    and still waiting, rounding down, with a buy's set-aside cash, and cancel one left with none; what changed, by player."""
     trades = PaperTradeRepository(session)
-    notices = PaperNoticeRepository(session)
+    changed: dict[int, list[SplitTrade]] = {}
     for trade in await trades.waiting_trades():
-        # One placed from the split's session on already counts the new shares.
-        if trade.symbol != split.symbol or trade.requested_at >= split.at:
+        # Until that open, positions and prices still showed the old shares.
+        if trade.symbol != split.symbol or trade.requested_at >= first_traded:
             continue
         assert trade.shares is not None  # set as it began to wait
         shares_after = split.convert(trade.shares)[0]
         if shares_after:
-            kind, changed = NoticeKind.WAITING_SPLIT, await trades.resize_waiting(trade.id, shares_after)
+            # The cash for the part share that was rounded off is set aside no longer.
+            set_aside = trade.set_aside
+            if set_aside is not None:
+                set_aside = set_aside * (shares_after * split.old_shares) / (trade.shares * split.new_shares)
+            still_waited = await trades.resize_waiting(trade.id, shares_after, set_aside)
         else:
-            kind, changed = NoticeKind.WAITING_SPLIT_CANCELLED, await trades.cancel_waiting(trade.id, now)
-        if not changed:  # the player cancelled it
-            continue
-        facts = NoticeFacts(
-            side=trade.side,
-            shares=trade.shares,
-            shares_after=shares_after,
-            new_shares=split.new_shares,
-            old_shares=split.old_shares,
-        )
-        await notices.add(trade.player_id, kind, trade.symbol, now, facts)
+            still_waited = await trades.cancel_waiting(trade.id, now)
+        if still_waited:  # else the player cancelled it
+            change = SplitTrade(side=trade.side, shares=trade.shares, shares_after=shares_after)
+            changed.setdefault(trade.player_id, []).append(change)
+    return changed
 
 
 async def ping_unsettled_holds(

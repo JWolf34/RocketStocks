@@ -305,10 +305,11 @@ def test_a_reverse_split_can_leave_no_share():
     assert (dict(account.holdings), account.cash) == ({}, STARTING_CASH - 10 + Decimal("10.5"))
 
 
-def test_a_sale_at_the_new_price_of_more_than_the_split_leaves_empties_the_holding():
-    account = rebuild_account([buy("AAA", 20, "2"), split(1, 10, "20"), sell("AAA", 5, "20")])
+def test_a_sale_at_the_new_price_of_more_than_the_split_leaves_pays_only_for_those_left():
+    # 20 shares bought at $2 are 2 after the split; all 20 were sold at the new $20 first.
+    account = rebuild_account([buy("AAA", 20, "2"), split(1, 10, "20"), sell("AAA", 20, "20")])
 
-    assert dict(account.holdings) == {}
+    assert (dict(account.holdings), account.cash) == ({}, STARTING_CASH)
 
 
 def test_a_split_touches_no_holding_of_another_stock():

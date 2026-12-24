@@ -501,4 +501,5 @@ async def test_a_stock_on_hold_is_ranked_at_its_last_good_price(session_factory)
 
     assert lines[2].startswith("1  Alex  $11,200")
     assert lines[3].startswith("2  Sam   $10,000")
-    assert lines[4].strip() == "old price: close of Thu Jul 2"
+    assert lines[4].strip() == "on hold, may have split: NVDA"
+    assert not any("old price" in line for line in lines)

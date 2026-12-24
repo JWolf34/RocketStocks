@@ -98,14 +98,21 @@ def leaderboard_pages(standings: Sequence[Standing], today: date) -> list[str]:
             f"{rank:<{ranks}}  {name:<{name_width}}  {value:>{value_width}}  "
             f"{change:>{return_width}}  vs SPY {versus}"
         )
-        oldest = row.account.oldest_price
+        if held := sorted(h.symbol for h in row.account.holdings if h.price.on_hold):
+            line += f"\n{'':<{ranks}}  on hold, may have split: {', '.join(held)}"
+        # A stock on hold has been said already.
+        priced = (h.price for h in row.account.holdings if not h.price.on_hold)
+        oldest = min(priced, key=price_age, default=None)
         if oldest is not None and oldest.old:
             line += f"\n{'':<{ranks}}  old price: {_moment(oldest, today)}"
         lines.append(line)
     title = f"**Leaderboard**{_as_of(standings, today)}"
     # SPY is one stock for every row, so it is said once.
-    old_spy = [row.spy.price for row in standings if row.spy and row.spy.price.old]
-    if old_spy:
+    spy = [row.spy.price for row in standings if row.spy]
+    old_spy = [price for price in spy if price.old]
+    if held_spy := next((price for price in spy if price.on_hold), None):
+        title += f"\nSPY is on hold, it may have split: vs SPY uses the {_moment(held_spy, today)}"
+    elif old_spy:
         title += f"\nSPY's price is old: {_moment(min(old_spy, key=price_age), today)}"
     pages = ["```\n" + "\n".join(page) + "\n```" for page in batched(lines, PLAYERS_PER_MESSAGE, strict=False)]
     return [f"{title}\n{pages[0]}", *pages[1:]]
