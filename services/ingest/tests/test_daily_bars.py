@@ -1335,6 +1335,32 @@ async def test_bars_that_had_lagged_take_the_split_from_the_readings(session_fac
     assert (await _account(session_factory)).shares_of("AAA") == 20
 
 
+async def test_a_backfilled_price_restated_for_the_split_does_not_hide_the_live_one(session_factory):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 10, _at(WEDNESDAY, 10))
+    clock.current = NOW + timedelta(days=2)
+    # Wednesday's poll missed its last mark, and a backfill run after the split filled it.
+    async with session_factory() as s:
+        await IntradayRepository(s).insert_readings(
+            [
+                IntradayReading(
+                    polled_at=_at(WEDNESDAY, hour), symbol="AAA", price=price, previous_close=None, volume=1,
+                    quote_time=_at(WEDNESDAY, hour), origin=origin,
+                )
+                for hour, price, origin in (
+                    (15, _close_of(WEDNESDAY), ReadingOrigin.LIVE),
+                    (16, _close_of(WEDNESDAY) / 2, ReadingOrigin.BACKFILLED),
+                )
+            ]
+        )
+        await s.commit()
+    schwab.scale["AAA"] = 0.5
+
+    await _run(session_factory, schwab, clock)
+
+    assert (await _account(session_factory)).shares_of("AAA") == 20
+
+
 async def test_a_split_of_spy_restates_the_starting_price_of_every_account(session_factory):
     schwab, clock, _ = await _stored_then_next_session(session_factory)
     await _filled(session_factory, "BBB", 1, _at(TUESDAY, 10), spy="600")

@@ -43,11 +43,14 @@ class IntradayRepository:
         )
 
     async def last_prices_by_day(self, symbol: str, since: datetime) -> dict[date, float]:
-        """The stock's last reading of each Eastern day, from `since` on."""
+        """The stock's last reading of each Eastern day, from `since` on: the last live one,
+        and a backfilled one only for a day with none. A backfilled price may be restated for a
+        split that came later, while a live one is the price as traded."""
         rows = await self._session.execute(
             select(IntradayReadingRow.polled_at, IntradayReadingRow.price)
             .where(IntradayReadingRow.symbol == symbol, IntradayReadingRow.polled_at >= since)
-            .order_by(IntradayReadingRow.polled_at)
+            # The last of each day wins below, so the live ones go after the backfilled.
+            .order_by(IntradayReadingRow.origin == ReadingOrigin.LIVE, IntradayReadingRow.polled_at)
         )
         return {eastern_day(polled_at): price for polled_at, price in rows}
 
