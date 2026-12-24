@@ -3,8 +3,9 @@
 - The price change is from the previous close the reading carries, beside the benchmark's
   at the same mark.
 - Normal volume by a time of day is the stock's normal full-day volume times the share of a
-  day's volume the market has usually traded by then. The share comes from one curve,
-  indexed by the share of the session elapsed, so that half days work.
+  day's volume the market has usually traded by then. The share comes from a curve,
+  indexed by the share of the session elapsed, so that half days work. Judging takes one
+  curve for every stock; only the line shown on a small stock takes that size's own.
 
 A number that cannot be computed is a Gap that says why.
 """
@@ -20,9 +21,40 @@ from rs_analysis.price import Gap, Missing, normal_volume_before
 from rs_domain import IntradayReading, StoredDailyBar
 
 # (share of the session elapsed, share of the day's volume traded by then), in order, as the
-# volume probe's summary prints it. Empty until the measured curve is stored here: without
-# one there is no normal for a time of day.
-VOLUME_CURVE: tuple[tuple[float, float], ...] = ()
+# volume probe's summary prints it: one point per 15-minute mark of a full session.
+# Measured over 180 sessions, 2026-04-07 to 2026-12-22, on 53,039 stock-days of 300 stocks
+# trading $1M a day and over. Each stock-day's five-minute bars (pre-market, regular hours and
+# the bar that starts at the close) are scaled to its daily bar, so the curve holds for live
+# quotes and for scaled backfilled readings alike. Every hit is judged on this one, whatever
+# the stock's size.
+# The last step is big because a reading at the close holds the closing auction, which is
+# printed at the close itself: it takes the curve from about two thirds to the whole day.
+VOLUME_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0385, 0.0460), (0.0769, 0.0770), (0.1154, 0.1090), (0.1538, 0.1380),
+    (0.1923, 0.1660), (0.2308, 0.1910), (0.2692, 0.2170), (0.3077, 0.2410),
+    (0.3462, 0.2640), (0.3846, 0.2860), (0.4231, 0.3080), (0.4615, 0.3290),
+    (0.5000, 0.3490), (0.5385, 0.3680), (0.5769, 0.3880), (0.6154, 0.4080),
+    (0.6538, 0.4290), (0.6923, 0.4490), (0.7308, 0.4710), (0.7692, 0.4930),
+    (0.8077, 0.5150), (0.8462, 0.5400), (0.8846, 0.5690), (0.9231, 0.6010),
+    (0.9615, 0.6460), (1.0000, 1.0000),
+)
+
+# Stocks trading under SMALL_STOCK_DOLLAR_VOLUME a day trade earlier in the day, so on the curve
+# above their volume would read about 45% high. This one is measured on them alone (the same
+# sessions, 15,772 stock-days of 100 stocks, the same way), for showing their volume; nothing
+# is judged on it.
+SMALL_STOCK_VOLUME_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0385, 0.0680), (0.0769, 0.1140), (0.1154, 0.1610), (0.1538, 0.2050),
+    (0.1923, 0.2480), (0.2308, 0.2920), (0.2692, 0.3330), (0.3077, 0.3700),
+    (0.3462, 0.4100), (0.3846, 0.4480), (0.4231, 0.4830), (0.4615, 0.5200),
+    (0.5000, 0.5510), (0.5385, 0.5830), (0.5769, 0.6130), (0.6154, 0.6430),
+    (0.6538, 0.6710), (0.6923, 0.7010), (0.7308, 0.7300), (0.7692, 0.7590),
+    (0.8077, 0.7860), (0.8462, 0.8180), (0.8846, 0.8490), (0.9231, 0.8820),
+    (0.9615, 0.9190), (1.0000, 1.0000),
+)
+# The size group the two curves were measured apart at: normal volume times the last close.
+# Not the Trigger's floor, which is a setting and may move.
+SMALL_STOCK_DOLLAR_VOLUME = 1_000_000.0
 
 # A reading older than this while the market is open is labelled old.
 STALE_AFTER = timedelta(minutes=30)
@@ -97,6 +129,8 @@ def basis_gap(
     before the reading's session, None without any."""
     if reading.suspected_split:
         return Missing.SUSPECTED_SPLIT
+    if reading.judged_volume is None:
+        return Missing.NO_SCALE_FACTOR
     # Without its own previous close nothing says which basis the reading is on.
     if reading.previous_close is None or not usable(reading.previous_close):
         return Missing.NO_PREVIOUS_CLOSE
@@ -118,17 +152,24 @@ def volume_today(
     previous_session: date,
     elapsed: float,
     curve: Sequence[tuple[float, float]],
+    small_stock_curve: Sequence[tuple[float, float]] = (),
 ) -> VolumeToday:
     """The reading's volume so far against its normal by then. `day` is the reading's session
-    and `elapsed` the share of it that had passed at the reading."""
+    and `elapsed` the share of it that had passed at the reading. `small_stock_curve`, when
+    given, stands in for `curve` on a stock trading under SMALL_STOCK_DOLLAR_VOLUME a day."""
     closes = {bar.session_date: bar.close for bar in stock if bar.session_date < day}
     latest = closes[max(closes)] if closes else None
     why = basis_gap(reading, closes.get(previous_session), latest)
+    # A reading that cannot be judged still says what its source counted.
+    volume = reading.volume if reading.judged_volume is None else reading.judged_volume
     normal = normal_volume_before(stock, benchmark, day)
     # A split is named over any other reason; a missing previous close only when there is a
     # normal it keeps back.
     if why is Missing.SUSPECTED_SPLIT or (why and not isinstance(normal, Gap)):
-        return VolumeToday(reading.volume, Gap(why))
+        return VolumeToday(volume, Gap(why))
     if not isinstance(normal, Gap):
+        # With a normal there are bars before `day`, so `latest` is their last close.
+        if small_stock_curve and latest is not None and normal * latest < SMALL_STOCK_DOLLAR_VOLUME:
+            curve = small_stock_curve
         normal = normal * share_traded(curve, elapsed) if curve else Gap(Missing.NO_VOLUME_CURVE)
-    return VolumeToday(reading.volume, normal)
+    return VolumeToday(volume, normal)

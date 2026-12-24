@@ -612,7 +612,7 @@ def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *
     text = f"{_today_head(day)}{_shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
     normal = today.normal
     if isinstance(normal, Gap):
-        if normal.why in (Missing.SUSPECTED_SPLIT, Missing.NO_PREVIOUS_CLOSE):
+        if normal.why in (Missing.SUSPECTED_SPLIT, Missing.NO_PREVIOUS_CLOSE, Missing.NO_SCALE_FACTOR):
             return f"{text}; its normal is n/a: {_why(normal)}"
         return f"{text}; {_why(normal)}"
     if normal == 0:
@@ -882,6 +882,8 @@ def _why(gap: Gap) -> str:
             return f"no {BENCHMARK} reading at that time"
         case Missing.NO_VOLUME_CURVE:
             return "there is no normal for this time of day yet"
+        case Missing.NO_SCALE_FACTOR:
+            return "its five-minute volume has no scale factor"
 
 
 def _day(day: date | None) -> str:

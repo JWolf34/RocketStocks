@@ -45,7 +45,9 @@ def _marks(rows: list[dict]) -> list[datetime]:
 
 async def test_readings_carry_their_values_origin_and_as_of(client, auth_headers, store):
     # Monday's first mark backfilled, the rest live, the last with no previous close.
-    backfilled = _reading("AAA", MONDAY[0], ReadingOrigin.BACKFILLED, volume=0, previous_close=None)
+    backfilled = _reading(
+        "AAA", MONDAY[0], ReadingOrigin.BACKFILLED, volume=1_000, previous_close=None, volume_scale=1.25
+    )
     live = [_reading("AAA", mark) for mark in MONDAY[1:]]
     await store([backfilled, *live, _reading("BBB", MONDAY[1])], [_poll(mark) for mark in MONDAY[1:]])
 
@@ -61,12 +63,13 @@ async def test_readings_carry_their_values_origin_and_as_of(client, auth_headers
         "symbol": "AAA",
         "price": 20.14,
         "previous_close": None,
-        "volume": 0,
+        "volume": 1_000,
+        "volume_scale": 1.25,
         "quote_time": "2026-07-06T13:44:58Z",
         "origin": "backfilled",
     }
     assert {name: readings[0][name] for name in expected} == expected
-    assert readings[1]["origin"] == "live"
+    assert (readings[1]["origin"], readings[1]["volume_scale"]) == ("live", None)
     assert body["meta"] == {"as_of": "2026-07-06T19:59:58Z", "start": "2026-07-06", "end": "2026-07-06"}
 
 

@@ -6,6 +6,9 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from rs_analysis.intraday import (
+    SMALL_STOCK_DOLLAR_VOLUME,
+    SMALL_STOCK_VOLUME_CURVE,
+    VOLUME_CURVE,
     basis_gap,
     price_today,
     session_elapsed,
@@ -182,3 +185,63 @@ def test_each_reason_there_is_no_price_change(found, why):
 
 def test_a_missing_benchmark_reading_is_named():
     assert price_today(reading(), None).benchmark_change == Gap(Missing.NO_BENCHMARK_READING)
+
+
+def test_the_stored_curve_has_a_point_at_every_mark_of_a_full_session_and_ends_on_the_whole_day():
+    elapsed, shares = zip(*VOLUME_CURVE, strict=True)
+    assert elapsed == pytest.approx([mark / 26 for mark in range(1, 27)], abs=5e-5)
+    assert list(shares) == sorted(shares)
+    assert VOLUME_CURVE[-1] == (1.0, 1.0)
+    # A half day has 14 marks; its close is the whole day too.
+    assert share_traded(VOLUME_CURVE, 14 / 14) == 1.0
+    assert share_traded(VOLUME_CURVE, 25 / 26) < share_traded(VOLUME_CURVE, 13 / 14) + 0.05 < 0.75
+
+
+def backfilled(**overrides) -> IntradayReading:
+    return reading(origin=ReadingOrigin.BACKFILLED, **overrides)
+
+
+def test_a_backfilled_reading_is_set_beside_the_normal_by_its_scaled_volume():
+    result = today(backfilled(volume=2_400, volume_scale=1.25), bars(30))
+    assert (result.volume, result.normal) == (3_000, pytest.approx(600.0))
+
+
+def test_a_backfilled_reading_without_a_factor_has_no_normal_and_says_what_was_counted():
+    result = today(backfilled(volume=2_400), bars(30))
+    assert (result.volume, result.normal) == (2_400, Gap(Missing.NO_SCALE_FACTOR))
+
+
+def test_the_small_stock_curve_runs_ahead_of_the_shared_one_and_ends_on_the_whole_day():
+    elapsed, shares = zip(*SMALL_STOCK_VOLUME_CURVE, strict=True)
+    assert elapsed == tuple(x for x, _ in VOLUME_CURVE)
+    assert list(shares) == sorted(shares)
+    assert SMALL_STOCK_VOLUME_CURVE[-1] == (1.0, 1.0)
+    assert all(small >= shared for small, (_, shared) in zip(shares, VOLUME_CURVE, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("volume", "share"),
+    [
+        # At a close of $20 a normal of 50,000 shares is $1M a day.
+        (49_999, 0.8),
+        (50_000, 0.6),
+        (50_001, 0.6),
+    ],
+)
+def test_a_stock_under_a_million_dollars_a_day_takes_the_small_stock_curve_when_one_is_given(volume, share):
+    assert SMALL_STOCK_DOLLAR_VOLUME == 50_000 * 20.0
+    stock = bars(30, volume=volume)
+
+    given = volume_today(
+        reading(),
+        stock,
+        bars(30),
+        day=DAY,
+        previous_session=date(2026, 12, 18),
+        elapsed=0.5,
+        curve=SYNTHETIC_CURVE,
+        small_stock_curve=((0.5, 0.8), (1.0, 1.0)),
+    )
+
+    assert given.normal == pytest.approx(volume * share)
+    assert today(reading(), stock).normal == pytest.approx(volume * 0.6)

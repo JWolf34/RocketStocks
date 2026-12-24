@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
+from rs_analysis.intraday import SMALL_STOCK_VOLUME_CURVE, VOLUME_CURVE, share_traded
 from rs_analysis.volume_surge import Floors
 from rs_domain import (
     EASTERN,
@@ -256,7 +257,7 @@ class Market:
             health=self.health,
         )
 
-    async def history(self, symbol: str, days: int = 10, *, volume: int = HEAVY) -> None:
+    async def history(self, symbol: str, days: int = 10, *, volume: int = HEAVY, scale: float | None = 1.0) -> None:
         """Backfilled readings at 10:00 of the `days` sessions before MONDAY: each a hit of
         `symbol`, and SPY at every mark of the day."""
         async with self.session_factory() as session:
@@ -264,7 +265,7 @@ class Market:
             for n, day in enumerate([day for day in SESSIONS if day < MONDAY][-days:]):
                 opens = CALENDAR.session_open(day)
                 readings = [backfilled("SPY", opens + timedelta(minutes=15 * k), 100.0, 1) for k in range(1, 27)]
-                readings.append(backfilled(symbol, eastern(day, 10, 0), 20.0, volume + 1_000 * n))
+                readings.append(backfilled(symbol, eastern(day, 10, 0), 20.0, volume + 1_000 * n, scale))
                 await repository.insert_readings(readings)
             await session.commit()
 
@@ -274,7 +275,9 @@ class Market:
             return {(row.symbol, row.hit_at): row for row in rows}
 
 
-def backfilled(symbol: str, mark: datetime, price: float, volume: int) -> IntradayReading:
+def backfilled(
+    symbol: str, mark: datetime, price: float, volume: int, scale: float | None = 1.0
+) -> IntradayReading:
     return IntradayReading(
         polled_at=mark,
         symbol=symbol,
@@ -283,6 +286,7 @@ def backfilled(symbol: str, mark: datetime, price: float, volume: int) -> Intrad
         volume=volume,
         quote_time=mark,
         origin=ReadingOrigin.BACKFILLED,
+        volume_scale=scale,
     )
 
 
@@ -491,6 +495,70 @@ async def test_a_replay_over_the_stored_readings_makes_the_hits_the_poll_did(mar
             row = stored[hit.ticker, hit.polled_at]
             assert row.inputs == {"fired": list(hit.fired), **hit.inputs.model_dump(mode="json")}
             assert row.raw_score == hit.score
+
+
+@pytest.mark.parametrize(
+    ("scale", "strength", "failing"),
+    [
+        # 20,000 to 29,000 shares of five-minute bars stand for 40,000 to 58,000, three of
+        # them no more than the live 44,500.
+        (2.0, 0.3, False),
+        # With no factor no past day has a hit to rank against.
+        (None, None, True),
+    ],
+)
+async def test_live_and_backfilled_readings_are_ranked_together_by_the_scaled_volume(
+    market, notices, scale, strength, failing
+):
+    await market.stock("STILL")
+    await market.universe()
+    # The first days' 20,000 to 22,000 are under the 23,077 that hits, unless they are scaled.
+    await market.history("STILL", volume=20_000, scale=scale)
+    market.schwab.market = {"STILL": quoted(volume=44_500)}
+    await market.poll()
+
+    await market.job().run()
+
+    assert (await market.candidates())["STILL", TEN].strength == strength
+    assert bool(notices) is failing
+
+
+async def test_a_backfilled_reading_is_judged_by_its_scaled_volume_or_not_at_all(market):
+    await market.stock("SCALED")
+    await market.stock("UNSCALED")
+    await market.stock("SHRUNK")
+    await market.universe()
+    async with market.session_factory() as session:
+        await IntradayRepository(session).insert_readings(
+            [
+                backfilled("SCALED", TEN, 20.0, 12_000, scale=2.0),
+                # Far over the threshold as it is, but nothing says what it stands for.
+                backfilled("UNSCALED", TEN, 20.0, HEAVY, scale=None),
+                backfilled("SHRUNK", TEN, 20.0, HEAVY, scale=0.5),
+            ]
+        )
+        await session.commit()
+
+    detector = VolumeDetector(market.session_factory, CALENDAR, VolumeSurgeSettings(), EVEN_CURVE)
+    (hit,) = await detector.hits(MONDAY, detector.marks(MONDAY))
+
+    assert (hit.ticker, hit.inputs.volume) == ("SCALED", 24_000)
+    assert hit.inputs.volume_multiple == pytest.approx(24_000 / (100_000 * 30 / 390))
+
+
+async def test_a_hit_on_a_stock_under_a_million_dollars_is_still_judged_on_the_shared_curve(market):
+    # $400,000 a day, under the size group and over a floor lowered to take it.
+    await market.stock("SMALL", volume=20_000)
+    await market.universe()
+    market.schwab.market = {"SMALL": quoted()}
+    await market.poll()
+
+    await market.job(curve=VOLUME_CURVE, settings=VolumeSurgeSettings(floors=Floors(min_dollar_volume=1.0))).run()
+
+    inputs = (await market.candidates())["SMALL", TEN].inputs
+    elapsed = 30 / 390
+    assert inputs["share_traded"] == share_traded(VOLUME_CURVE, elapsed)
+    assert inputs["share_traded"] != share_traded(SMALL_STOCK_VOLUME_CURVE, elapsed)
 
 
 async def test_an_unpolled_mark_is_not_judged(market):

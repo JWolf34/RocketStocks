@@ -7,8 +7,16 @@ reserved for future accounting-grade tables, never this path.
 
 from datetime import date, timedelta
 from enum import StrEnum
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    model_validator,
+)
 
 from rs_domain._types import UtcDatetime
 
@@ -155,7 +163,12 @@ class IntradayReading(BaseModel):
     `polled_at` is the mark, `quote_time` when the price was true. `previous_close`
     is the prior session's close, None when the source gave none. `suspected_split`
     marks a backfilled reading whose price or volume may be on another split basis than
-    the stock's daily bars, so nothing is to fire on it."""
+    the stock's daily bars, so nothing is to fire on it.
+
+    `volume` is what the source said. A live quote counts what a daily bar counts;
+    five-minute bars hold less, so a backfilled reading carries `volume_scale`, that
+    day's daily bar volume over its five-minute total, None when it could not be
+    measured. Whatever sets a reading's volume beside daily bars takes `judged_volume`."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -167,6 +180,22 @@ class IntradayReading(BaseModel):
     quote_time: UtcDatetime
     origin: ReadingOrigin
     suspected_split: bool = False
+    volume_scale: PositiveFloat | None = None
+
+    @model_validator(mode="after")
+    def _live_is_never_scaled(self) -> Self:
+        if self.origin is ReadingOrigin.LIVE and self.volume_scale is not None:
+            raise ValueError("a live reading carries no volume_scale")
+        return self
+
+    @property
+    def judged_volume(self) -> int | None:
+        """The volume so far as a daily bar counts it, to judge by: a live reading's own,
+        a backfilled one's scaled, and None for a backfilled one with no factor, which is
+        not to be judged."""
+        if self.origin is ReadingOrigin.LIVE:
+            return self.volume
+        return None if self.volume_scale is None else round(self.volume * self.volume_scale)
 
 
 class BackfillStatus(StrEnum):

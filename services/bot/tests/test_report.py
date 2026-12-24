@@ -1749,6 +1749,53 @@ async def test_mid_session_price_and_volume_each_gain_a_line(universe, synthetic
     assert "Unusual" not in str(sent["embed"].to_dict())
 
 
+@pytest.mark.parametrize(
+    ("scale", "said"),
+    [
+        (1.25, "9.3M shares by {at}, 7.8x its normal 1.2M by then"),
+        (None, "7.4M shares by {at}; its normal is n/a: its five-minute volume has no scale factor"),
+    ],
+)
+async def test_a_backfilled_reading_is_shown_scaled_or_without_a_multiple(universe, synthetic_curve, scale, said):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 12, 45)
+    found = tuple(
+        item.model_copy(update={"origin": ReadingOrigin.BACKFILLED, "volume_scale": scale}) for item in both(mark)
+    )
+    await store_polls(universe, *found)
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"] == f"Today (Mon Dec 21): {said.format(at=clock_time(mark))}"
+
+
+@pytest.mark.parametrize(
+    ("volume", "said"),
+    [
+        # At $20.00 a normal of 50,000 shares is $1M a day. Half a session in, the small
+        # stock's synthetic curve has traded 80% of a day and the shared one 60%.
+        (49_000, "7.4M shares by {at}, 189.8x its normal 39.2K by then"),
+        (50_000, "7.4M shares by {at}, 248.0x its normal 30.0K by then"),
+        (51_000, "7.4M shares by {at}, 243.1x its normal 30.6K by then"),
+    ],
+)
+async def test_a_stock_under_a_million_dollars_a_day_is_shown_against_its_own_curve(
+    universe, synthetic_curve, monkeypatch, volume, said
+):
+    monkeypatch.setattr(rs_bot.report, "SMALL_STOCK_VOLUME_CURVE", ((0.5, 0.8), (1.0, 1.0)))
+    await store_bars(
+        universe,
+        series("ABCD", [20.0] * 30, end=LAST, volumes=[volume] * 30),
+        series("SPY", [600.0] * 30, end=LAST),
+    )
+    mark = eastern(NOW.date(), 12, 45)
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"] == f"Today (Mon Dec 21): {said.format(at=clock_time(mark))}"
+
+
 async def test_without_a_measured_curve_the_volume_line_has_no_multiple(universe, monkeypatch):
     monkeypatch.setattr(rs_bot.report, "VOLUME_CURVE", ())
     await store_day_history(universe)

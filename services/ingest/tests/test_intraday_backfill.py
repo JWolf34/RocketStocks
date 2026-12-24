@@ -9,6 +9,7 @@ import pytest
 from authlib.integrations.base_client import OAuthError
 from sqlalchemy import func, select, text
 
+from rs_analysis.intraday import VOLUME_CURVE, session_elapsed, volume_today
 from rs_domain import (
     EASTERN,
     BackfillStatus,
@@ -139,7 +140,9 @@ def market(candles: dict[str, list[dict]] | None = None, **kwargs) -> FakeSchwab
 
 @pytest.fixture
 def seed(session_factory):
-    async def seed(*symbols: str, closes: dict[str, dict[date, float]] | None = None) -> None:
+    async def seed(
+        *symbols: str, closes: dict[str, dict[date, float]] | None = None, volume: int = 1000
+    ) -> None:
         listings = tuple(
             UniverseListing(
                 symbol=symbol,
@@ -172,7 +175,7 @@ def seed(session_factory):
                         high=close,
                         low=close,
                         close=close,
-                        volume=1000,
+                        volume=volume,
                         fetched_at=NOW,
                         adjusted=True,
                     )
@@ -226,7 +229,8 @@ async def test_each_mark_gets_the_last_price_and_the_volume_so_far(session_facto
         candle(MONDAY, 9, 30, 20.0, 100),
         candle(MONDAY, 9, 40, 21.0, 200),
         candle(MONDAY, 9, 45, 22.0, 400),  # ends 9:50, after the 9:45 mark
-        candle(MONDAY, 16, 0, 30.0, 800),  # after the close
+        candle(MONDAY, 16, 0, 30.0, 800),  # starts at the close: the closing auction
+        candle(MONDAY, 16, 5, 31.0, 1600),  # after hours
     ]
     await seed("AAA", closes={"AAA": {HALF_DAY: 18.0}})
 
@@ -238,7 +242,9 @@ async def test_each_mark_gets_the_last_price_and_the_volume_so_far(session_facto
     assert (first.polled_at, first.price, first.volume) == (eastern(MONDAY, 9, 45), 21.0, 350)
     assert first.quote_time == eastern(MONDAY, 9, 45)
     assert (second.polled_at, second.price, second.volume) == (eastern(MONDAY, 10, 0), 22.0, 750)
-    assert (last.polled_at, last.price, last.volume) == (eastern(MONDAY, 16, 0), 22.0, 750)
+    # The closing auction counts at the close, and the price stays the session's last.
+    assert (last.polled_at, last.price, last.volume) == (eastern(MONDAY, 16, 0), 22.0, 1550)
+    assert stored[-2].volume == 750
     assert {(row.previous_close, row.origin, row.suspected_split) for row in stored} == {(18.0, "backfilled", False)}
     assert (report.stocks, report.filled, report.empty, report.failed, report.left) == (2, 2, 0, 0, 0)
 
@@ -344,6 +350,87 @@ async def test_a_daily_close_a_little_off_the_bars_is_not_a_split(session_factor
     report = await run(market({"AAA": session(HALF_DAY, 20.0) + session(MONDAY, 20.0)}))
 
     assert report.suspected_splits == 0
+
+
+async def test_each_session_is_scaled_to_its_own_daily_bar_and_the_close_holds_all_of_it(session_factory, seed, run):
+    await seed("AAA", closes={"AAA": {HALF_DAY: 20.0, MONDAY: 20.0}}, volume=10_000)
+    bars = [*session(HALF_DAY), candle(HALF_DAY, 13, 0), *session(MONDAY), candle(MONDAY, 16, 0, volume=2_100)]
+
+    await run(market({"AAA": bars}))
+
+    half, full = [await readings(session_factory, "AAA", day) for day in (HALF_DAY, MONDAY)]
+    # The volume stays the bars': pre-market, the regular candles by then and the one at the close.
+    assert (len(half), half[0].volume, half[-1].volume) == (14, 400, 4_400)
+    assert (len(full), full[0].volume, full[-1].volume) == (26, 400, 10_000)
+    assert {row.volume_scale for row in half} == {10_000 / 4_400}
+    assert {row.volume_scale for row in full} == {1.0}
+    async with session_factory() as s:
+        stored = await IntradayRepository(s).readings_of("AAA", eastern(HALF_DAY, 0, 0), eastern(MONDAY, 23, 0))
+    at_close = {eastern(HALF_DAY, 13, 0), eastern(MONDAY, 16, 0)}
+    assert [r.judged_volume for r in stored if r.polled_at in at_close] == [10_000, 10_000]
+
+
+async def test_a_normal_days_scaled_history_and_a_live_reading_of_the_same_volume_get_the_same_multiple(
+    session_factory, seed, run
+):
+    # The bars of a session hold 7,900 of the 10,000 shares its daily bar counts.
+    daily_volume = 10_000
+    await seed("AAA", closes={"AAA": {HALF_DAY: 20.0, MONDAY: 20.0}}, volume=daily_volume)
+
+    await run(market({"AAA": session(MONDAY)}))
+
+    async with session_factory() as s:
+        stored = await IntradayRepository(s).readings_of("AAA", eastern(MONDAY, 0, 0), eastern(MONDAY, 23, 0))
+    history = [
+        StoredDailyBar(
+            symbol="AAA",
+            session_date=day,
+            open=20.0,
+            high=20.0,
+            low=20.0,
+            close=20.0,
+            volume=daily_volume,
+            fetched_at=NOW,
+            adjusted=True,
+        )
+        for day in CALENDAR.sessions_in_range(date(2026, 10, 1), HALF_DAY)
+    ]
+
+    def multiple(reading: IntradayReading) -> float:
+        elapsed = session_elapsed(
+            reading.polled_at, CALENDAR.session_open(MONDAY), CALENDAR.session_close(MONDAY)
+        )
+        traded = volume_today(
+            reading, history, history, day=MONDAY, previous_session=HALF_DAY, elapsed=elapsed, curve=VOLUME_CURVE
+        )
+        return traded.volume / traded.normal
+
+    for backfilled_reading in (stored[12], stored[-1]):
+        same_volume = backfilled_reading.judged_volume
+        live = backfilled_reading.model_copy(
+            update={"origin": ReadingOrigin.LIVE, "volume_scale": None, "volume": same_volume}
+        )
+        assert multiple(backfilled_reading) == multiple(live)
+    # At the close both are the whole day, so a normal day reads as once the normal.
+    assert stored[-1].judged_volume == daily_volume
+    assert multiple(stored[-1]) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("closes", "volume"),
+    [
+        ({}, 10_000),  # no daily bar of the day
+        ({MONDAY: 20.0}, 0),  # a daily bar that says nothing traded
+        ({MONDAY: 40.0}, 10_000),  # a suspected split
+    ],
+)
+async def test_a_session_that_cannot_be_scaled_has_no_factor(session_factory, seed, run, closes, volume):
+    await seed("AAA", closes={"AAA": closes}, volume=volume)
+
+    await run(market({"AAA": session(MONDAY, 20.0)}))
+
+    stored = await readings(session_factory, "AAA")
+    assert stored and {row.volume_scale for row in stored} == {None}
 
 
 async def test_an_empty_stock_is_not_asked_again_for_a_week(session_factory, seed, run):

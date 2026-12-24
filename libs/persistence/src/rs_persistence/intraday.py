@@ -4,7 +4,7 @@ of each poll and of each stock's backfill."""
 from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime
 
-from sqlalchemy import Double, Text, bindparam, exists, func, insert, select
+from sqlalchemy import Double, Text, bindparam, case, exists, func, insert, select
 from sqlalchemy.dialects.postgresql import ARRAY, TIMESTAMP
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,7 +92,7 @@ class IntradayRepository:
         origin: ReadingOrigin | None = None,
     ) -> list[IntradayReading]:
         """The readings at the marks of `shares` of the stocks of `volumes`, priced `min_price`
-        or more, whose volume is at least the stock's figure times the mark's. The database
+        or more, whose `judged_volume` is at least the stock's figure times the mark's. The database
         compares, so the few such stocks are read without loading the whole Universe."""
         if not volumes or not shares:
             return []
@@ -113,13 +113,18 @@ class IntradayRepository:
             .render_derived(name="mark")
         )
         row = IntradayReadingRow
+        # `IntradayReading.judged_volume` in SQL: NULL, so never enough, without a factor.
+        # Both round half to even.
+        judged = case(
+            (row.origin == ReadingOrigin.LIVE, row.volume), else_=func.round(row.volume * row.volume_scale)
+        )
         query = (
             select(*row.__table__.columns)
             .join(stocks, stocks.c.symbol == row.symbol)
             .join(marks, marks.c.polled_at == row.polled_at)
             # The range lets the hypertable skip every other chunk.
             .where(row.polled_at >= min(shares), row.polled_at <= max(shares))
-            .where(row.volume >= stocks.c.volume * marks.c.share, row.price >= min_price)
+            .where(judged >= stocks.c.volume * marks.c.share, row.price >= min_price)
         )
         if origin is not None:
             query = query.where(row.origin == origin)
