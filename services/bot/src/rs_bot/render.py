@@ -612,7 +612,7 @@ def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *
     text = f"{_today_head(day)}{_shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
     normal = today.normal
     if isinstance(normal, Gap):
-        if normal.why is Missing.SUSPECTED_SPLIT:
+        if normal.why in (Missing.SUSPECTED_SPLIT, Missing.NO_PREVIOUS_CLOSE):
             return f"{text}; its normal is n/a: {_why(normal)}"
         return f"{text}; {_why(normal)}"
     if normal == 0:

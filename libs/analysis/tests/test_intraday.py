@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from rs_analysis.intraday import (
+    basis_gap,
     price_today,
     session_elapsed,
     share_traded,
@@ -107,6 +108,55 @@ def test_a_bar_of_the_day_itself_never_counts_towards_its_normal():
 )
 def test_each_reason_there_is_no_normal(stock, found, curve, why):
     assert today(found, stock, curve=curve).normal == Gap(why)
+
+
+@pytest.mark.parametrize(
+    "previous_close",
+    [
+        # 8-for-1 and 1-for-25, neither a ratio daily bars are searched for, and a small stock dividend.
+        2.5,
+        500.0,
+        20.0 / 1.03,
+    ],
+)
+def test_a_previous_close_on_another_basis_than_the_stored_one_is_a_split_at_any_ratio(previous_close):
+    found = reading(previous_close=previous_close)
+    assert today(found, bars(30)).normal == Gap(Missing.SUSPECTED_SPLIT)
+
+
+@pytest.mark.parametrize("previous_close", [20.0, 20.01, 19.7, 20.3])
+def test_a_small_difference_between_the_two_closes_is_not_a_split(previous_close):
+    assert today(reading(previous_close=previous_close), bars(30)).normal == pytest.approx(600.0)
+
+
+@pytest.mark.parametrize(
+    ("previous_close", "latest_close", "why"),
+    [
+        (20.0, 20.0, None),
+        # A real move since an older close.
+        (23.0, 20.0, None),
+        (17.0, 20.0, None),
+        (25.0, 20.0, Missing.SUSPECTED_SPLIT),
+        (2.5, 20.0, Missing.SUSPECTED_SPLIT),
+        # No stored bars at all, so there is no normal to set the volume beside.
+        (20.0, None, None),
+        (None, 20.0, Missing.NO_PREVIOUS_CLOSE),
+    ],
+)
+def test_without_the_session_befores_close_the_latest_stored_one_stands_in(previous_close, latest_close, why):
+    assert basis_gap(reading(previous_close=previous_close), None, latest_close) == why
+
+
+def test_the_report_uses_the_latest_stored_close_when_the_session_befores_bar_is_missing():
+    stock = bars(31)[:-1]
+    assert today(reading(), stock).normal == pytest.approx(600.0)
+    assert today(reading(previous_close=2.5), stock).normal == Gap(Missing.SUSPECTED_SPLIT)
+
+
+def test_a_reading_without_a_previous_close_has_no_normal():
+    assert today(reading(previous_close=None), bars(30)).normal == Gap(Missing.NO_PREVIOUS_CLOSE)
+    # With too little history there is no normal anyway, and that is the reason given.
+    assert today(reading(previous_close=None), bars(19)).normal == Gap(Missing.SHORT_VOLUME_HISTORY)
 
 
 def test_the_price_change_is_from_the_previous_close_beside_the_benchmarks():

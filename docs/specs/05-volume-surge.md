@@ -46,6 +46,7 @@ The Report gains today's price and volume while the market is open, and an optio
 - It judges readings from 30 minutes after the open to the close. The start is a setting.
 - 3x and 2x are starting values. They are settled after launch, on the replay, by how many stocks hit and before the launch test's result is looked at, never by Outcomes, so the test below stays honest.
 - Missing or old quotes, too little history and a suspected split never fire. With no typical move or no SPY reading, Unusual volume can still fire, and the price comparison is labelled missing.
+- A split is suspected, at any ratio, when a reading's previous close is more than 2% from the stored close of the same session, since the two are then on different bases. With that session's bar not stored, the latest stored close stands in and the two must be more than 20% apart. A reading without a previous close is not judged. The Report's line on today's volume follows the same rule.
 
 ### Selection
 - The raw score is how rare the volume is for that stock: its distance from its own normal, measured against how much its daily volume usually varies. Price plays no part.

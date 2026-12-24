@@ -727,7 +727,8 @@ What it stores:
 - One reading per 15-minute mark of each session Schwab answered with a bar, up to the last settled session.
   A session with no bar is left unobserved; a mark before the session's first trade has zero volume at the previous close.
 - Volume is summed with pre-market included (`BACKFILL_VOLUME_SUM` in `rs_ingest/tools/intraday_backfill.py`).
-- `suspected_split` is true for a session whose bars and daily bar differ by a split ratio, or whose price jumps by one from the previous close; nothing is to fire on those readings.
+- `suspected_split` is true for a session whose last five-minute price and daily close differ by a split ratio or by more than 20% either way (its own or the previous session's), or whose price jumps by a split ratio from the previous close; nothing is to fire on those readings.
+  Volume surge also checks each reading's previous close against the stored daily close when it judges it, so a split after the reading was stored stops it too.
 - `intraday_backfill` holds one row per stock settled: `filled` or `empty`, and the last session asked for.
   A rerun skips a stock filled through the last settled session and one found empty within a week, and asks every failed one again.
   It never changes a stored reading, live or backfilled.
@@ -928,6 +929,7 @@ It needs a current Schwab sign-in and a stored Universe, not stored daily bars.
    docker rm -f volume-probe
    ```
 3. Print the summary, and paste it into the operator ticket.
+   It reads five-minute bars as the backfill does, so a day with a bad bar is in no curve and no comparison.
    It holds counts, times, shares and ratios only, and ends with two curves in the form the code will take: all sizes, and $1M and over (the Trigger's floor, leaving out stocks under $1M), each labelled with what it covers.
    The code takes one of them: say which on the operator ticket.
    When the captured data can only build one, the output says so.

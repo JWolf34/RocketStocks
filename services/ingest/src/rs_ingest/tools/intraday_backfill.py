@@ -13,9 +13,10 @@ and says how far back Schwab's history reaches.
 A session is filled only when Schwab answered with a candle of it. A mark before the session's
 first trade carries zero volume at the previous close; a session without a candle is left
 unobserved. The previous close is the stored daily bar's of the session before, moved to the
-split basis of the session's five-minute bars when those and the daily bars disagree by a split ratio, and empty when no daily
-bar is stored, so fill the daily bars first. A session where the two disagree, or whose price
-jumps from the previous close by a split ratio, has its readings labelled `suspected_split`.
+split basis of the session's five-minute bars when those and the daily bars disagree by a split
+ratio, and empty when no daily bar is stored, so fill the daily bars first. A session where the
+two disagree by a split ratio or by more than 20% either way, or whose price jumps from the
+previous close by a split ratio, has its readings labelled `suspected_split`.
 
 The run writes readings and its own records only: no hit and no Alert comes of it. It runs beside
 ingest and calls Schwab only in slots of the shared budget ingest leaves free, standing back while
@@ -40,6 +41,7 @@ import httpx
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from rs_analysis.intraday import further_apart
 from rs_analysis.outcomes import split_factor
 from rs_domain import (
     BENCHMARK,
@@ -97,6 +99,10 @@ class VolumeSum(StrEnum):
 BACKFILL_VOLUME_SUM = VolumeSum.EXTENDED
 
 BAR = timedelta(minutes=5)
+# How far a session's last five-minute price may be from its daily close before the two are
+# taken to be on different bases, whatever the ratio. How closely they agree has not been
+# measured, so this leaves room for a closing auction: less than the 25% of a 5-for-4 split.
+SAME_BASIS_WITHIN = 0.2
 # How far back the history is asked for: more than five-minute history is known to reach.
 HISTORY = timedelta(days=400)
 # A stock with no history is asked again this long after, or under a new spelling.
@@ -225,14 +231,14 @@ def stock_readings(
         previous_close = daily_closes.get(previous_day)
         previous_last = _last_regular_close(calendar, previous_day, days.get(previous_day, []))
         last = _last_regular_close(calendar, day, bars)
-        # The stored daily close and the bars' own last price of one session differ by a split
-        # ratio only when they are on different bases.
+        # The stored daily close and the bars' own last price of one session differ widely
+        # only when they are on different bases.
         day_close = daily_closes.get(day)
         day_factor = None if day_close is None or last is None else split_factor(day_close, last)
         previous_factor = (
             None if previous_close is None or previous_last is None else split_factor(previous_close, previous_last)
         )
-        suspected = day_factor is not None or previous_factor is not None
+        suspected = _other_basis(day_close, last) or _other_basis(previous_close, previous_last)
         # The previous close follows the basis of this session's bars, told by its own daily
         # bar, or by the previous session's when this one cannot be compared.
         factor = previous_factor if day_close is None or last is None else day_factor
@@ -246,6 +252,12 @@ def stock_readings(
         splits += suspected
         readings += session_readings(calendar, symbol, day, bars, previous_close, suspected_split=suspected)
     return readings, splits
+
+
+def _other_basis(daily_close: float | None, last: float | None) -> bool:
+    if daily_close is None or last is None:
+        return False
+    return further_apart(daily_close, last, SAME_BASIS_WITHIN)
 
 
 def _last_regular_close(

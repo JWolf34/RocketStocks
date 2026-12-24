@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 
 import numpy as np
 
-from rs_analysis.outcomes import split_factor, usable
+from rs_analysis.outcomes import usable
 from rs_analysis.price import Gap, Missing, normal_volume_before
 from rs_domain import IntradayReading, StoredDailyBar
 
@@ -26,6 +26,17 @@ VOLUME_CURVE: tuple[tuple[float, float], ...] = ()
 
 # A reading older than this while the market is open is labelled old.
 STALE_AFTER = timedelta(minutes=30)
+
+# How far the previous close a reading carries may be from the stored close of the same
+# session before the two are taken to be on different bases: a split of any ratio that one
+# knows of and the other does not. How closely Schwab's previous close matches its daily bar
+# has not been measured, so this is kept tight: still more than a cent's rounding on a price
+# from 50 cents up, and more than an ordinary quarterly dividend.
+SAME_CLOSE_WITHIN = 0.02
+# With the bar of the session before not stored there is only an older close to compare,
+# which real price moves separate from the previous close too, so more is allowed: less than
+# the 25% of a 5-for-4 split, though a smaller one goes unseen.
+OLDER_CLOSE_WITHIN = 0.2
 
 
 def session_elapsed(moment: datetime, opens: datetime, closes: datetime) -> float:
@@ -72,12 +83,30 @@ def price_today(
     return PriceToday(_change(reading), against)
 
 
-def restated(reading: IntradayReading, stored_close: float | None) -> bool:
-    """Whether the reading's previous close and the stored close of that session differ by a
-    split ratio: a split since the bars were stored, which their volumes do not know of."""
-    if stored_close is None or reading.previous_close is None:
-        return False
-    return split_factor(stored_close, reading.previous_close) is not None
+def further_apart(first: float, second: float, within: float) -> bool:
+    """Whether two prices differ by more than the share `within`, whichever is the larger."""
+    return max(first / second, second / first) > 1.0 + within
+
+
+def basis_gap(
+    reading: IntradayReading, previous_close: float | None, latest_close: float | None
+) -> Missing | None:
+    """Why the reading's volume cannot be set beside the stored daily bars', or None when
+    nothing says it cannot. `previous_close` is the stored close of the session before the
+    reading's, None when that bar is not stored, and `latest_close` the latest one stored
+    before the reading's session, None without any."""
+    if reading.suspected_split:
+        return Missing.SUSPECTED_SPLIT
+    # Without its own previous close nothing says which basis the reading is on.
+    if reading.previous_close is None or not usable(reading.previous_close):
+        return Missing.NO_PREVIOUS_CLOSE
+    stored, within = (
+        (latest_close, OLDER_CLOSE_WITHIN) if previous_close is None else (previous_close, SAME_CLOSE_WITHIN)
+    )
+    # No stored close means no bars, so there is no normal to compare with either.
+    if stored is None:
+        return None
+    return Missing.SUSPECTED_SPLIT if further_apart(reading.previous_close, stored, within) else None
 
 
 def volume_today(
@@ -92,10 +121,14 @@ def volume_today(
 ) -> VolumeToday:
     """The reading's volume so far against its normal by then. `day` is the reading's session
     and `elapsed` the share of it that had passed at the reading."""
-    stored = next((bar.close for bar in stock if bar.session_date == previous_session), None)
-    if reading.suspected_split or restated(reading, stored):
-        return VolumeToday(reading.volume, Gap(Missing.SUSPECTED_SPLIT))
+    closes = {bar.session_date: bar.close for bar in stock if bar.session_date < day}
+    latest = closes[max(closes)] if closes else None
+    why = basis_gap(reading, closes.get(previous_session), latest)
     normal = normal_volume_before(stock, benchmark, day)
+    # A split is named over any other reason; a missing previous close only when there is a
+    # normal it keeps back.
+    if why is Missing.SUSPECTED_SPLIT or (why and not isinstance(normal, Gap)):
+        return VolumeToday(reading.volume, Gap(why))
     if not isinstance(normal, Gap):
         normal = normal * share_traded(curve, elapsed) if curve else Gap(Missing.NO_VOLUME_CURVE)
     return VolumeToday(reading.volume, normal)

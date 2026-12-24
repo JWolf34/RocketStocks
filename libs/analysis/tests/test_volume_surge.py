@@ -87,12 +87,27 @@ def test_the_score_is_of_the_volume_alone():
         reading(price=0.99),
         reading(quote_time=MARK - timedelta(minutes=31)),
         reading(suspected_split=True),
-        # A 2-for-1 since the bars were stored.
+        # A 2-for-1, an 8-for-1 and a 1-for-25 since the bars were stored.
         reading(price=10.0, previous_close=10.0),
+        reading(price=2.5, previous_close=2.5),
+        reading(price=500.0, previous_close=500.0),
+        # Nothing says which basis its volume is on.
+        reading(previous_close=None),
     ],
 )
 def test_a_cheap_stock_an_old_quote_and_a_suspected_split_never_fire(found):
     assert judge(found) is None
+
+
+def test_a_small_difference_from_the_stored_close_still_fires():
+    assert judge(reading(previous_close=20.3)) is not None
+
+
+def test_with_the_session_befores_bar_missing_the_latest_close_stands_in():
+    unstored = VolumeNormal(volume=100_000.0, spread=0.5, close=20.0, previous_close=None)
+
+    assert judge(reading(previous_close=23.0), unstored) is not None
+    assert judge(reading(price=2.5, previous_close=2.5), unstored) is None
 
 
 def test_the_floors_are_the_settings():
@@ -138,9 +153,9 @@ def test_a_missing_comparison_is_said_and_unusual_volume_still_fires(overrides, 
 
 
 def test_without_a_previous_close_the_price_is_not_compared():
-    found = reading(previous_close=None)
-    hit = judge(found)
+    hit = judge(reading())
     assert hit is not None
+    found = reading(previous_close=None)
 
     assert with_price_move(hit, found, None, 0.02).inputs.price_missing == "no_previous_close"
 

@@ -22,7 +22,7 @@ from statistics import median
 
 from pydantic import BaseModel, ConfigDict
 
-from rs_analysis.intraday import STALE_AFTER, price_today, restated
+from rs_analysis.intraday import STALE_AFTER, basis_gap, price_today
 from rs_analysis.outcomes import (
     TYPICAL_SESSIONS,
     SessionGrid,
@@ -72,7 +72,8 @@ class VolumeNormal:
     # The normal full-day volume, and how much the daily volume usually varies (log scale).
     volume: float
     spread: float
-    # The latest close, which prices the normal in dollars.
+    # The latest close, which prices the normal in dollars and stands in for a missing
+    # `previous_close`.
     close: float
     # The stored close of the session before, None when its bar is not stored.
     previous_close: float | None
@@ -191,7 +192,7 @@ def unusual_volume(
         return None
     if reading.polled_at - reading.quote_time > STALE_AFTER:
         return None
-    if reading.suspected_split or restated(reading, normal.previous_close):
+    if basis_gap(reading, normal.previous_close, normal.close) is not None:
         return None
     by_time = normal.volume * share
     if by_time <= 0 or not is_unusual(reading.volume, by_time, multiple):
