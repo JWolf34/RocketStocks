@@ -175,6 +175,14 @@ class PaperTradeRepository:
         )
         return [fill_from_row(row) for row in rows]
 
+    async def fills_by_player(self) -> dict[int, list[PaperFill]]:
+        """Every player's fills, each player's in the order they were made."""
+        rows = await self._session.scalars(select(PaperFillRow).order_by(PaperFillRow.id))
+        players: dict[int, list[PaperFill]] = {}
+        for row in rows:
+            players.setdefault(row.player_id, []).append(fill_from_row(row))
+        return players
+
     async def fill_of(self, request_id: int) -> PaperFill | None:
         row = await self._session.scalar(select(PaperFillRow).where(PaperFillRow.request_id == request_id))
         return None if row is None else fill_from_row(row)
