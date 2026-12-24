@@ -124,8 +124,6 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
             except DailyBarsError as exc:
                 # A few stocks failed: the next run retries them, and a stock never pings.
                 raise QuietFailure(str(exc)) from exc
-            finally:
-                await ping_unsettled_holds(deps.session_factory, deps.calendar, deps.clock.now())
 
         async def judge(error: Exception | None) -> None:
             await finish_sweep(deps.health, Source.SCHWAB, chain_tally, bar_tally, error=error)
@@ -274,9 +272,24 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
     )
 
     poll = _popularity_poll(deps, gatherer)
+
+    async def popularity_poll() -> None:
+        # The hold ping rides here: this job runs all day and needs no Schwab, so a signed-out
+        # Schwab or an evening with no bars pass does not keep the ping back.
+        await ping_unsettled_holds(
+            deps.session_factory, deps.calendar, deps.clock.now(), deps.daily_bars_stop_at
+        )
+        await poll.run()
+
     # Runs at startup too: a restart mid-boundary finishes that boundary's alerts.
     cron.register(
-        Job("popularity_poll", Every(POLL_MINUTES), poll.run, run_on_start=True, timeout=timedelta(minutes=20))
+        Job(
+            "popularity_poll",
+            Every(POLL_MINUTES),
+            popularity_poll,
+            run_on_start=True,
+            timeout=timedelta(minutes=20),
+        )
     )
 
 

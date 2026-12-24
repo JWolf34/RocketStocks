@@ -12,6 +12,8 @@ never render-poisoned.
 Discord caps an embed at 25 fields, 256-char names, 1024-char values and 6000
 characters in all. Fields are clipped and, if the total is still over, dropped
 from the end, so the same alert always renders the same embed.
+
+`paper_render`, beside this module, is the rest of the rendering layer: what paper trading says.
 """
 
 import io

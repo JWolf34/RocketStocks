@@ -23,7 +23,7 @@ class PaperSplitRepository:
         """Store a split; False when the stock's split of that day is already stored."""
         added = await self._session.scalar(
             pg_insert(PaperSplitRow)
-            .values(**split.model_dump(), recorded_at=recorded_at)
+            .values(**split.model_dump(exclude={"recorded_at"}), recorded_at=recorded_at)
             .on_conflict_do_nothing(index_elements=["symbol", "day"])
             .returning(PaperSplitRow.id)
         )

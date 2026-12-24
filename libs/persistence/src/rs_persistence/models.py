@@ -487,7 +487,8 @@ class ReportUseRow(Base):
 class PaperTradeRequestRow(Base):
     """paper_trade_request: a trade the bot asked ingest for. `shares` is null for a sell of
     everything held, until it waits; `refusal` and `facts` say why a refused one was refused;
-    `opens_at` is the open a waiting one waits for and `set_aside` the cash held for it."""
+    `opens_at` is the open a waiting one waits for and `set_aside` the cash held for it, worked
+    out at a price of `price_day`, true at `price_at` unless a daily close."""
 
     __tablename__ = "paper_trade_request"
     __table_args__ = (
@@ -511,6 +512,8 @@ class PaperTradeRequestRow(Base):
     settled_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     opens_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     set_aside: Mapped[Decimal | None] = mapped_column(Numeric)
+    price_day: Mapped[date | None] = mapped_column(Date)
+    price_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
 
 
 class PaperNoticeRow(Base):

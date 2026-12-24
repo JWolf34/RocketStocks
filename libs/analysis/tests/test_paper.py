@@ -1,6 +1,6 @@
 """The account worked out from a record of fills, splits and closed positions."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
@@ -10,7 +10,6 @@ from rs_analysis.paper import (
     Holding,
     PriceSource,
     account_return,
-    account_value,
     against_spy,
     cash_set_aside,
     held_price,
@@ -94,9 +93,11 @@ def test_an_account_rebuilt_from_its_record_is_the_same_account():
     assert first.cash == STARTING_CASH - Decimal("93.59") + Decimal("28.02") - Decimal("499.95")
 
 
-def test_value_and_return_at_given_prices():
-    account = rebuild_account([buy("AAA", 10, "100"), buy("BBB", 5, "20")])
-    value = account_value(account, {"AAA": Decimal("150"), "BBB": Decimal("10")})
+def test_value_and_return_at_the_latest_prices():
+    record = [buy("AAA", 10, "100"), buy("BBB", 5, "20")]
+    later = AT + timedelta(hours=1)
+    readings = {"AAA": reading(150.0, later), "BBB": reading(10.0, later, "BBB")}
+    value = value_account(record, readings, {}, TODAY, {}).value
     assert value == Decimal("10450")
     assert account_return(value) == Decimal("0.045")
 
@@ -331,9 +332,10 @@ def test_a_fills_price_is_restated_for_a_split_since():
 def test_a_stock_on_hold_is_valued_at_its_last_good_price():
     hold = SplitHold(symbol="AAA", day=TODAY, price=Decimal(100), price_day=TODAY - timedelta(days=1))
 
-    account = value_account(
-        [buy("AAA", 10, "90")], {"AAA": reading(50.0, AT)}, {}, TODAY, {"AAA": hold}
-    )
+    before = AT - timedelta(days=1)
+    held_before = buy("AAA", 10, "90").model_copy(update={"traded_at": before, "filled_at": before})
+
+    account = value_account([held_before], {"AAA": reading(50.0, AT)}, {}, TODAY, {"AAA": hold})
 
     [holding] = account.holdings
     assert (holding.price.amount, holding.price.day, holding.price.on_hold) == (100, hold.price_day, True)
@@ -344,3 +346,98 @@ def test_only_the_opening_fill_gives_spys_starting_price():
     later = buy("BBB", 1, "20").model_copy(update={"spy_price": Decimal("600")})
 
     assert rebuild_account([buy("AAA", 1, "20"), later]).spy_start is None
+
+
+def _on(day: date, event: PaperFill) -> PaperFill:
+    moment = datetime.combine(day, time(15), tzinfo=UTC)
+    return event.model_copy(update={"traded_at": moment, "filled_at": moment})
+
+
+HOLD_DAY = date(2026, 7, 6)
+BEFORE_HOLD = date(2026, 7, 2)
+
+
+@pytest.mark.parametrize(
+    ("record", "value"),
+    [
+        # Ten held from before at the last good 100, a hundred bought that morning at 53.
+        ([_on(BEFORE_HOLD, buy("AAA", 10, "90")), _on(HOLD_DAY, buy("AAA", 100, "53"))], 6300),
+        ([_on(HOLD_DAY, buy("AAA", 100, "53"))], 5300),
+        # What was bought and sold again that day leaves only the older shares.
+        (
+            [
+                _on(BEFORE_HOLD, buy("AAA", 10, "90")),
+                _on(HOLD_DAY, buy("AAA", 100, "53")),
+                _on(HOLD_DAY, sell("AAA", 100, "51")),
+            ],
+            1000,
+        ),
+        # A sale is taken off that day's buys even when it came first.
+        (
+            [
+                _on(BEFORE_HOLD, buy("AAA", 10, "90")),
+                _on(HOLD_DAY, sell("AAA", 10, "51")),
+                _on(HOLD_DAY, buy("AAA", 10, "52")),
+            ],
+            1000,
+        ),
+    ],
+    ids=["both", "bought that day only", "sold again", "sold then bought back"],
+)
+def test_on_hold_the_shares_bought_since_the_hold_day_keep_their_fill_price(record, value):
+    hold = SplitHold(symbol="AAA", day=HOLD_DAY, price=Decimal(100), price_day=BEFORE_HOLD)
+
+    account = value_account(record, {}, {}, HOLD_DAY, {"AAA": hold})
+
+    [holding] = account.holdings
+    assert (holding.value, account.value) == (value, account.cash + value)
+    assert holding.gain == value - holding.average_price * holding.shares
+    assert holding.price.on_hold
+
+
+def test_spy_on_hold_is_taken_at_the_price_an_account_opened_at_since():
+    opening = _on(HOLD_DAY, buy("AAA", 10, "100")).model_copy(update={"spy_price": Decimal(300)})
+    hold = SplitHold(symbol="SPY", day=HOLD_DAY, price=Decimal(600), price_day=BEFORE_HOLD)
+    account = value_account([opening], {}, {}, HOLD_DAY, {"SPY": hold})
+
+    spy = against_spy(account, opening, {}, {}, HOLD_DAY, {"SPY": hold})
+
+    assert spy is not None
+    assert (spy.price.amount, spy.excess) == (300, 0)
+
+
+def _closed_after_a_split(price: str, price_day: date, recorded_at: datetime) -> list:
+    """15 shares, a 1-for-10 split of the 6th and a close of the 8th."""
+    closed_at = datetime(2026, 7, 8, 22, 5, tzinfo=UTC)
+    return [
+        _on(BEFORE_HOLD, buy("AAA", 15, "10")),
+        PaperSplit(
+            symbol="AAA", day=HOLD_DAY, new_shares=1, old_shares=10, price=Decimal(100), recorded_at=recorded_at
+        ),
+        ClosedPosition(
+            player_id=7, symbol="AAA", shares=15 if recorded_at > closed_at else 1, price=Decimal(price),
+            price_day=price_day, closed_at=closed_at,
+        ),
+    ]
+
+
+LATER, EARLIER = datetime(2026, 7, 9, tzinfo=UTC), datetime(2026, 7, 7, tzinfo=UTC)
+
+
+def test_a_split_recorded_after_a_close_at_the_old_price_leaves_what_the_close_paid():
+    account = rebuild_account(_closed_after_a_split("12", BEFORE_HOLD, LATER))
+
+    assert (dict(account.holdings), account.cash) == ({}, STARTING_CASH - 150 + 15 * 12)
+
+
+def test_a_close_at_the_new_price_pays_for_the_new_shares_only():
+    # One new share and half of one, paid out by the split, then the one closed at 120.
+    account = rebuild_account(_closed_after_a_split("120", HOLD_DAY, LATER))
+
+    assert (dict(account.holdings), account.cash) == ({}, STARTING_CASH - 150 + 50 + 120)
+
+
+def test_a_close_made_knowing_the_split_pays_the_corrected_shares():
+    account = rebuild_account(_closed_after_a_split("120", BEFORE_HOLD, EARLIER))
+
+    assert account.cash == STARTING_CASH - 150 + 50 + 120

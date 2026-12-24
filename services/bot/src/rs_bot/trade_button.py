@@ -10,6 +10,13 @@ import re
 
 import discord
 
+from rs_bot.paper_render import (
+    FORM_SHARES_HINT,
+    FORM_SHARES_LABEL,
+    FORM_SIDE_LABEL,
+    FORM_SIDES,
+    form_title,
+)
 from rs_bot.render import PAPER_TRADE_PREFIX, paper_trade_button
 from rs_bot.trade import TradeCommand
 from rs_domain import TradeSide
@@ -19,21 +26,20 @@ class TradeForm(discord.ui.Modal):
     """Buy or sell one stock, and how many shares. Neither side is chosen beforehand."""
 
     def __init__(self, symbol: str, trades: TradeCommand) -> None:
-        super().__init__(title=f"Paper trade {symbol}")
+        super().__init__(title=form_title(symbol))
         self._symbol = symbol
         self._trades = trades
         self.side: discord.ui.RadioGroup = discord.ui.RadioGroup(
             options=[
-                discord.RadioGroupOption(label="Buy", value=TradeSide.BUY),
-                discord.RadioGroupOption(label="Sell", value=TradeSide.SELL),
+                discord.RadioGroupOption(label=label, value=side) for side, label in FORM_SIDES.items()
             ]
         )
         self.shares: discord.ui.TextInput = discord.ui.TextInput()
-        self.add_item(discord.ui.Label(text="Buy or sell", component=self.side))
+        self.add_item(discord.ui.Label(text=FORM_SIDE_LABEL, component=self.side))
         self.add_item(
             discord.ui.Label(
-                text="Number of shares",
-                description="A whole number. A sell also takes all.",
+                text=FORM_SHARES_LABEL,
+                description=FORM_SHARES_HINT,
                 component=self.shares,
             )
         )

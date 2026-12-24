@@ -2,73 +2,36 @@
 
 import logging
 from collections.abc import Sequence
-from decimal import ROUND_CEILING
 from itertools import batched
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.notices import trade_name
-from rs_bot.render import cents, dollars, share_count, when
-from rs_domain import Clock, PaperTradeRequest, TradeSide
+from rs_bot.paper_render import (
+    CANCEL_FAILED,
+    CANCEL_PLACEHOLDER,
+    cancel_answer,
+    cancel_option_label,
+)
+from rs_domain import Clock, PaperTradeRequest
 from rs_persistence import PaperTradeRepository
 
 logger = logging.getLogger(__name__)
 
-CANCEL_PROMPT = "To cancel a waiting trade, choose it here."
-CANCEL_FAILED = "I could not confirm the cancellation. Check /trade positions."
 # A menu takes 25 options and a message five menus.
 _OPTIONS_PER_MENU = 25
 _MENUS = 5
 CANCELLABLE = _OPTIONS_PER_MENU * _MENUS
-CANCEL_PROMPT_FIRST = (
-    f"{CANCEL_PROMPT} Only the first {CANCELLABLE} are offered: run /trade positions again for the rest."
-)
 CANCEL_SECONDS = 14 * 60.0  # Discord lets the private answer be edited for 15 minutes
-
-
-def set_aside_text(trade: PaperTradeRequest) -> str:
-    """What a waiting trade holds back."""
-    assert trade.shares is not None  # set as it began to wait
-    if trade.side is TradeSide.SELL:
-        return f"{share_count(trade.shares)} set aside"
-    assert trade.set_aside is not None
-    return f"{cents(trade.set_aside, ROUND_CEILING)} set aside"
-
-
-def waiting_line(trade: PaperTradeRequest, on_hold: bool) -> str:
-    assert trade.shares is not None and trade.opens_at is not None
-    name = trade_name(trade.side, trade.shares, trade.symbol)
-    awaits = f"on hold, {trade.symbol} may have split" if on_hold else f"for the open {when(trade.opens_at)}"
-    return f"{name[0].upper()}{name[1:]} · {set_aside_text(trade)} · {awaits}"
-
-
-def waiting_answer(trade: PaperTradeRequest) -> str:
-    """What a member is told as their trade begins to wait."""
-    assert trade.shares is not None and trade.opens_at is not None
-    name = trade_name(trade.side, trade.shares, trade.symbol)
-    if trade.side is TradeSide.BUY:
-        assert trade.set_aside is not None
-        held = (
-            f"{set_aside_text(trade)} at the last stored price, {dollars(trade.set_aside / trade.shares)} a share"
-        )
-    else:
-        held = f"{set_aside_text(trade)}, and you can spend the proceeds once it fills"
-    return (
-        f"The market is closed, so your {name} is waiting. It fills at the next open, "
-        f"{when(trade.opens_at)}.\n{held[0].upper()}{held[1:]}. See or cancel it with `/trade positions`."
-    )
 
 
 class _CancelMenu(discord.ui.Select):
     def __init__(self, view: "CancelView", trades: Sequence[PaperTradeRequest]) -> None:
         options = [
-            discord.SelectOption(
-                label=f"Cancel {trade_name(trade.side, trade.shares or 0, trade.symbol)}", value=str(trade.id)
-            )
+            discord.SelectOption(label=cancel_option_label(trade), value=str(trade.id))
             for trade in trades
         ]
-        super().__init__(placeholder="Cancel a waiting trade", options=options)
+        super().__init__(placeholder=CANCEL_PLACEHOLDER, options=options)
         self._cancel_view = view
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -112,13 +75,7 @@ class CancelView(discord.ui.View):
             cancelled = await repo.cancel_waiting(request_id, self._clock.now())
             await session.commit()
             fill = None if cancelled else await repo.fill_of(request_id)
-        name = trade_name(trade.side, trade.shares, trade.symbol)
-        if cancelled:
-            return f"Cancelled your waiting {name}. It will not fill."
-        # It waited when it was offered, so what did not fill it cancelled it.
-        if fill is not None:
-            return f"Too late: your waiting {name} had already filled at {dollars(fill.price)}."
-        return f"Your waiting {name} was already cancelled."
+        return cancel_answer(trade, cancelled, fill)
 
     async def on_timeout(self) -> None:
         if self.message is None:

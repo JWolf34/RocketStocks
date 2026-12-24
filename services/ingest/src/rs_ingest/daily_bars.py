@@ -318,7 +318,7 @@ async def sync_daily_bars(
                 # First, so the accounts' lock is taken before anything is written.
                 if split is not None or symbol in held:
                     through = history.bars[-1].session_date if history.bars else None
-                    await settle_split(session, calendar, symbol, split, through, clock.now())
+                    await settle_split(session, calendar, symbol, split, through, clock)
                 if replacing is not None:
                     report.bars_inserted += await repo.replace_symbol(
                         symbol, _to_stored(history, symbol, clock.now())

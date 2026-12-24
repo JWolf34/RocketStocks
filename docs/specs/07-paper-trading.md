@@ -60,13 +60,14 @@ It is an experiment, kept small, and it is removed if friends stop using it.
 - Which of the two Schwab's behaviour calls for has not been measured, so both are checked; the second can be dropped if the check after launch (#262) shows it is not needed. It will sometimes hold a stock that really doubled or halved.
 - A split the morning misses, such as a 3-for-2 with an uncorrected previous close, is put right that evening from the split day on, sales included.
 - With no close stored for the session before (a new listing, a missing bar), nothing is checked: a different previous close is then no sign of a split.
-- A stock on hold cannot be traded, by anyone, keeps its value at that last good close and says why. Waiting trades on it are held too: they neither fill nor are cancelled at the close. A player can still cancel one.
+- A stock on hold cannot be traded, by anyone, keeps its value at that last good close and says why. Shares bought on the day the hold was raised, before it was, are already at that day's price: they keep their value at the fill price, and so does SPY for an account opened on or after that day. Shares sold that day are taken off those bought that day first, whatever the order: if the stock did split, part of the older shares is still there after a sale of the old count. Waiting trades on it are held too: they neither fill nor are cancelled at the close. A player can still cancel one.
 - That evening the daily bars job, which already compares Schwab's history with ours, settles it. It does held stocks right after SPY. For a split (any whole number either way, or 3-for-2) it corrects the shares and the purchase price; otherwise it releases the hold unchanged. A price adjustment that is not a split (a spin-off) is ignored, as dividends are. A split it finds in a stock that was never on hold is corrected the same way.
 - Only what was held before the split is corrected; a fill made on the split day or later is already at the new price. SPY's starting price is corrected for every account.
 - A part-share left by a split is paid out in cash, at what one new share was worth at the close before it. A waiting trade placed before the stock first traded at the new shares (the open of the split day) has its shares corrected and rounded down, and a buy sets aside that much less cash; if none are left it is cancelled. Held waiting trades then wait for the next open.
 - A player a split changes anything for gets one direct message about it, and positions lists it.
 - The correction, the bars it is worked out from and the end of the hold are committed together.
 - A held stock that leaves the listings while on hold is closed at its last good close.
+- A position closed before its split was recorded, at a price from before the split, stays as it was paid; one closed at a price from after it is paid for the corrected shares.
 - A position still on hold after two evenings sends an Ops ping.
 
 ### Halts, delistings and ticker changes

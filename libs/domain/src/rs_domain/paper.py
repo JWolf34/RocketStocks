@@ -63,12 +63,14 @@ class RefusalFacts(BaseModel):
     set_aside: Decimal | None = None  # cash held for waiting buys
     shares_held: int | None = None
     shares_set_aside: int | None = None  # held for waiting sells
-    traded_at: UtcDatetime | None = None
+    traded_at: UtcDatetime | None = None  # the price's moment, unless a daily close,
+    price_day: date | None = None  # and, for a cost, its session
 
 
 class PaperTradeRequest(BaseModel):
     """`shares` is None for a sell of everything held, until it waits. A waiting trade has
-    `opens_at`, the open it waits for, and a waiting buy `set_aside`, the cash held for it."""
+    `opens_at`, the open it waits for, and a waiting buy `set_aside`, the cash held for it, worked
+    out at a price of the session `price_day`, true at `price_at` unless a daily close."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -84,6 +86,8 @@ class PaperTradeRequest(BaseModel):
     settled_at: UtcDatetime | None = None
     opens_at: UtcDatetime | None = None
     set_aside: Decimal | None = None
+    price_day: date | None = None
+    price_at: UtcDatetime | None = None
 
 
 class PaperFill(BaseModel):
@@ -131,6 +135,7 @@ class PaperSplit(BaseModel):
     new_shares: PositiveInt
     old_shares: PositiveInt
     price: Decimal
+    recorded_at: UtcDatetime | None = None  # None until it is stored
 
     @property
     def at(self) -> datetime:
