@@ -152,7 +152,16 @@ def test_without_an_alert_the_days_first_reply_times_the_case_and_names_its_kind
         (found,) = hits(announced=announced, trigger="volume_surge")
 
         assert (found.case_at, found.kind) == (at(day, 15), "volume_only")
-        assert announced_kinds("volume_surge", announced, NOW) == {"volume_only"}
+
+
+def test_every_kind_an_alert_or_reply_named_has_fired_whichever_times_the_case():
+    day = date(2026, 12, 14)
+    posted = alert(day, posted_at=at(day, 15), fired=("unusual_volume",))
+    reply = alert(day, posted_at=at(day, 17), reply=True, fired=("unusual_volume", "price_move"))
+
+    assert announced_kinds("volume_surge", [posted, reply], NOW) == {"volume_only", "price_move"}
+    # One not yet posted at the as-of time has not fired there.
+    assert announced_kinds("volume_surge", [posted, reply], at(day, 16)) == {"volume_only"}
 
 
 def test_a_measured_case_keeps_the_kind_of_its_outcomes():

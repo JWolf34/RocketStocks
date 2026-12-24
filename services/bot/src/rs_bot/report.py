@@ -316,7 +316,8 @@ async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> _Hist
             as_of=as_of,
         )
         hits.extend(found)
-        # A version older than the measured one has no past hit, and its posted Alert still says the kind fired.
+        # A day's case has one kind, and an Alert or reply that does not time it still says its own kind fired,
+        # as does one of a version older than the measured one.
         fired = {hit.kind for hit in found} | announced_kinds(trigger, announced, as_of)
         fired_records.extend((trigger, kind, rows) for kind, rows in records.items() if kind in fired)
     hits.sort(key=lambda hit: (hit.day, hit.case_at), reverse=True)

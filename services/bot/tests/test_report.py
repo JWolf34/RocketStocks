@@ -972,10 +972,11 @@ async def volume_measured(session_factory, *cases: list[Outcome], count: int = 4
 
 
 async def volume_message(
-    session_factory, day: date, *, price_move: bool = False, reply_to: int | None = None, symbol: str = "ABCD"
+    session_factory, day: date, *, price_move: bool = False, reply_to: int | None = None, symbol: str = "ABCD",
+    hour: int = 11,
 ) -> None:
     """A posted Volume surge Alert, or with `reply_to` a posted reply."""
-    hit = eastern_day_start(day) + timedelta(hours=11)
+    hit = eastern_day_start(day) + timedelta(hours=hour)
     figures = volume_figures(price_move=price_move, polled_at=hit)
     payload = volume_alert(figures).payload
     if reply_to is not None:
@@ -1068,6 +1069,22 @@ async def test_an_unmeasured_volume_alert_brings_its_own_kind(universe, price_mo
 
     assert hit_rows(sent)[1] == ["V", "Dec", "18", "*", "due", "due", "due"]
     assert track_record_names(sent) == [f"Track record: Volume surge ({label})"]
+
+
+async def test_a_reply_brings_the_track_record_of_its_own_kind_beside_the_alerts(universe):
+    await spy_bars(universe)
+    await volume_message(universe, LAST)
+    async with universe() as session:
+        parent = await AlertRepository(session).alert_id_of(LAST, "ABCD")
+    await volume_message(universe, LAST, price_move=True, reply_to=parent, hour=13)
+
+    sent = await report(universe, "ABCD")
+
+    assert track_record_names(sent) == [
+        "Track record: Volume surge (volume only)", "Track record: Volume surge (volume with a price move)",
+    ]
+    # Still one Past hit for the Trigger and day.
+    assert hit_rows(sent)[1:] == [["V", "Dec", "18", "*", "due", "due", "due"]]
 
 
 async def test_the_report_with_both_triggers_and_every_section_fits_discord_and_a_phone(universe):
