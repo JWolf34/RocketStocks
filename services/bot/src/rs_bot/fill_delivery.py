@@ -133,8 +133,9 @@ class FillDelivery:
         """One pass over every waiting fill, oldest first. No failure leaves it."""
         try:
             async with self._session_factory() as session:
-                channel = await ChannelSettingRepository(session).get(PAPER_TRADING_CHANNEL)
                 pending = await FillDeliveryRepository(session).list_undelivered(self._max_attempts)
+                # The channel is read after the fills, so none of them is judged against an older choice.
+                channel = await ChannelSettingRepository(session).get(PAPER_TRADING_CHANNEL)
         except Exception:
             logger.exception("could not list the waiting fills")
             return
