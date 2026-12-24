@@ -88,7 +88,7 @@ async def session_factory(migrated_db_url: str) -> AsyncIterator[async_sessionma
                 " schwab_tokens, schwab_token_notice, trigger_role, universe_listing, universe_snapshot,"
                 " chain_fetch, option_contract, option_open_interest, report_delivery, report_use,"
                 " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill,"
-                " paper_trade_request, paper_view"
+                " paper_trade_request, paper_view, channel_setting"
                 " RESTART IDENTITY"
             )
         )

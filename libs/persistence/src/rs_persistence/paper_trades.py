@@ -24,6 +24,8 @@ from rs_persistence.models import PaperFillRow, PaperTradeRequestRow
 # Wakes ingest when a trade is asked for; the payload is the request id, and ingest also polls,
 # so a lost NOTIFY only delays it.
 TRADE_NOTIFY_CHANNEL = "paper_trade"
+# Wakes the bot when a trade fills, to post it; the bot also sweeps.
+FILL_NOTIFY_CHANNEL = "paper_fill"
 # A request not settled this long after it was made is cancelled and never fills.
 TRADE_REQUEST_WINDOW = timedelta(seconds=60)
 # Names the lock that lets one trade at a time change an account.
@@ -49,7 +51,7 @@ def _to_request(row: PaperTradeRequestRow) -> PaperTradeRequest:
     )
 
 
-def _to_fill(row: PaperFillRow) -> PaperFill:
+def fill_from_row(row: PaperFillRow) -> PaperFill:
     return PaperFill(
         request_id=row.request_id,
         player_id=row.player_id,
@@ -119,6 +121,7 @@ class PaperTradeRepository:
             return False
         self._session.add(PaperFillRow(**fill.model_dump()))
         await self._session.flush()
+        await self._session.execute(select(func.pg_notify(FILL_NOTIFY_CHANNEL, str(fill.request_id))))
         return True
 
     async def refuse(
@@ -140,11 +143,11 @@ class PaperTradeRepository:
         rows = await self._session.scalars(
             select(PaperFillRow).where(PaperFillRow.player_id == player_id).order_by(PaperFillRow.id)
         )
-        return [_to_fill(row) for row in rows]
+        return [fill_from_row(row) for row in rows]
 
     async def fill_of(self, request_id: int) -> PaperFill | None:
         row = await self._session.scalar(select(PaperFillRow).where(PaperFillRow.request_id == request_id))
-        return None if row is None else _to_fill(row)
+        return None if row is None else fill_from_row(row)
 
     async def _settle(
         self, request_id: int, state: TradeState, settled_at: datetime, **values: Any

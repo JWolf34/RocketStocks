@@ -119,7 +119,8 @@ def _clear_data(r: Roles) -> None:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
             " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
-            " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill, paper_trade_request"
+            " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill, paper_trade_request,"
+            " channel_setting"
             " RESTART IDENTITY"
         )
 
@@ -317,6 +318,22 @@ def test_bot_asks_for_paper_trades_but_cannot_write_a_fill(roles):
     with roles.connect("serve") as conn:
         for table in ("paper_trade_request", "paper_fill"):
             _denied(conn, f"SELECT * FROM {table}")
+
+
+def test_bot_marks_fill_deliveries_and_sets_the_channel(roles):
+    with roles.connect("bot") as conn:
+        conn.execute(
+            "UPDATE paper_fill SET delivery = 'sending', sending_at = now(), posted_at = now(), message_id = 1,"
+            " post_attempts = 1, channel_id = 1, post_text = 'x'"
+        )
+        for column in ("price", "symbol", "player_id", "filled_at", "request_id"):
+            _denied(conn, f"UPDATE paper_fill SET {column} = {column}")
+        conn.execute("INSERT INTO channel_setting VALUES ('paper_trading', 1, now())")
+        conn.execute("UPDATE channel_setting SET channel_id = 2")
+        conn.execute("DELETE FROM channel_setting")
+    for service in ("ingest", "serve"):
+        with roles.connect(service) as conn:
+            _denied(conn, "SELECT * FROM channel_setting")
 
 
 def test_bot_reads_the_universe_but_writes_none_of_it(roles):

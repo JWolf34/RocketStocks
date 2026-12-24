@@ -21,6 +21,7 @@ import rs_bot.chart
 import rs_bot.render
 import rs_bot.report
 from rs_analysis.popularity import CHART_DAYS
+from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
@@ -459,6 +460,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         pings=PingRoles(universe),
         reports=ReportCommand(universe, FixedClock(NOW), new_counters()),
         trades=TradeCommand(universe, FixedClock(NOW)),
+        channels=ChannelSettings(universe, FixedClock(NOW)),
         admin_user_id=None,
     )
     command = tree.get_command("report")

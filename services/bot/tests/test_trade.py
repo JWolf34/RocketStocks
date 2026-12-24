@@ -13,6 +13,7 @@ import pytest
 from discord import app_commands
 from sqlalchemy import select
 
+from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
@@ -265,6 +266,7 @@ async def test_trade_is_a_server_command_with_the_ticker_search_of_report(sessio
         pings=PingRoles(session_factory),
         reports=reports,
         trades=command(session_factory, FakeIngest(session_factory)),
+        channels=ChannelSettings(session_factory, FixedClock(NOW)),
         admin_user_id=None,
     )
 

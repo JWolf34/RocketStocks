@@ -12,6 +12,7 @@ import discord
 from discord import app_commands
 from sqlalchemy import select
 
+from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
@@ -429,6 +430,7 @@ async def test_positions_is_a_trade_subcommand_for_every_member(session_factory)
         pings=PingRoles(session_factory),
         reports=ReportCommand(session_factory, FixedClock(NOW), new_counters()),
         trades=TradeCommand(session_factory, FixedClock(NOW)),
+        channels=ChannelSettings(session_factory, FixedClock(NOW)),
         admin_user_id=None,
     )
     command = tree.get_command("trade").get_command("positions")
