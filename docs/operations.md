@@ -622,8 +622,9 @@ The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE
 The multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move) are not settings.
 
 `strength` ranks a hit against the rule replayed over the readings, live and backfilled, of the 30 days before.
-With fewer than 7 of those days holding readings, hits are stored with no strength and Ops hears `Volume surge ranking is failing` once.
-The replayed days are kept in memory, so restart ingest after a backfill has finished.
+A day counts when SPY has a reading at half of its 15-minute marks or more.
+With fewer than 7 counted days, or no hit in the replayed days, hits are stored with no strength and Ops hears `Volume surge ranking is failing` once.
+The replayed days are kept in memory, so restart ingest after a backfill or a fill of the daily bars has finished.
 
 Count today's hits:
 ```
