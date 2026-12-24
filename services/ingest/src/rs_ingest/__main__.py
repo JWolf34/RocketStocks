@@ -31,6 +31,7 @@ from rs_observability import (
     configure_logging,
     configure_ops,
     install_excepthooks,
+    log_version,
     start_metrics_server,
 )
 from rs_persistence import (
@@ -141,6 +142,7 @@ async def run_daemon(settings: IngestSettings) -> int:
 
 def main() -> int:
     configure_logging("ingest")
+    log_version()
     install_excepthooks()  # sys/threading; the asyncio half joins in run_daemon
     try:
         settings = IngestSettings()

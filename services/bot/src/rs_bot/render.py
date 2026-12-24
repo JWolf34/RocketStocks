@@ -72,8 +72,6 @@ _RULE_NAME = {
     "price_move": "Price move",
 }
 _KIND_LABELS = {VolumeKind.VOLUME_ONLY: "volume only", VolumeKind.PRICE_MOVE: "volume with a price move"}
-# A code block this wide still shows on a phone without wrapping.
-_PHONE_WIDTH = 32
 _TIME_OF_DAY = {"pre_market": "before the open", "after_hours": "after the close"}
 
 MAX_FIELDS = 25
@@ -418,7 +416,8 @@ def _table(records: Sequence[TrackRecord]) -> str:
     columns = [_measures(record, with_unpriced=with_unpriced, with_no_size=with_no_size) for record in records]
     rows = [(name, [column[i][1] for column in columns]) for i, (name, _) in enumerate(columns[0])]
     label_width = max(len(name) for name, _ in rows)
-    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 2
+    # One space between columns: with two, a row of double-digit moves wraps on a phone.
+    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 1
     header = " " * label_width + "".join(f"{record.horizon}d".rjust(cell_width) for record in records)
     body = [name.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells) for name, cells in rows]
     return "```\n" + "\n".join([header, *body]) + "\n```"
@@ -826,20 +825,20 @@ def _past_hits_total(trigger: str, total: int, since: datetime | None, as_of: da
 def _past_hits_table(hits: Sequence[PastHit]) -> str:
     rows = [("", [f"{horizon}d" for horizon in HORIZONS])]
     for hit in hits:
-        mark = " *" if hit.posted else " +" if hit.replied else ""
+        # No space before the mark: with one, a row of three six-character moves wraps on a phone.
+        mark = "*" if hit.posted else "+" if hit.replied else ""
         label = f"{TRIGGER_LETTERS[hit.trigger]} {hit.day:%b} {hit.day.day:>2}{mark}"
-        rows.append((label, [move.value if isinstance(move, NoMove) else _excess(move) for move in hit.moves]))
+        rows.append((label, [move.value if isinstance(move, NoMove) else _signed_percent(move) for move in hit.moves]))
     label_width = max(len(label) for label, _ in rows[1:])
-    widest = max(len(cell) for _, cells in rows for cell in cells)
-    # Two spaces between columns where a phone has room for them, never fewer than one.
-    cell_width = max(widest + 1, min(widest + 2, (_PHONE_WIDTH - label_width) // len(HORIZONS)))
+    # One space between columns, as in the Track record.
+    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 1
     table = "\n".join(
         label.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells) for label, cells in rows
     )
     return f"```\n{table}\n```"
 
 
-def _excess(move: float) -> str:
+def _signed_percent(move: float) -> str:
     # Whole per cents from 100 up, so a row still fits a phone.
     return f"{move * 100:+.0f}%" if abs(move) >= 0.9995 else f"{move * 100:+.1f}%"
 
@@ -853,7 +852,7 @@ def track_record_field(trigger: str, records: Sequence[TrackRecord], kind: str =
 
 
 def _percent(value: float | Gap | None) -> str:
-    return f"{value * 100:+.1f}%" if isinstance(value, float) else "n/a"
+    return _signed_percent(value) if isinstance(value, float) else "n/a"
 
 
 def _dollars(price: float) -> str:

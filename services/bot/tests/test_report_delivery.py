@@ -397,7 +397,7 @@ async def test_a_thread_report_leaves_out_its_own_alert_and_the_track_record(ses
     assert [name for name in fields if name.startswith("Track record")] == []
     name = "Past hits (moves vs SPY after each)"
     rows = fields[name].split("\n")[4:-2]
-    assert [row.split()[:4] for row in rows] == [["P", f"{earlier:%b}", str(earlier.day), "*"]]
+    assert [row.split()[:3] for row in rows] == [["P", f"{earlier:%b}", f"{earlier.day}*"]]
     (data,) = drawn
     assert [(hit.day, hit.posted) for hit in data.hits] == [(earlier.date(), True)]
 
@@ -421,7 +421,7 @@ async def test_a_thread_report_shows_another_triggers_hit_from_an_earlier_day(se
     # Its own Alert's case is left out, so Volume surge has none.
     assert lines[0].startswith("P Popularity surge: 1")
     assert lines[1].startswith("V Volume surge: none")
-    assert [line.split()[:4] for line in lines[4:-2]] == [["P", f"{earlier:%b}", str(earlier.day), "*"]]
+    assert [line.split()[:3] for line in lines[4:-2]] == [["P", f"{earlier:%b}", f"{earlier.day}*"]]
 
 
 @pytest.mark.parametrize(("price_move", "label"), [(False, "volume only"), (True, "volume with a price move")])

@@ -100,4 +100,5 @@ async def test_schedule_save_failure_is_logged(caplog):
         store.schedule_save(TOKEN_A)
         await store.drain()
     assert "token save failed" in caplog.text
+    assert "python -m rs_ingest.tools.login --manual" in caplog.text  # works in the container, which has no browser
     assert not store._pending

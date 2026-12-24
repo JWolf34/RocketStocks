@@ -10,16 +10,22 @@ import discord
 import pytest
 
 import rs_bot.render
+from rs_analysis.past_hits import PastHit
+from rs_analysis.price import Move, PriceReading
 from rs_bot.render import (
     CHART_UNAVAILABLE,
     MAX_TOTAL,
     marked_row_id,
+    past_hits_field,
+    price_field,
     render,
     render_generic,
     render_report,
 )
 from rs_bot.testing import HIT, volume_alert, volume_figures
 from rs_domain import (
+    POPULARITY_SURGE,
+    VOLUME_SURGE,
     Alert,
     EscalationPayload,
     FactUnavailable,
@@ -232,7 +238,16 @@ def test_the_track_record_shows_both_measures_at_every_horizon_and_how_many_case
 def test_the_track_record_is_a_compact_block_a_phone_can_show():
     block = _fields(render(_pending(), _track_record()))["Track record"].split("```")[1]
 
-    assert max(len(line) for line in block.splitlines()) <= 32
+    assert max(len(line) for line in block.splitlines()) <= 30
+
+
+def test_a_track_record_with_large_moves_fits_a_phone():
+    records = [record.model_copy(update={"median_excess": -0.123}) for record in _track_record()]
+
+    block = _fields(render(_pending(), records))["Track record"].split("```")[1]
+
+    assert re.search(r"vs SPY\s+-12.3%\s+-12.3%\s+-12.3%", block)
+    assert max(len(line) for line in block.splitlines()) <= 30
 
 
 def test_a_horizon_below_thirty_outcomes_says_too_few_cases_and_shows_no_numbers_for_it():
@@ -261,7 +276,7 @@ def test_a_horizon_with_few_move_sizes_shows_few_for_the_shares_but_keeps_the_ex
     assert re.search(r"vs SPY\s+-1.2%\s+-1.2%\s+-1.2%", block)  # direction rests on every Outcome
     assert re.search(r"Outcomes\s+40\s+40\s+40", block)
     assert "few: too few cases (30 needed) with a known typical move." in value
-    assert max(len(line) for line in block.splitlines()) <= 32
+    assert max(len(line) for line in block.splitlines()) <= 30
 
 
 def test_exactly_thirty_sized_outcomes_are_enough_for_the_shares():
@@ -606,7 +621,7 @@ def test_a_volume_alert_shows_the_track_record_of_its_kind_with_the_rest_of_the_
     assert re.fullmatch(r"\d+ cases, \d+ live \(the rest replayed from history\)", lines[1])
     assert lines[2] == "Rest of that day: median +0.4% vs SPY, 55% beat it (120 cases)"
     table = lines[lines.index("```") + 1 : lines.index("```", lines.index("```") + 1)]
-    assert table[0].split() == ["1d", "5d", "20d"] and max(len(row) for row in table) <= 32
+    assert table[0].split() == ["1d", "5d", "20d"] and max(len(row) for row in table) <= 30
     _assert_within_discord_limits(embed)
     assert not any(field.value.endswith("...") for field in embed.fields)
 
@@ -692,3 +707,37 @@ def test_a_price_move_reply_within_volume_surge_gives_its_numbers():
 
     assert description.startswith("The price move rule also fired now; the Alert did not carry it.\n")
     assert "- Price move: +6.9% against SPY, 2.3x its typical daily move" in description
+
+
+def _widest_row(value: str) -> int:
+    return max(len(row) for row in value.split("```")[1].split("\n"))
+
+
+def test_past_hits_with_large_moves_fit_a_phone():
+    hits = [
+        PastHit(trigger, day, T0, "", posted, replied, moves)
+        for trigger, day, posted, replied, moves in [
+            (VOLUME_SURGE, date(2026, 12, 17), True, False, (-0.123, 0.456, -0.789)),
+            (VOLUME_SURGE, date(2026, 12, 16), False, True, (1.5, -0.999, 12.34)),
+            (POPULARITY_SURGE, date(2026, 11, 3), False, False, (1.5, -0.999, 12.34)),
+        ]
+    ]
+
+    _, value = past_hits_field(hits, {POPULARITY_SURGE: None, VOLUME_SURGE: None}, T0)
+
+    assert _widest_row(value) <= 30
+    assert [row.split() for row in value.split("```")[1].split("\n")[1:-1]] == [
+        ["1d", "5d", "20d"],
+        ["V", "Dec", "17*", "-12.3%", "+45.6%", "-78.9%"],
+        ["V", "Dec", "16+", "+150%", "-99.9%", "+1234%"],
+        ["P", "Nov", "3", "+150%", "-99.9%", "+1234%"],
+    ]
+
+
+def test_a_price_table_with_large_moves_fits_a_phone():
+    moves = tuple(Move(horizon, 1.234, -0.123, 12.3) for horizon in (1, 5, 20))
+
+    _, value = price_field(PriceReading(date(2026, 12, 21), 42.1, 0, False, moves))
+
+    assert _widest_row(value) <= 30
+    assert value.split("\n")[2].split() == ["1d", "+123%", "-12.3%", "12.3x"]

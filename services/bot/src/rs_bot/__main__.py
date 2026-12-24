@@ -39,6 +39,7 @@ from rs_observability import (
     HealthTracker,
     configure_logging,
     install_excepthooks,
+    log_version,
     start_metrics_server,
 )
 from rs_persistence import (
@@ -184,6 +185,7 @@ async def run_bot(settings: BotSettings) -> int:
 
 def main() -> int:
     configure_logging("bot")
+    log_version()
     install_excepthooks()  # sys/threading; the asyncio half joins in run_bot
     try:
         settings = BotSettings()

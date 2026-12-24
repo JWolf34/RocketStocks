@@ -283,7 +283,7 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
     assert table[1].split() == ["move", "vs", "SPY", "x", "typical"]
     assert table[2].split() == ["1d", "+3.0%", "+2.0%", "1.3x"]
     assert [row.split()[0] for row in table[3:5]] == ["5d", "20d"]
-    assert max(len(row) for row in table) <= 32  # a phone's code block
+    assert max(len(row) for row in table) <= 30  # a phone's code block
     assert section(sent, "Volume")[1] == "18.4M shares, 3.1x its normal 5.9M" + NO_POLL
     text = str(sent["embed"].to_dict())
     assert "Unusual" not in text
@@ -885,7 +885,7 @@ def hit_rows(sent: dict) -> list[list[str]]:
     lines = section(sent, "Past hits")[1].split("\n")
     opens = lines.index("```")
     table = lines[opens + 1 : lines.index("```", opens + 1)]
-    assert max(len(row) for row in table) <= 32  # a phone's code block
+    assert max(len(row) for row in table) <= 30  # a phone's code block
     return [row.split() for row in table]
 
 
@@ -913,8 +913,8 @@ async def test_the_latest_five_past_hits_are_listed_with_their_moves(universe):
     assert name == "Past hits (moves vs SPY after each)"
     assert hit_rows(sent) == [
         ["1d", "5d", "20d"],
-        ["P", "Dec", "17", "*", "n/a", "due", "due"],
-        ["P", "Nov", "12", "*", "-0.8%", "-3.2%", "+150%"],
+        ["P", "Dec", "17*", "n/a", "due", "due"],
+        ["P", "Nov", "12*", "-0.8%", "-3.2%", "+150%"],
         ["P", "Oct", "7", "+1.0%", "+2.0%", "+3.0%"],
         ["P", "Oct", "6", "+1.0%", "+2.0%", "+3.0%"],
         ["P", "Oct", "5", "+1.0%", "+2.0%", "+3.0%"],
@@ -931,7 +931,7 @@ async def test_a_posted_alert_is_listed_before_anything_is_measured(universe):
     sent = await report(universe, "ABCD")
 
     assert totals(sent)[0] == "P Popularity surge: 1"
-    assert hit_rows(sent)[1] == ["P", "Dec", "18", "*", "due", "due", "due"]
+    assert hit_rows(sent)[1] == ["P", "Dec", "18*", "due", "due", "due"]
     assert fields(sent)["Track record: Popularity surge"] == "Not measured yet for this Trigger version."
 
 
@@ -1019,8 +1019,8 @@ async def test_past_hits_of_both_triggers_are_one_list_newest_first(universe, fi
     assert totals(sent) == ["P Popularity surge: 3 since March", "V Volume surge: 4 since June"]
     rows = hit_rows(sent)[1:]
     assert len(rows) == 5
-    assert [row[:4] for row in rows[:2]] == [["V", "Dec", "18", "+"], ["P", "Dec", "18", "*"]]
-    assert sorted((row[0], row[3] == "*") for row in rows[2:4]) == [("P", True), ("V", False)]
+    assert [row[:3] for row in rows[:2]] == [["V", "Dec", "18+"], ["P", "Dec", "18*"]]
+    assert sorted((row[0], row[2].endswith("*")) for row in rows[2:4]) == [("P", True), ("V", False)]
     assert rows[4][:3] == ["V", "Oct", "5"]
     assert section(sent, "Past hits")[1].split("\n")[-2:] == [
         "* posted as an Alert", "+ posted as a reply to another Alert",
@@ -1067,7 +1067,7 @@ async def test_an_unmeasured_volume_alert_brings_its_own_kind(universe, price_mo
 
     sent = await report(universe, "ABCD")
 
-    assert hit_rows(sent)[1] == ["V", "Dec", "18", "*", "due", "due", "due"]
+    assert hit_rows(sent)[1] == ["V", "Dec", "18*", "due", "due", "due"]
     assert track_record_names(sent) == [f"Track record: Volume surge ({label})"]
 
 
@@ -1084,7 +1084,7 @@ async def test_a_reply_brings_the_track_record_of_its_own_kind_beside_the_alerts
         "Track record: Volume surge (volume only)", "Track record: Volume surge (volume with a price move)",
     ]
     # Still one Past hit for the Trigger and day.
-    assert hit_rows(sent)[1:] == [["V", "Dec", "18", "*", "due", "due", "due"]]
+    assert hit_rows(sent)[1:] == [["V", "Dec", "18*", "due", "due", "due"]]
 
 
 async def test_the_report_with_both_triggers_and_every_section_fits_discord_and_a_phone(universe):
@@ -1120,7 +1120,7 @@ async def test_the_report_with_both_triggers_and_every_section_fits_discord_and_
     for field in embed.fields:
         assert not field.value.endswith("...")
         for table in field.value.split("```")[1::2]:
-            assert max(len(row) for row in table.split("\n")) <= 32
+            assert max(len(row) for row in table.split("\n")) <= 30
 
 
 async def test_report_ends_with_the_track_record_the_alert_shows(universe):
@@ -1193,7 +1193,7 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     for field in embed.fields:
         if "```" in field.value:
             table = field.value.split("```")[1]
-            assert max(len(row) for row in table.split("\n")) <= 32
+            assert max(len(row) for row in table.split("\n")) <= 30
             assert "..." not in field.value
 
 

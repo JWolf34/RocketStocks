@@ -1,12 +1,10 @@
-"""scripts/calibrate_selection.py is self-contained so it can run inside the deployed image;
-these tests keep its copies of the rule, the score, the bar and the verdicts equal to the
-code that ships, and run it end to end over synthetic history."""
+"""rs_ingest.tools.calibrate_selection keeps its own copies of the rule, the score, the bar
+and the verdicts, so that it needs only the database; these tests keep those copies equal to
+the code that ships, and run it end to end over synthetic history."""
 
-import importlib.util
 import itertools
 import random
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 import psycopg
 import pytest
@@ -20,13 +18,8 @@ from rs_analysis.popularity_surge import (
 from rs_domain import PopularityOrigin, PopularitySnapshot, Verdict
 from rs_ingest import selector
 from rs_ingest.scoring import PopularityScorer
+from rs_ingest.tools import calibrate_selection as calibrate
 from rs_persistence import PopularityRepository
-
-SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "calibrate_selection.py"
-spec = importlib.util.spec_from_file_location("calibrate_selection", SCRIPT)
-assert spec is not None and spec.loader is not None
-calibrate = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(calibrate)
 
 T = datetime(2026, 10, 19, 14, 0, tzinfo=UTC)
 
@@ -197,6 +190,19 @@ async def test_run_over_stored_history_scores_and_sets_the_bar_as_the_shipped_sc
     assert any(ticker == "NEW" for _, ticker, *_ in hits_by_day[day])  # a newcomer is scored, not skipped
     assert all(score is not None for *_, score in hits_by_day[day])
     assert counts["posted"] == 5  # the target a day
+
+
+async def test_the_command_reads_rs_db_url_and_prints_the_report(session_factory, migrated_db_url, monkeypatch, capsys):
+    async with session_factory() as session:
+        await PopularityRepository(session).insert_many(seeded_rows())
+        await session.commit()
+    monkeypatch.setenv("RS_DB_URL", migrated_db_url)
+
+    calibrate.main(["--targets", "5", "--margins", "0.05"])
+
+    out = capsys.readouterr().out
+    assert out.startswith("window: ")
+    assert "per day, setting: target 5, margin 0.05" in out
 
 
 def _extent(conn):
