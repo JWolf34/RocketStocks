@@ -731,8 +731,8 @@ While it is on, a hit posts as an Alert under the same rules as Popularity's, an
 
 To turn posting off, without a release:
 
-1. Set `RS_INGEST_VOLUME_SURGE_POSTING=false` in `.env`.
-2. `$COMPOSE up -d ingest`, which recreates the container with the new value (`restart` keeps the old one).
+1. Set the stack variable `RS_INGEST_VOLUME_SURGE_POSTING=false` in Portainer (see "Conventions").
+2. "Update the stack" (the file stays as it is), which recreates `ingest` with the new value (`docker restart` keeps the old one).
 
 Alerts already posted stay, later hits are stored `withheld`, and Popularity is back to its own bar and a budget of 5.
 On the day itself, Alerts that Volume surge posted earlier still count against those 5.
@@ -743,15 +743,15 @@ Every hit is judged on that one curve, whatever the stock's size and the dollar 
 
 To launch, in this order:
 
-1. Deploy the build that holds the measured volume curve and scales backfilled volume, with posting off.
-2. Run the backfill to the end (see "Backfill the intraday readings"), then `$COMPOSE restart ingest`.
+1. Deploy a release that holds the measured volume curve and scales backfilled volume (see "Upgrade to a new version"), with posting off.
+2. Run the backfill to the end (see "Backfill the intraday readings"), then `docker restart rocketstocks-v2-ingest-1`.
    Hits cannot be ranked, so none posts, without readings on at least 7 of the last 30 days.
 3. Check that new hits have a strength (the query under "Count today's hits").
-4. Create and map the Volume surge role, then set `RS_INGEST_VOLUME_SURGE_POSTING=true` and `$COMPOSE up -d ingest`.
+4. Create and map the Volume surge role, then set the stack variable `RS_INGEST_VOLUME_SURGE_POSTING=true` and update the stack.
 
 Volume surge launches before its launch test and is tuned afterwards (see "Volume surge Track records and the launch test").
 
-The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30), `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing one, `$COMPOSE up -d ingest`.
+The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30), `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing the stack variable of one, update the stack.
 The multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move) are not settings.
 
 `strength` ranks a hit against the rule replayed over the readings, live and backfilled, of the 30 days before.
@@ -782,7 +782,7 @@ It reads only, and names no stock, so its output can be pasted into an issue.
 
 1. Settle the multiples first, on hit counts alone and before looking at the test's result:
    ```
-   $COMPOSE exec ingest python -m rs_ingest.tools.volume_launch_test --hits-only
+   docker exec rocketstocks-v2-ingest-1 python -m rs_ingest.tools.volume_launch_test --hits-only
    ```
    It prints the stocks hit a session at the rule's multiples (3x the normal volume, 2x the typical move) and at others, and compares judging from 15 and from 30 minutes after the open, with how often a first hit still holds 15 minutes later.
    Stocks are counted by the kind of their first hit; `any move` counts every stock with a price move that day.
@@ -790,7 +790,7 @@ It reads only, and names no stock, so its output can be pasted into an issue.
 2. Then run it without `--hits-only`.
    It adds, per kind and for 1, 5 and 20 sessions, the share of cases that moved 2x the stock's typical move or more, the same stocks' ordinary share, and the 95% interval of the difference, resampled by day.
    A kind passes when the interval is wholly above zero at one horizon or more; a horizon with fewer than 30 cases, or with cases on one day only, cannot pass.
-   If volume only fails, set `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false` and `$COMPOSE up -d ingest`, so only price moves post.
+   If volume only fails, set the stack variable `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false` and update the stack, so only price moves post.
    If both fail, turn posting off (see "Volume surge") and decide on the numbers.
 
 ### Backfill the intraday readings
@@ -806,11 +806,13 @@ Before the first run:
 
 1. Start it detached, on a day the token has more than a few hours left:
    ```
-   $COMPOSE run -d --no-deps --name intraday-backfill ingest python -m rs_ingest.tools.intraday_backfill
+   rs_run ingest --rm=false -d --name intraday-backfill "$(rs_image)" python -m rs_ingest.tools.intraday_backfill
    docker logs -f intraday-backfill
    ```
+   `rs_run` is one of the shell functions of "Conventions"; `--rm=false` keeps the container, its log and its exit status after it ends.
 2. Read the closing summary, the last lines of the log: how many stocks were `filled`, `empty` and `failed`, how many are `left`, the readings stored and the stock sessions labelled suspected split.
-   It exits 0 when every stock is filled or empty.
+   It exits 0 when every stock is filled or empty (`docker ps -a --filter name=intraday-backfill` shows `Exited (0)`).
+   Then `docker rm intraday-backfill` removes it.
 3. When it exits 1 (failures, a dead token, a 429), or after a restart of the host, fix what the log names, remove the container and start it again: it resumes.
    A new Schwab sign-in is picked up only by a new start.
    ```
@@ -878,7 +880,7 @@ WHERE t.symbol = f.symbol AND (t.polled_at AT TIME ZONE 'America/New_York')::dat
 ```
 Then restart ingest, which keeps the days it has replayed for the Track records in memory:
 ```
-$COMPOSE restart ingest
+docker restart rocketstocks-v2-ingest-1
 ```
 
 #### Delete and fill again
@@ -1069,11 +1071,11 @@ It fixes the volume curve that Volume surge and the Report use, and its results 
 It reads the stored Universe and the Schwab token without writing either, keeps to 20 calls a minute by default, and its output holds vendor payloads, so it goes in a directory outside the repo and is never committed.
 It needs a current Schwab sign-in and a stored Universe, not stored daily bars.
 
-1. Start it detached on a trading day while the market is open, by 11:00 ET if you can (10:00 America/Chicago), from an image built from the code that has it (`$COMPOSE build`).
+1. Start it detached on a trading day while the market is open, by 11:00 ET if you can (10:00 America/Chicago), on a deployed release that holds the probe (see "Upgrade to a new version").
    Its first Schwab call is a check, and it exits non-zero at once when the token or Schwab does not answer.
    ```
    mkdir -p ~/volume-probe
-   $COMPOSE run -d --no-deps --name volume-probe --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe ingest python -m rs_ingest.tools.volume_probe run --out /probe
+   rs_run ingest --rm=false -d --name volume-probe --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe "$(rs_image)" python -m rs_ingest.tools.volume_probe run --out /probe
    docker logs -f volume-probe
    ```
    It runs beside ingest; its rate limit is its own, so start it in market hours, when no pass of the nightly sweep is running.
@@ -1091,7 +1093,7 @@ It needs a current Schwab sign-in and a stored Universe, not stored daily bars.
    It holds counts, times, shares and ratios only, and ends with the two curves the code takes: $1M and over, which every hit is judged on, and under $1M, which only a Report shows.
    When the captured data can only build one, the output says so.
    ```
-   $COMPOSE run --rm --no-deps --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe ingest python -m rs_ingest.tools.volume_probe summary /probe
+   rs_run ingest --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe "$(rs_image)" python -m rs_ingest.tools.volume_probe summary /probe
    ```
 4. Copy the numbers into `docs/reference/schwab-facts.md`, then remove the container (`docker rm volume-probe`); delete `~/volume-probe` once nothing needs its payloads.
 
