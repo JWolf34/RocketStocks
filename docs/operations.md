@@ -454,7 +454,7 @@ Either needs a stored Universe (see "The nightly sweep").
    docker restart rocketstocks-v2-ingest-1
    ```
    The restart makes ingest reload the broken token and stops the pass in flight; the zero `expires_at` forces a refresh on the first Schwab call.
-   Ingest runs its Schwab jobs at startup, and the one that owes work (the evening sweep in the evening, the morning pass in the morning) makes that call within a minute, resuming the pass.
+   Ingest runs its Schwab passes at startup, and the one that owes work (the evening sweep in the evening, the morning pass in the morning) makes that call within a minute, resuming the pass.
 3. Expect, in `docker logs rocketstocks-v2-ingest-1`: `Schwab token dead - pausing Schwab jobs`.
    Expect in the ops channel: exactly one Ops ping, "Schwab token is dead ...".
    Expect `schwab_token_dead 1` and `cron_job_runs{job_name="evening_sweep",outcome="auth_error"}` (or `morning_open_interest`) on the metrics port, and `deferred_token_dead` outcomes for the Schwab jobs when one of their slots comes due.
@@ -1233,6 +1233,9 @@ Which pings to expect, by cause:
   See "The Universe snapshot" for what the night then uses.
 - `Discord is failing ...`: the bot's sends or history reads failed for a reason other than one Alert (a rejected embed is one Alert).
   Undelivered Alerts stay queued and the sweep retries them; one older than an hour when Discord returns is recorded as stale and not posted.
+- `Volume surge ranking is failing ...`: hits could not be ranked, because fewer than 7 of the 30 days before them count, or no replayed day holds a hit.
+  They are stored with no strength, so none posts an Alert.
+  `Volume surge ranking recovered.` follows when later hits are ranked; see "Volume surge".
 - `Ingest job <name> is failing (<type>)` and `Ingest job <name> recovered.`: a job failed for a reason that is not a source, such as the database being down or a bug.
   It pings on its first failure, not after several, and once when the job next succeeds.
 - `Serve database is failing (<type>)` and `Serve database recovered.`: serve's health check could not reach the database, then could again.
