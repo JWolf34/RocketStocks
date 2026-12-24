@@ -58,7 +58,8 @@ PLAYER = 7
 
 class FakeIngest:
     """Settles every open request with `outcome` on the `after`-th sleep: None fills it at
-    `price`, a refusal refuses it with `facts`; "silent" never answers."""
+    `price`, a refusal refuses it with `facts`; "waits" lets it wait for the open; "silent"
+    never answers."""
 
     def __init__(self, session_factory, outcome=None, *, after: int = 1, **facts) -> None:
         self._session_factory = session_factory
@@ -88,6 +89,9 @@ class FakeIngest:
                             filled_at=NOW,
                         )
                     )
+                elif self.outcome == "waits":
+                    opens = NOW + timedelta(days=1)
+                    await repo.accept_waiting(request.id, opens, request.shares or 12, Decimal("1824"))
                 else:
                     await repo.refuse(request.id, self.outcome, self.facts, NOW)
             await session.commit()
@@ -445,6 +449,15 @@ async def test_the_button_outlives_the_share_button_beside_it(session_factory):
     view.stop()  # as Share being used, or expiring, does
 
     assert (await press(client, posted())).title == "Paper trade NVDA"
+
+
+async def test_the_form_sent_while_the_market_is_closed_leaves_a_waiting_trade(session_factory):
+    client = registered(session_factory, FakeIngest(session_factory, "waits")).client
+
+    answer = await submit(await press(client, posted()), TradeSide.BUY, "10")
+
+    assert answer.startswith("The market is closed, so your buy of 10 NVDA is waiting.")
+    assert [row[4] for row in await requests(session_factory)] == [TradeState.WAITING]
 
 
 @pytest.mark.parametrize("shares", ["all", "1.5"])
