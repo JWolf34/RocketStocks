@@ -1874,6 +1874,18 @@ async def test_too_little_history_and_no_previous_close_are_named(universe, synt
     assert lines["Volume"].endswith("; too little history to say what's normal")
 
 
+async def test_a_reading_without_a_previous_close_has_no_volume_normal(universe, synthetic_curve):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, reading("ABCD", mark, 20.0, 100, None), reading("SPY", mark, 601.2, 1, 600.0))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"] == (
+        f"Today (Mon Dec 21): 100 shares by {clock_time(mark)}; its normal is n/a: the reading has no previous close"
+    )
+
+
 async def test_a_quote_from_an_earlier_day_carries_its_date(universe):
     await store_day_history(universe)
     mark, quoted = eastern(NOW.date(), 11), eastern(LAST, 16)
