@@ -65,11 +65,8 @@ def _known(announced: Sequence[Announcement], as_of: datetime) -> list[Announcem
 
 def announced_kinds(trigger: str, announced: Sequence[Announcement], as_of: datetime) -> set[str]:
     """The kinds `trigger`'s posted Alerts and replies show to have fired by `as_of`, of
-    any rule version and one a day."""
-    days: dict[date, str] = {}
-    for found in _known(announced, as_of):
-        days.setdefault(found.day, hit_kind(trigger, found.fired))
-    return set(days.values())
+    any rule version. Each one counts, also where another of its day times the case."""
+    return {hit_kind(trigger, found.fired) for found in _known(announced, as_of)}
 
 
 def past_hits(
