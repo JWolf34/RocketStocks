@@ -10,19 +10,20 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import discord
+import pytest
 from discord import app_commands
 from sqlalchemy import select
 
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
-from rs_bot.leaderboard import (
+from rs_bot.leaderboard import LeaderboardCommand
+from rs_bot.paper_render import (
+    LEADERBOARD_READ_FAILED,
+    LEADERBOARD_SHARE_FAILED,
+    LEADERBOARD_SHARED_IN_PART,
+    LEADERBOARD_SHOW_FAILED,
     NOBODY,
-    READ_FAILED,
-    SHARE_FAILED,
-    SHARED_IN_PART,
-    SHOW_FAILED,
-    LeaderboardCommand,
 )
 from rs_bot.pings import PingRoles
 from rs_bot.positions import PositionsCommand
@@ -362,7 +363,7 @@ async def test_a_member_list_discord_will_not_give_is_a_failed_read(session_fact
 
     (answer,) = await leaderboard(session_factory, guild)
 
-    assert answer["content"] == READ_FAILED
+    assert answer["content"] == LEADERBOARD_READ_FAILED
     assert await views(session_factory) == []
 
 
@@ -378,7 +379,7 @@ async def test_an_answer_that_cannot_be_sent_is_not_called_a_read_failure(sessio
     interaction = Refusing()
     await LeaderboardCommand(session_factory, FixedClock(NOW)).run(interaction)
 
-    assert interaction.calls[-1] == ("send", {"content": SHOW_FAILED, "ephemeral": True})
+    assert interaction.calls[-1] == ("send", {"content": LEADERBOARD_SHOW_FAILED, "ephemeral": True})
 
 
 async def tap(view: discord.ui.View, interaction: Interaction) -> None:
@@ -434,7 +435,7 @@ async def test_more_players_than_a_message_takes_are_all_shown_and_shared(sessio
 
 async def test_a_share_that_fails_says_whether_any_of_it_posted(session_factory):
     guild = await many_players(session_factory)
-    for takes, said in ((0, SHARE_FAILED), (1, SHARED_IN_PART)):
+    for takes, said in ((0, LEADERBOARD_SHARE_FAILED), (1, LEADERBOARD_SHARED_IN_PART)):
         sent = await leaderboard(session_factory, guild)
         tapped = Interaction()
         tapped.channel.takes = takes
@@ -492,6 +493,19 @@ async def test_a_player_whose_only_holding_was_closed_is_ranked_with_the_cash_as
 
 async def test_spy_on_hold_counts_as_unmoved_for_an_account_opened_since(session_factory):
     await two_players(session_factory)  # Sam's account opened on the Monday
+    await hold_spy(session_factory)
+
+    lines = await board(session_factory)
+
+    assert lines[1] == (
+        "SPY is on hold, it may have split: vs SPY uses the close of Thu Jul 2, and for accounts started since "
+        "then, SPY's price as each account started (10:30 AM ET)"
+    )
+    [sam] = [line for line in lines if "Sam" in line]
+    assert sam.endswith("vs SPY +18.4")  # Sam's whole return, as SPY has not moved for Sam
+
+
+async def hold_spy(session_factory) -> None:
     async with session_factory() as session:
         hold = SplitHold(symbol="SPY", day=MONDAY, price=Decimal(600), price_day=THURSDAY)
         await PaperSplitRepository(session).hold(
@@ -499,11 +513,34 @@ async def test_spy_on_hold_counts_as_unmoved_for_an_account_opened_since(session
         )
         await session.commit()
 
+
+async def test_spy_on_hold_uses_only_the_close_for_accounts_opened_before(session_factory):
+    await two_players(session_factory, at=BEFORE_THE_HOLD)
+    await hold_spy(session_factory)
+
     lines = await board(session_factory)
 
-    assert lines[1].startswith("SPY is on hold, it may have split: vs SPY uses the close of Thu Jul 2, and for ")
-    [sam] = [line for line in lines if "Sam" in line]
-    assert sam.endswith("vs SPY +18.4")  # Sam's whole return, as SPY has not moved for Sam
+    assert lines[1] == "SPY is on hold, it may have split: vs SPY uses the close of Thu Jul 2"
+
+
+@pytest.mark.parametrize(
+    ("now", "times"),
+    [
+        (NOW, "10:30 AM ET to 11:30 AM ET"),
+        (NOW + timedelta(days=1), "Mon Jul 6, 10:30 AM ET to Mon Jul 6, 11:30 AM ET"),
+    ],
+    ids=["that day", "the next day"],
+)
+async def test_spy_on_hold_dates_the_prices_accounts_opened_at_since(session_factory, now, times):
+    await filled(session_factory, ALEX, "AAPL", 10, "100", spy=ALEX_SPY, at=FILLED_AT + timedelta(hours=1))
+    await filled(session_factory, SAM, "NVDA", 10, "100", spy=SAM_SPY)
+    await hold_spy(session_factory)
+
+    lines = await board(session_factory, now=now)
+
+    assert lines[1] == (
+        f"SPY is on hold, it may have split: vs SPY uses SPY's price as each account started ({times})"
+    )
 
 
 async def test_a_stock_on_hold_is_ranked_at_its_last_good_price(session_factory):

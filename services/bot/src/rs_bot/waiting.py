@@ -7,33 +7,31 @@ from itertools import batched
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.paper_render import cancel_answer, trade_name
+from rs_bot.paper_render import (
+    CANCEL_FAILED,
+    CANCEL_PLACEHOLDER,
+    cancel_answer,
+    cancel_option_label,
+)
 from rs_domain import Clock, PaperTradeRequest
 from rs_persistence import PaperTradeRepository
 
 logger = logging.getLogger(__name__)
 
-CANCEL_PROMPT = "To cancel a waiting trade, choose it here."
-CANCEL_FAILED = "I could not confirm the cancellation. Check /trade positions."
 # A menu takes 25 options and a message five menus.
 _OPTIONS_PER_MENU = 25
 _MENUS = 5
 CANCELLABLE = _OPTIONS_PER_MENU * _MENUS
-CANCEL_PROMPT_FIRST = (
-    f"{CANCEL_PROMPT} Only the first {CANCELLABLE} are offered: run /trade positions again for the rest."
-)
 CANCEL_SECONDS = 14 * 60.0  # Discord lets the private answer be edited for 15 minutes
 
 
 class _CancelMenu(discord.ui.Select):
     def __init__(self, view: "CancelView", trades: Sequence[PaperTradeRequest]) -> None:
         options = [
-            discord.SelectOption(
-                label=f"Cancel {trade_name(trade.side, trade.shares or 0, trade.symbol)}", value=str(trade.id)
-            )
+            discord.SelectOption(label=cancel_option_label(trade), value=str(trade.id))
             for trade in trades
         ]
-        super().__init__(placeholder="Cancel a waiting trade", options=options)
+        super().__init__(placeholder=CANCEL_PLACEHOLDER, options=options)
         self._cancel_view = view
 
     async def callback(self, interaction: discord.Interaction) -> None:

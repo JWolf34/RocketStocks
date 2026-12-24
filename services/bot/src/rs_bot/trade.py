@@ -16,7 +16,17 @@ from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.leaderboard import LeaderboardCommand
-from rs_bot.paper_render import FAILED, filled_text, refused_text, waiting_answer
+from rs_bot.paper_render import (
+    BAD_SELL_SHARES,
+    BAD_SHARES,
+    CANCELLED,
+    FAILED,
+    UNKNOWN_OUTCOME,
+    WAITING_CANCELLED,
+    filled_text,
+    refused_text,
+    waiting_answer,
+)
 from rs_bot.positions import PositionsCommand
 from rs_bot.tickers import normalise_ticker, suggest_tickers
 from rs_domain import Clock, TradeSide, TradeState
@@ -24,14 +34,6 @@ from rs_persistence import TRADE_REQUEST_WINDOW, PaperTradeRepository
 
 logger = logging.getLogger(__name__)
 
-BAD_SHARES = "The number of shares must be a whole number above zero."
-BAD_SELL_SHARES = "The number of shares must be a whole number above zero, or `all`."
-CANCELLED = "The trade was not settled within a minute, so it was cancelled. It will not fill."
-WAITING_CANCELLED = "The trade was cancelled. It will not fill. See /trade positions."
-UNKNOWN_OUTCOME = (
-    "I could not check on your trade. See /trade positions before you place it again: "
-    "while the market is closed it may be waiting for the open."
-)
 # Far beyond any account, and well within what the database holds.
 _SHARE_COUNT = re.compile(r"[0-9]{1,12}")
 

@@ -1,8 +1,9 @@
 """Part of the rendering layer, beside `render`: what paper trading says in Discord.
 
-The answers to `/trade`, the line posted for a fill, positions, the Leaderboard and what happened
-to an account without the player asking (the direct message and the line in positions read the
-same). Commands, menus, views and delivery workers only send what is composed here.
+The answers to `/trade`, the words of its cancel menus and of the Paper trade form, the line posted
+for a fill, positions, the Leaderboard and what happened to an account without the player asking
+(the direct message and the line in positions read the same). Commands, menus, views and delivery
+workers only send what is composed here; the answers of `/setup channels` are in `channels`.
 """
 
 from collections.abc import Sequence
@@ -14,6 +15,7 @@ from itertools import batched
 import discord
 
 from rs_analysis.paper import (
+    STARTING_CASH,
     HeldPrice,
     PriceSource,
     SpyComparison,
@@ -54,6 +56,35 @@ PLAYERS_PER_MESSAGE = 15
 # The characters that reorder the text after them.
 BIDI_CONTROLS = dict.fromkeys(map(ord, "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
 FAILED = "The trade could not be placed. Try again later."
+NO_ACCOUNT = (
+    "You have no paper trading account yet. Your first filled trade opens one with "
+    f"${STARTING_CASH:,} of pretend money: try `/trade buy`."
+)
+POSITIONS_READ_FAILED = "Your positions could not be read. Try again later."
+POSITIONS_SHOW_FAILED = "I could not show all of your positions. Run /trade positions again to retry."
+POSITIONS_SHARE_FAILED = "I could not share your positions here. Run /trade positions again to retry."
+POSITIONS_SHARED_IN_PART = "Only part of your positions could be shared here."
+NOBODY = "Nobody is on the Leaderboard yet. A player's first filled trade puts them on it: try `/trade buy`."
+LEADERBOARD_READ_FAILED = "The Leaderboard could not be read. Try again later."
+LEADERBOARD_SHOW_FAILED = "I could not show all of the Leaderboard. Run /trade leaderboard again to retry."
+LEADERBOARD_SHARE_FAILED = "I could not share the Leaderboard here. Run /trade leaderboard again to retry."
+LEADERBOARD_SHARED_IN_PART = "Only part of the Leaderboard could be shared here."
+BAD_SHARES = "The number of shares must be a whole number above zero."
+BAD_SELL_SHARES = "The number of shares must be a whole number above zero, or `all`."
+CANCELLED = "The trade was not settled within a minute, so it was cancelled. It will not fill."
+WAITING_CANCELLED = "The trade was cancelled. It will not fill. See /trade positions."
+UNKNOWN_OUTCOME = (
+    "I could not check on your trade. See /trade positions before you place it again: "
+    "while the market is closed it may be waiting for the open."
+)
+CANCEL_PROMPT = "To cancel a waiting trade, choose it here."
+CANCEL_FAILED = "I could not confirm the cancellation. Check /trade positions."
+CANCEL_PLACEHOLDER = "Cancel a waiting trade"
+# The Paper trade button's form.
+FORM_SIDES = {TradeSide.BUY: "Buy", TradeSide.SELL: "Sell"}
+FORM_SIDE_LABEL = "Buy or sell"
+FORM_SHARES_LABEL = "Number of shares"
+FORM_SHARES_HINT = "A whole number. A sell also takes all."
 
 
 def signed_points(share: Decimal) -> str:
@@ -88,6 +119,21 @@ def _priced_at(day: date | None, at: datetime | None) -> str:
 
 def trade_name(side: TradeSide, shares: int, symbol: str) -> str:
     return f"{side.value} of {shares:,} {symbol}"
+
+
+def form_title(symbol: str) -> str:
+    return f"Paper trade {symbol}"
+
+
+def cancel_option_label(trade: PaperTradeRequest) -> str:
+    return f"Cancel {trade_name(trade.side, trade.shares or 0, trade.symbol)}"
+
+
+def cancel_prompt(waiting: int, offered: int) -> str:
+    """What stands over the cancel menus, which offer at most `offered` of the `waiting` trades."""
+    if waiting <= offered:
+        return CANCEL_PROMPT
+    return f"{CANCEL_PROMPT} Only the first {offered} are offered: run /trade positions again for the rest."
 
 
 def _waiting_trade(facts: NoticeFacts, symbol: str) -> str:
@@ -400,6 +446,20 @@ def _shown_name(name: str) -> str:
     return clip(name.translate(BIDI_CONTROLS).replace("`", "'"), NAME_WIDTH)
 
 
+def _held_spy(prices: Sequence[HeldPrice], today: date) -> str:
+    """What vs SPY is measured with while SPY is on hold: its last good close, and for an
+    account opened since the hold was raised, the SPY price it opened at."""
+    close = next((price for price in prices if price.source is PriceSource.CLOSE), None)
+    starts = sorted((price for price in prices if price.source is PriceSource.FILL), key=price_age)
+    uses = [] if close is None else [f"the {_moment(close, today)}"]
+    if starts:
+        first, last = _moment(starts[0], today), _moment(starts[-1], today)
+        times = first if first == last else f"{first} to {last}"
+        whose = "SPY's price" if close is None else "for accounts started since then, SPY's price"
+        uses.append(f"{whose} as each account started ({times})")
+    return ", and ".join(uses)
+
+
 def leaderboard_pages(standings: Sequence[Standing], today: date) -> list[str]:
     """The ranked `standings` as the messages that show them."""
     names = [_shown_name(row.name) for row in standings]
@@ -428,14 +488,7 @@ def leaderboard_pages(standings: Sequence[Standing], today: date) -> list[str]:
     spy = [row.spy.price for row in standings if row.spy]
     old_spy = [price for price in spy if price.old]
     if held_spy := [price for price in spy if price.on_hold]:
-        # An account opened since the hold was raised is measured from its own SPY price.
-        since = any(price.source is PriceSource.FILL for price in held_spy)
-        uses = []
-        if close := next((price for price in held_spy if price.source is PriceSource.CLOSE), None):
-            uses.append(f"the {_moment(close, today)}")
-        if since:
-            uses.append("for anyone who started since, SPY's price as they started")
-        title += f"\nSPY is on hold, it may have split: vs SPY uses {', and '.join(uses)}"
+        title += f"\nSPY is on hold, it may have split: vs SPY uses {_held_spy(held_spy, today)}"
     elif old_spy:
         title += f"\nSPY's price is old: {_moment(min(old_spy, key=price_age), today)}"
     pages = ["```\n" + "\n".join(page) + "\n```" for page in batched(lines, PLAYERS_PER_MESSAGE, strict=False)]

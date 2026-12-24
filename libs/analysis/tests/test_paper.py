@@ -372,8 +372,17 @@ BEFORE_HOLD = date(2026, 7, 2)
             ],
             1000,
         ),
+        # A sale is taken off that day's buys even when it came first.
+        (
+            [
+                _on(BEFORE_HOLD, buy("AAA", 10, "90")),
+                _on(HOLD_DAY, sell("AAA", 10, "51")),
+                _on(HOLD_DAY, buy("AAA", 10, "52")),
+            ],
+            1000,
+        ),
     ],
-    ids=["both", "bought that day only", "sold again"],
+    ids=["both", "bought that day only", "sold again", "sold then bought back"],
 )
 def test_on_hold_the_shares_bought_since_the_hold_day_keep_their_fill_price(record, value):
     hold = SplitHold(symbol="AAA", day=HOLD_DAY, price=Decimal(100), price_day=BEFORE_HOLD)

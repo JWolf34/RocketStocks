@@ -212,7 +212,9 @@ def price_age(price: HeldPrice) -> tuple[date, time]:
 
 
 def _bought_since(record: Iterable[AccountEvent], symbol: str, day: date) -> int:
-    """The shares of `symbol` bought from `day` on, less those sold from then on."""
+    """The shares of `symbol` bought from `day` on, less those sold from then on, whatever the
+    order: if the stock did split, part of the older shares is still there after a sale of as many
+    as were held before."""
     return sum(
         event.shares if event.side is TradeSide.BUY else -event.shares
         for event in record

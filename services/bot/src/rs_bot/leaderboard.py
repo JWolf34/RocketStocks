@@ -14,7 +14,15 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.paper import against_spy, rebuild_account, value_account
-from rs_bot.paper_render import Standing, leaderboard_pages
+from rs_bot.paper_render import (
+    LEADERBOARD_READ_FAILED,
+    LEADERBOARD_SHARE_FAILED,
+    LEADERBOARD_SHARED_IN_PART,
+    LEADERBOARD_SHOW_FAILED,
+    NOBODY,
+    Standing,
+    leaderboard_pages,
+)
 from rs_bot.positions import record_view
 from rs_bot.report_share import ShareButton, post_shared
 from rs_domain import BENCHMARK, Clock, PaperFill, PaperView, eastern_day
@@ -22,12 +30,6 @@ from rs_persistence import PaperSplitRepository, PaperTradeRepository
 from rs_query import latest_prices
 
 logger = logging.getLogger(__name__)
-
-NOBODY = "Nobody is on the Leaderboard yet. A player's first filled trade puts them on it: try `/trade buy`."
-READ_FAILED = "The Leaderboard could not be read. Try again later."
-SHOW_FAILED = "I could not show all of the Leaderboard. Run /trade leaderboard again to retry."
-SHARE_FAILED = "I could not share the Leaderboard here. Run /trade leaderboard again to retry."
-SHARED_IN_PART = "Only part of the Leaderboard could be shared here."
 
 
 async def _member(guild: discord.Guild, player_id: int) -> discord.Member | None:
@@ -43,13 +45,13 @@ class LeaderboardShareView(ShareButton):
     """The Share button under the Leaderboard."""
 
     def __init__(self, pages: Sequence[str]) -> None:
-        super().__init__(SHARE_FAILED)
+        super().__init__(LEADERBOARD_SHARE_FAILED)
         self._pages = pages
 
     async def _post(self, channel: discord.abc.Messageable, content: str) -> None:
         for number, page in enumerate(self._pages):
             await post_shared(channel, page if number else f"{content}\n{page}")
-            self._failed = SHARED_IN_PART  # what a failure from here on leaves behind
+            self._failed = LEADERBOARD_SHARED_IN_PART  # what a failure from here on leaves behind
 
 
 class LeaderboardCommand:
@@ -66,7 +68,7 @@ class LeaderboardCommand:
             pages = await self._pages(cast(discord.Guild, interaction.guild))  # the group is guild_only
         except Exception:
             logger.exception("could not read the Leaderboard")
-            await interaction.followup.send(READ_FAILED, ephemeral=True)
+            await interaction.followup.send(LEADERBOARD_READ_FAILED, ephemeral=True)
             return
         try:
             if pages:
@@ -75,7 +77,7 @@ class LeaderboardCommand:
                 await interaction.followup.send(NOBODY, ephemeral=True)
         except Exception:
             logger.exception("could not show the Leaderboard")
-            await interaction.followup.send(SHOW_FAILED, ephemeral=True)
+            await interaction.followup.send(LEADERBOARD_SHOW_FAILED, ephemeral=True)
         await record_view(self._session_factory, interaction.user.id, PaperView.LEADERBOARD, self._clock.now())
 
     async def _pages(self, guild: discord.Guild) -> list[str]:

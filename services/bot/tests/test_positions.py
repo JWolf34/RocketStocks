@@ -15,20 +15,21 @@ from sqlalchemy import select
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
-from rs_bot.pings import PingRoles
-from rs_bot.positions import (
+from rs_bot.paper_render import (
+    CANCEL_FAILED,
+    CANCEL_PROMPT,
     NO_ACCOUNT,
-    READ_FAILED,
-    SHARE_FAILED,
-    SHARED_IN_PART,
-    SHOW_FAILED,
-    PositionsCommand,
+    POSITIONS_READ_FAILED,
+    POSITIONS_SHARE_FAILED,
+    POSITIONS_SHARED_IN_PART,
+    POSITIONS_SHOW_FAILED,
 )
+from rs_bot.pings import PingRoles
+from rs_bot.positions import PositionsCommand
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FixedClock
 from rs_bot.trade import TradeCommand
-from rs_bot.waiting import CANCEL_FAILED, CANCEL_PROMPT
 from rs_domain import (
     ClosedPosition,
     IntradayPoll,
@@ -314,7 +315,7 @@ async def test_positions_that_cannot_be_read_say_so_and_are_not_recorded(session
 
     (answer,) = await positions(broken)
 
-    assert answer["content"] == READ_FAILED
+    assert answer["content"] == POSITIONS_READ_FAILED
     assert await views(session_factory) == []
 
 
@@ -390,7 +391,7 @@ async def test_a_share_that_fails_says_so(session_factory):
 
     await tap(view, tapped)
 
-    assert tapped.calls[-1] == ("send", {"content": SHARE_FAILED, "ephemeral": True})
+    assert tapped.calls[-1] == ("send", {"content": POSITIONS_SHARE_FAILED, "ephemeral": True})
 
 
 async def test_a_later_message_that_cannot_be_sent_is_not_called_a_read_failure(session_factory):
@@ -406,7 +407,7 @@ async def test_a_later_message_that_cannot_be_sent_is_not_called_a_read_failure(
     interaction = OneEmbed()
     await PositionsCommand(session_factory, FixedClock(NOW)).run(interaction)
 
-    assert interaction.calls[-1] == ("send", {"content": SHOW_FAILED, "ephemeral": True})
+    assert interaction.calls[-1] == ("send", {"content": POSITIONS_SHOW_FAILED, "ephemeral": True})
     assert await views(session_factory) == [(PLAYER, NOW, "positions")]
 
 
@@ -420,7 +421,7 @@ async def test_a_share_that_stops_partway_says_only_part_was_shared(session_fact
     await tap(view, tapped)
 
     assert len(tapped.channel.posts) == 1
-    assert tapped.calls[-1] == ("send", {"content": SHARED_IN_PART, "ephemeral": True})
+    assert tapped.calls[-1] == ("send", {"content": POSITIONS_SHARED_IN_PART, "ephemeral": True})
 
 
 async def test_an_account_value_never_reads_as_less_than_its_cash(session_factory):

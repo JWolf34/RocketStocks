@@ -288,7 +288,7 @@ A server administrator can widen or narrow that under Server Settings, Integrati
 
 ### Splits and holds
 
-A **hold** is paper trading's answer to a stock that may have split: nobody can trade it, holdings of it keep their value at the close of the session before and say why, and trades waiting on it neither fill nor run out.
+A **hold** is paper trading's answer to a stock that may have split: nobody can trade it, holdings of it keep their value at the close of the session before and say why (shares bought the day the hold was raised, less those sold that day, keep it at the player's fill price instead, and so does SPY for an account opened since), and trades waiting on it neither fill nor run out.
 Ingest raises one when a quote for a fill, or an intraday reading of a held stock or SPY, shows either sign against that stored close: Schwab's previous close differs from it by about a split ratio (a whole number or 3-for-2, either way), or the price is about a whole-number ratio away.
 A stock that really doubled or halved is held too.
 A 3-for-2 whose previous close Schwab did not correct raises no hold; that evening's bars pass still corrects it, sales made that day included.

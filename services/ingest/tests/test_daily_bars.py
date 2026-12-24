@@ -1399,6 +1399,38 @@ async def test_a_split_recorded_after_a_position_was_closed_leaves_it_as_it_was_
     assert (notice.facts.shares, notice.facts.shares_after) == (15, 1)
 
 
+async def test_a_position_closed_while_the_split_waits_for_the_accounts_stays_as_it_was_paid(
+    session_factory, monkeypatch
+):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 15, _at(TUESDAY, 10))
+    schwab.scale["AAA"] = 10.0  # 1-for-10
+    lock = PaperTradeRepository.lock_accounts
+
+    async def close_first(repo) -> None:
+        # The nightly close has the lock first: it commits while the split waits for it.
+        monkeypatch.setattr(PaperTradeRepository, "lock_accounts", lock)
+        clock.current += timedelta(minutes=1)
+        async with session_factory() as s:
+            await PaperTradeRepository(s).close_position(
+                ClosedPosition(
+                    player_id=ALEX, symbol="AAA", shares=15, price=Decimal(30), price_day=TUESDAY,
+                    closed_at=clock.current,
+                )
+            )
+            await s.commit()
+        clock.current += timedelta(minutes=1)
+        await lock(repo)
+
+    monkeypatch.setattr(PaperTradeRepository, "lock_accounts", close_first)
+
+    await _run(session_factory, schwab, clock)
+
+    account = await _account(session_factory)
+    assert (dict(account.holdings), account.cash) == ({}, STARTING_CASH - 300 + 450)
+    assert await _notices(session_factory) == []
+
+
 async def test_held_stocks_are_fetched_right_after_spy(session_factory):
     schwab, clock, _ = await _stored_then_next_session(session_factory)
     await _filled(session_factory, "ZZZ", 1, _at(TUESDAY, 10))

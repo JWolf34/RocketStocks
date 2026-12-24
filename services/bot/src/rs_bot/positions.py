@@ -8,10 +8,19 @@ from datetime import datetime, timedelta
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_analysis.paper import STARTING_CASH, rebuild_account, value_account
-from rs_bot.paper_render import Positions, positions_embeds
+from rs_analysis.paper import rebuild_account, value_account
+from rs_bot.paper_render import (
+    NO_ACCOUNT,
+    POSITIONS_READ_FAILED,
+    POSITIONS_SHARE_FAILED,
+    POSITIONS_SHARED_IN_PART,
+    POSITIONS_SHOW_FAILED,
+    Positions,
+    cancel_prompt,
+    positions_embeds,
+)
 from rs_bot.report_share import ShareButton, post_shared
-from rs_bot.waiting import CANCEL_PROMPT, CANCEL_PROMPT_FIRST, CANCELLABLE, CancelView
+from rs_bot.waiting import CANCELLABLE, CancelView
 from rs_domain import Clock, PaperFill, PaperTradeRequest, PaperView
 from rs_persistence import (
     PaperNoticeRepository,
@@ -23,14 +32,6 @@ from rs_query import latest_prices
 
 logger = logging.getLogger(__name__)
 
-NO_ACCOUNT = (
-    "You have no paper trading account yet. Your first filled trade opens one with "
-    f"${STARTING_CASH:,} of pretend money: try `/trade buy`."
-)
-READ_FAILED = "Your positions could not be read. Try again later."
-SHOW_FAILED = "I could not show all of your positions. Run /trade positions again to retry."
-SHARE_FAILED = "I could not share your positions here. Run /trade positions again to retry."
-SHARED_IN_PART = "Only part of your positions could be shared here."
 # How long `/trade positions` shows a change the player did not ask for.
 CHANGES_SHOWN_FOR = timedelta(days=7)
 
@@ -51,13 +52,13 @@ class PositionsShareView(ShareButton):
     """The Share button under a member's positions."""
 
     def __init__(self, embeds: Sequence[discord.Embed]) -> None:
-        super().__init__(SHARE_FAILED)
+        super().__init__(POSITIONS_SHARE_FAILED)
         self._embeds = embeds
 
     async def _post(self, channel: discord.abc.Messageable, content: str) -> None:
         for number, embed in enumerate(self._embeds):
             await post_shared(channel, None if number else content, embed=embed)
-            self._failed = SHARED_IN_PART  # what a failure from here on leaves behind
+            self._failed = POSITIONS_SHARED_IN_PART  # what a failure from here on leaves behind
 
 
 class PositionsCommand:
@@ -75,7 +76,7 @@ class PositionsCommand:
             positions = await self._positions(player_id)
         except Exception:
             logger.exception("could not read a player's positions")
-            await interaction.followup.send(READ_FAILED, ephemeral=True)
+            await interaction.followup.send(POSITIONS_READ_FAILED, ephemeral=True)
             return
         try:
             if positions is None:
@@ -86,7 +87,7 @@ class PositionsCommand:
                     await self._offer_cancel(interaction, positions.waiting)
         except Exception:
             logger.exception("could not show a player's positions")
-            await interaction.followup.send(SHOW_FAILED, ephemeral=True)
+            await interaction.followup.send(POSITIONS_SHOW_FAILED, ephemeral=True)
         await record_view(self._session_factory, player_id, PaperView.POSITIONS, self._clock.now())
 
     async def _positions(self, player_id: int) -> Positions | None:
@@ -112,7 +113,7 @@ class PositionsCommand:
     async def _offer_cancel(self, interaction: discord.Interaction, waiting: list[PaperTradeRequest]) -> None:
         """Sends the cancel menus on a message of their own, which sharing leaves in place."""
         view = CancelView(self._session_factory, self._clock, waiting)
-        prompt = CANCEL_PROMPT if len(waiting) <= CANCELLABLE else CANCEL_PROMPT_FIRST
+        prompt = cancel_prompt(len(waiting), CANCELLABLE)
         view.message = await interaction.followup.send(prompt, view=view, ephemeral=True, wait=True)
 
     async def _show(self, interaction: discord.Interaction, embeds: list[discord.Embed]) -> None:

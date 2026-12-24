@@ -20,6 +20,7 @@ from rs_analysis.splits import CLOSE_TOLERANCE, split_ratio, split_signs
 from rs_domain import (
     BENCHMARK,
     AccountEvent,
+    Clock,
     NoticeFacts,
     NoticeKind,
     PaperSplit,
@@ -160,7 +161,7 @@ async def settle_split(
     symbol: str,
     split: PaperSplit | None,
     through: date | None,
-    now: datetime,
+    clock: Clock,
 ) -> None:
     """Settle what the fresh history of `symbol`, which runs `through` that session, says of it,
     in the caller's transaction, so that it commits with the bars it was worked out from.
@@ -172,6 +173,9 @@ async def settle_split(
     trades = PaperTradeRepository(session)
     splits = PaperSplitRepository(session)
     await trades.lock_accounts()
+    # Read under the lock: a position closed while this waited for it was closed before the split
+    # is recorded, and its time has to say so.
+    now = clock.now()
     hold = (await splits.holds()).get(symbol)
     if split is None and (hold is None or through is None or through < hold.day):
         return
