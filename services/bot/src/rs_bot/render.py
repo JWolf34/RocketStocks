@@ -20,7 +20,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -487,7 +487,7 @@ def price_field(reading: PriceReading | None) -> tuple[str, str]:
     if reading.sessions_behind:
         plural = "" if reading.sessions_behind == 1 else "s"
         lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
-    return f"Price (closed {_day(reading.session)} at {dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
+    return f"Price (closed {day_text(reading.session)} at {dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
 
 
 def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
@@ -504,7 +504,7 @@ def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
         text += "; its normal is no shares at all, so there is no multiple"
     else:
         text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
-    return f"Volume ({_day(reading.session)})", text
+    return f"Volume ({day_text(reading.session)})", text
 
 
 class NoOptions(StrEnum):
@@ -536,7 +536,7 @@ def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
         normal = f"{activity.normal:,.1f}".removesuffix(".0")
         lines.append(f"{traded}, {total / activity.normal:.1f}x its normal {normal}")
     settled = activity.open_interest_session
-    when = "the session before" if settled is None else _day(settled)
+    when = "the session before" if settled is None else day_text(settled)
     interest = activity.open_interest
     lines.append(f"Open interest ({when}): {interest.calls:,} calls, {interest.puts:,} puts")
     lines.append(_priced_in_text(activity.priced_in))
@@ -547,11 +547,11 @@ def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
 
 
 def _options_name(session: date | None) -> str:
-    return "Options" if session is None else f"Options (session of {_day(session)})"
+    return "Options" if session is None else f"Options (session of {day_text(session)})"
 
 
 def _priced_in_text(priced: PricedIn) -> str:
-    by = "" if priced.expiry is None else f" by {_day(priced.expiry)}"
+    by = "" if priced.expiry is None else f" by {day_text(priced.expiry)}"
     match priced.move:
         case NoPricedIn.NO_EXPIRY:
             why = "no expiry at least 7 days out"
@@ -625,14 +625,23 @@ def dollars(price: float | Decimal) -> str:
     return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
 
 
+def cents(amount: Decimal, rounding: str = ROUND_HALF_UP) -> str:
+    """A sum of money to the cent."""
+    return f"${amount.quantize(Decimal('0.01'), rounding=rounding):,.2f}"
+
+
+def share_count(count: int) -> str:
+    return f"{count:,} share" if count == 1 else f"{count:,} shares"
+
+
 def _why(gap: Gap) -> str:
     match gap.why:
         case Missing.TOO_FEW_SESSIONS:
             return "too few sessions stored"
         case Missing.NO_BAR:
-            return f"no bar stored for {_day(gap.day)}"
+            return f"no bar stored for {day_text(gap.day)}"
         case Missing.NO_BENCHMARK_BAR:
-            return f"no {BENCHMARK} bar stored for {_day(gap.day)}"
+            return f"no {BENCHMARK} bar stored for {day_text(gap.day)}"
         case Missing.SUSPECTED_SPLIT:
             return "suspected unadjusted split"
         case Missing.SHORT_MOVE_HISTORY:
@@ -643,7 +652,7 @@ def _why(gap: Gap) -> str:
             return f"it had no typical move against {BENCHMARK}"
 
 
-def _day(day: date | None) -> str:
+def day_text(day: date | None) -> str:
     """A session date as a date, never as timestamp markup."""
     assert day is not None
     return f"{day:%a %b} {day.day}"

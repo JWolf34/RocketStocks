@@ -28,6 +28,13 @@ class TradeState(StrEnum):
     CANCELLED = "cancelled"  # not settled in time; it can never fill
 
 
+class PaperView(StrEnum):
+    """What a member can open to see where paper trading stands."""
+
+    POSITIONS = "positions"
+    LEADERBOARD = "leaderboard"
+
+
 class TradeRefusal(StrEnum):
     MARKET_CLOSED = "market_closed"
     UNKNOWN_STOCK = "unknown_stock"

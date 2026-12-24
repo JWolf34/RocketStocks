@@ -3,11 +3,20 @@
 Money is exact: every amount is a Decimal, and no cash is ever rounded.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, time
 from decimal import Decimal
+from enum import StrEnum
 
-from rs_domain import PaperFill, TradeSide
+from rs_domain import (
+    EASTERN,
+    IntradayReading,
+    PaperFill,
+    StoredDailyBar,
+    TradeSide,
+    eastern_day,
+)
 
 STARTING_CASH = Decimal(10_000)
 
@@ -60,3 +69,108 @@ def account_value(account: Account, prices: Mapping[str, Decimal]) -> Decimal:
 def account_return(value: Decimal) -> Decimal:
     """The return of an account worth `value`, as a fraction of the starting cash."""
     return value / STARTING_CASH - 1
+
+
+class PriceSource(StrEnum):
+    READING = "reading"  # an intraday reading
+    CLOSE = "close"  # a daily close
+    FILL = "fill"  # the player's own fill
+
+
+@dataclass(frozen=True)
+class HeldPrice:
+    """The price a holding is valued at. `day` is its session, and `at` the moment it was
+    true, None for a daily close."""
+
+    amount: Decimal
+    source: PriceSource
+    day: date
+    at: datetime | None
+    old: bool = False  # from an earlier session than the market's latest
+    unstored: bool = False  # no reading or daily close of the stock is stored
+
+
+def held_price(
+    fill: PaperFill,
+    reading: IntradayReading | None,
+    close: StoredDailyBar | None,
+    market_day: date | None,
+) -> HeldPrice:
+    """The latest price of a stock: its latest reading, or its latest daily close when that
+    is of the reading's session or a later one, or the player's latest `fill` of it when
+    that is newer than both."""
+    market: tuple[Decimal, PriceSource, date, datetime | None] | None = None
+    # The vendor's price keeps the digits it was sent with.
+    if reading is not None:
+        day = eastern_day(reading.quote_time)
+        market = (Decimal(str(reading.price)), PriceSource.READING, day, reading.quote_time)
+    if close is not None and (market is None or close.session_date >= market[2]):
+        market = (Decimal(str(close.close)), PriceSource.CLOSE, close.session_date, None)
+    held = market
+    # A close is newer than any fill of its own session; a reading only than the fills before it.
+    if held is None or (eastern_day(fill.traded_at) > held[2] if held[3] is None else fill.traded_at > held[3]):
+        held = (fill.price, PriceSource.FILL, eastern_day(fill.traded_at), fill.traded_at)
+    amount, source, day, at = held
+    old = market_day is not None and day < market_day
+    return HeldPrice(amount, source, day, at, old=old, unstored=market is None)
+
+
+@dataclass(frozen=True)
+class ValuedHolding:
+    symbol: str
+    shares: int
+    average_price: Decimal
+    price: HeldPrice
+
+    @property
+    def value(self) -> Decimal:
+        return self.price.amount * self.shares
+
+    @property
+    def gain(self) -> Decimal:
+        return (self.price.amount - self.average_price) * self.shares
+
+    @property
+    def gain_share(self) -> Decimal:
+        """The gain as a fraction of what the shares cost."""
+        return self.price.amount / self.average_price - 1
+
+
+@dataclass(frozen=True)
+class ValuedAccount:
+    """An account at the latest prices, its holdings the largest first."""
+
+    cash: Decimal
+    value: Decimal
+    holdings: tuple[ValuedHolding, ...]
+
+    @property
+    def oldest_price(self) -> HeldPrice | None:
+        """The oldest price any holding is valued at; a daily close is the last of its session."""
+        return min(
+            (holding.price for holding in self.holdings),
+            key=lambda p: (p.day, time.max if p.at is None else p.at.astimezone(EASTERN).time()),
+            default=None,
+        )
+
+
+def value_account(
+    fills: Sequence[PaperFill],
+    readings: Mapping[str, IntradayReading],
+    closes: Mapping[str, StoredDailyBar],
+    market_day: date | None,
+) -> ValuedAccount:
+    """The account after `fills`, given in the order they were made, with each holding at
+    the price `held_price` picks for it."""
+    account = rebuild_account(fills)
+    latest = {fill.symbol: fill for fill in fills}
+    prices = {
+        symbol: held_price(latest[symbol], readings.get(symbol), closes.get(symbol), market_day)
+        for symbol in account.holdings
+    }
+    holdings = [
+        ValuedHolding(symbol, holding.shares, holding.average_price, prices[symbol])
+        for symbol, holding in account.holdings.items()
+    ]
+    value = account_value(account, {symbol: price.amount for symbol, price in prices.items()})
+    return ValuedAccount(account.cash, value, tuple(sorted(holdings, key=lambda h: (-h.value, h.symbol))))
