@@ -249,9 +249,10 @@ class Outcome(BaseModel):
     kind: str = ""
 
 
-class PostedAlert(BaseModel):
-    """A stock's posted Alert (not a reply) of one Trigger: its Eastern day, the rule
-    version that fired, when it was triggered and when it posted."""
+class Announcement(BaseModel):
+    """A stock's posted Alert, or posted reply, of one Trigger: its Eastern day, the rule
+    version that fired, when it was triggered and when it posted. `fired` holds the
+    sub-rules its payload names (a reply may name none)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -259,6 +260,8 @@ class PostedAlert(BaseModel):
     rule_version: str | None = None
     triggered_at: UtcDatetime
     posted_at: UtcDatetime
+    reply: bool = False
+    fired: tuple[str, ...] = ()
 
 
 # A Track record says "too few cases" below this many Outcomes at a horizon.

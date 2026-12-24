@@ -44,7 +44,7 @@ The Report gains today's price and volume while the market is open, and an optio
 - **Unusual volume** fires at 3x the stock's normal for the time of day or more.
 - **Price move** fires when Unusual volume does and the move since the previous close, less SPY's, is at least 2x the stock's typical daily move as Outcomes define it. Price alone never fires.
 - It judges readings from 30 minutes after the open to the close. The start is a setting.
-- 3x and 2x are starting values. They are tuned on the replay by how many stocks hit, never by Outcomes, so the test below stays honest.
+- 3x and 2x are starting values. They are settled after launch, on the replay, by how many stocks hit and before the launch test's result is looked at, never by Outcomes, so the test below stays honest.
 - Missing or old quotes, too little history and a suspected split never fire. With no typical move or no SPY reading, Unusual volume can still fire, and the price comparison is labelled missing.
 
 ### Selection
@@ -61,8 +61,8 @@ The Report gains today's price and volume while the market is open, and an optio
 - Outcomes keep the next session's open as entry, at 1, 5 and 20 sessions.
 - Volume surge adds a rest-of-day line: from the first reading after the hit to that day's last, less SPY's, shown as the typical move and the share that beat SPY. It has no "x typical", and a hit on the last reading has none.
 - History comes from replaying the rule over the backfilled readings.
-- **Launch test, per kind:** after the hit, the share of cases moving 2x typical or more must exceed the same stocks' ordinary share at one or more of the three horizons, by more than chance (a 95% interval resampled by day).
-- If volume only fails, it is withheld and only price moves post. If both fail, the milestone stops and John decides on the numbers.
+- **Launch test, per kind,** run after launch: Volume surge posts once the curve is measured and the history backfilled, without waiting for it. After the hit, the share of cases moving 2x typical or more must exceed the same stocks' ordinary share at one or more of the three horizons, by more than chance (a 95% interval resampled by day).
+- If volume only fails, it is withheld and only price moves post. If both fail, posting is turned off and John decides on the numbers.
 
 ### Alert
 - Same layout as a Popularity Alert, in descriptive words only:
@@ -102,8 +102,10 @@ Options (session of Mon Dec 21)
 - The priced-in move is the at-the-money call plus put over the stock's price, on the first expiry at least 7 days out. Missing or too-wide quotes give a reason instead.
   7 days count from the chain's session, the stock's price is the one the chain carried, and each contract is priced at the middle of its bid and ask. A leg with no bid, or an ask under its bid, is missing. The quotes are too wide when the two spreads together are more than half of the two middles together. Adjusted (non-standard) contracts are left out.
 - "No listed options" and a chain that could not be fetched are said as such.
-- Past surges becomes **Past hits**, covering both Triggers, each row marked P or V.
-- `/report` shows the Track record of each Trigger and kind that has fired on the stock.
+- Past surges becomes **Past hits**, covering both Triggers: the latest five together, newest first, each marked P or V, with each Trigger's total and since when (Popularity's from its first stored poll, Volume surge's from SPY's first stored reading). The chart marks the past hits of both.
+- A row is marked `*` when its Trigger posted an Alert on the stock that day, and `+` when it posted no Alert but replied in the other Trigger's thread. A posted Alert or reply is listed before the nightly job measures it; any other hit is listed once its first Outcome is measured.
+- A thread Report leaves out the day of its own Alert.
+- `/report` shows the Track record of each Trigger and kind that has fired on the stock, Volume surge's two kinds each on their own.
 
 ### API
 - One new read serves a stock's intraday readings for a date range, following the existing reads: As-of times, origin, and gaps labelled. No hits, Alerts, Outcomes or Track records.
@@ -125,7 +127,8 @@ Options (session of Mon Dec 21)
 Options activity and open-interest Triggers (milestone 6); intraday chains; pre-market and after-hours; price-only hits; per-stock volume curves; Greeks, max pain and IV rank; open-interest changes; an intraday chart; combined Track records for two Triggers; Volume surge data through the API; earnings.
 
 ## Done
-- The probe, the backfill and the launch test are recorded, and Volume surge is posting in the friends' channel. There is no silent period.
+- The probe and the backfill are recorded, and Volume surge is posting in the friends' channel. It launches before its launch test and is tuned afterwards; there is no silent period.
+- After launch, the 3x and 2x values are confirmed or changed on hit counts alone, and then the launch test is run and recorded, with a pass or fail for each kind.
 - Over 10 trading days of posting, no day has more than 6 Alerts, or more than 4 from one Trigger.
 - The options section and the "today" lines read properly on a phone.
 - Stored readings answer whether judging can start 15 minutes after the open.

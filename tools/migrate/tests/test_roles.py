@@ -57,6 +57,7 @@ from rs_persistence import (
 )
 from rs_persistence.testing import migrated_db_url  # noqa: F401
 from rs_query import (
+    announcements,
     chain,
     daily_bars,
     daily_bars_as_of,
@@ -65,7 +66,7 @@ from rs_query import (
     latest_track_records,
     polled_on_day,
     popularity_begins,
-    posted_alerts,
+    readings_begin,
     search_universe,
     settled_open_interest_as_of,
     stock_outcomes,
@@ -604,10 +605,11 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         assert await daily_bars_as_of(s, "AAA", NOW) == ()
         assert [r.horizon for r in await latest_track_records(s, "surge")] == [5]
         assert await stock_outcomes(s, "surge", "1", "AAA") == []
-        assert await posted_alerts(s, "surge", "AAA") != []
+        assert await announcements(s, "surge", "AAA") != []
         assert await popularity_begins(s, NOW) == NOW
         assert await latest_reading(s, "AAA", NOW) == reading
         assert await polled_on_day(s, NOW)
+        assert await readings_begin(s, NOW) is None  # SPY has none here
 
     # serve: its read, over a hypertable chunk created after the grants.
     bar = StoredDailyBar(

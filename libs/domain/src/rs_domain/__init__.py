@@ -26,6 +26,7 @@ from rs_domain.models import (
     TOO_FEW_CASES_BELOW,
     VOLUME_SURGE,
     Alert,
+    Announcement,
     AuthRequestState,
     BackfillStatus,
     Candidate,
@@ -36,7 +37,6 @@ from rs_domain.models import (
     Outcome,
     PopularityOrigin,
     PopularitySnapshot,
-    PostedAlert,
     ReadingOrigin,
     SchwabAuthRequest,
     StoredDailyBar,
@@ -55,6 +55,7 @@ from rs_domain.payloads import (
     SurgeFacts,
     VolumeSurgeFigures,
     VolumeSurgePayload,
+    fired_rules,
 )
 from rs_domain.ports import Clock, TradingCalendar
 from rs_domain.universe import (
@@ -76,6 +77,7 @@ __all__ = [
     "POPULARITY_SURGE",
     "VOLUME_SURGE",
     "Alert",
+    "Announcement",
     "PopularitySurgePayload",
     "AuthRequestState",
     "BackfillStatus",
@@ -103,7 +105,6 @@ __all__ = [
     "PopularityOrigin",
     "PopularitySnapshot",
     "ReadingOrigin",
-    "PostedAlert",
     "PriceMoveFact",
     "SchwabAuthRequest",
     "StoredDailyBar",
@@ -121,5 +122,6 @@ __all__ = [
     "VolumeKind",
     "eastern_day",
     "eastern_day_start",
+    "fired_rules",
     "session_marks",
 ]

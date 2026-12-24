@@ -287,7 +287,7 @@ def _test_table(compared: dict[VolumeKind, dict[int, Comparison]]) -> list[str]:
         passed[kind] = any(found.passed for found in horizons.values())
         lines.append(f"  {KIND_NAMES[kind]}: {'PASS' if passed[kind] else 'FAIL'}")
     if not any(passed.values()):
-        lines += ["", "Both kinds fail: the milestone stops until the numbers are decided on."]
+        lines += ["", "Both kinds fail: turn posting off until the numbers are decided on."]
     elif not passed[VolumeKind.VOLUME_ONLY]:
         lines += ["", "Volume only fails: withhold it, and only price moves post."]
     return lines

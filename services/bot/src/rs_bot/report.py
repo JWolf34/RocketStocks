@@ -3,8 +3,8 @@
 `build_report` reads nothing newer than its as-of time and answers with a finished
 `Report`, which every way of sending takes as it is. Each section reads for itself, so
 one that fails is logged, counted and says so while the others still show. The chart is
-read and drawn the same way: without it the text says it is unavailable. The past surges
-are read once for their section, the chart's marks and the Track record.
+read and drawn the same way: without it the text says it is unavailable. The past hits of
+both Triggers are read once for their section, the chart's marks and the Track records.
 
 Price and Volume each add a line on the session under way, from the latest intraday reading
 at or before the as-of time: from the first mark of a session until that session's daily bar
@@ -32,6 +32,12 @@ from rs_analysis.intraday import (
     volume_today,
 )
 from rs_analysis.options import NoOpenInterest, options_activity
+from rs_analysis.past_hits import (
+    TRACK_RECORD_KINDS,
+    PastHit,
+    announced_kinds,
+    past_hits,
+)
 from rs_analysis.popularity import (
     ChartData,
     chart_data,
@@ -45,14 +51,13 @@ from rs_analysis.price import (
     price_reading,
     volume_reading,
 )
-from rs_analysis.surges import Surge, past_surges
 from rs_bot.render import (
     NoOptions,
     Report,
     no_options_field,
     no_reading_line,
     options_field,
-    past_surges_field,
+    past_hits_field,
     popularity_field,
     price_field,
     price_today_line,
@@ -65,6 +70,7 @@ from rs_bot.render import (
 from rs_domain import (
     BENCHMARK,
     POPULARITY_SURGE,
+    VOLUME_SURGE,
     FetchStatus,
     IntradayReading,
     OpenInterest,
@@ -76,6 +82,7 @@ from rs_domain import (
     session_marks,
 )
 from rs_query import (
+    announcements,
     chain,
     daily_bars_as_of,
     daily_mentions,
@@ -87,7 +94,7 @@ from rs_query import (
     polled_on_day,
     popularity_begins,
     popularity_window,
-    posted_alerts,
+    readings_begin,
     security_name,
     settled_open_interest_as_of,
     stock_outcomes,
@@ -267,42 +274,66 @@ async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Fiel
     return options_field(day, activity)
 
 
+# Each Trigger and when its stored data begins, in the order a Report names them.
+_FOLLOWED: tuple[tuple[str, Callable[[AsyncSession, datetime], Awaitable[datetime | None]]], ...] = (
+    (POPULARITY_SURGE, popularity_begins),
+    (VOLUME_SURGE, readings_begin),
+)
+
+
 @dataclass(frozen=True)
 class _History:
-    """A stock's past surges, newest first, and what the sections using them also show."""
+    """A stock's past hits, newest first, and what the sections using them also show."""
 
-    surges: tuple[Surge, ...]
-    records: list[TrackRecord]
-    # A posted Alert or a measured case exists, of whatever rule version.
-    fired: bool
-    popularity_since: datetime | None
+    hits: tuple[PastHit, ...]
+    # The Trigger, kind and Track record of each kind that has fired on the stock.
+    records: list[tuple[str, str, list[TrackRecord]]]
+    since: dict[str, datetime | None]
 
 
 async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> _History:
-    records = await latest_track_records(session, POPULARITY_SURGE)
-    measured = records[0] if records else None  # one run writes every horizon
-    outcomes = (
-        [] if measured is None else await stock_outcomes(session, POPULARITY_SURGE, measured.rule_version, symbol)
-    )
-    alerts = await posted_alerts(session, POPULARITY_SURGE, symbol)
-    days = [outcome.day for outcome in outcomes] + [alert.day for alert in alerts]
+    read = []
+    for trigger, _ in _FOLLOWED:
+        records = {kind: await latest_track_records(session, trigger, kind) for kind in TRACK_RECORD_KINDS[trigger]}
+        # One run writes every kind and horizon.
+        measured = next((rows[0] for rows in records.values() if rows), None)
+        outcomes = [] if measured is None else await stock_outcomes(session, trigger, measured.rule_version, symbol)
+        read.append((trigger, records, measured, outcomes, await announcements(session, trigger, symbol)))
+    days = [outcome.day for *_, outcomes, _ in read for outcome in outcomes]
+    days += [found.day for *_, announced in read for found in announced]
     benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=min(days)) if days else ()
-    # The benchmark's cases are never measured, so no measurement's version applies to its Alerts.
-    version_of = None if symbol == BENCHMARK else measured
-    surges = past_surges(outcomes, alerts, benchmark, measured=version_of, as_of=as_of)
-    fired = bool(surges) or any(alert.posted_at <= as_of for alert in alerts)
-    return _History(surges, records, fired, await popularity_begins(session, as_of))
+
+    hits: list[PastHit] = []
+    fired_records: list[tuple[str, str, list[TrackRecord]]] = []
+    for trigger, records, measured, outcomes, announced in read:
+        found = past_hits(
+            trigger,
+            outcomes,
+            announced,
+            benchmark,
+            # The benchmark's cases are never measured, so no measurement's version applies to its Alerts.
+            measured=None if symbol == BENCHMARK else measured,
+            as_of=as_of,
+        )
+        hits.extend(found)
+        # A day's case has one kind, and an Alert or reply that does not time it still says its own kind fired,
+        # as does one of a version older than the measured one.
+        fired = {hit.kind for hit in found} | announced_kinds(trigger, announced, as_of)
+        fired_records.extend((trigger, kind, rows) for kind, rows in records.items() if kind in fired)
+    hits.sort(key=lambda hit: (hit.day, hit.case_at), reverse=True)
+    since = {trigger: await begins(session, as_of) for trigger, begins in _FOLLOWED}
+    return _History(tuple(hits), fired_records, since)
 
 
 async def _chart_data(
-    session: AsyncSession, symbol: str, as_of: datetime, surges: tuple[Surge, ...]
+    session: AsyncSession, symbol: str, as_of: datetime, hits: tuple[PastHit, ...]
 ) -> ChartData:
     last = eastern_day(as_of)
     first = chart_start(last)
     highs = await daily_mentions(session, symbol, first, as_of)
     stock = await daily_bars_as_of(session, symbol, as_of, since=first)
     benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=first)
-    return chart_data(last, highs, stock, benchmark, surges)
+    return chart_data(last, highs, stock, benchmark, hits)
 
 
 async def build_report(
@@ -316,8 +347,8 @@ async def build_report(
     footer: str | None = None,
 ) -> Report:
     """`at_alert` (the price saved with an Alert) and `footer` are a thread Report's own.
-    One with `at_alert` also leaves out the Track record, which the Alert shows, and the
-    Alert's own day from the past surges."""
+    One with `at_alert` also leaves out the Track records, as the Alert shows its own, and the
+    Alert's own day from the past hits."""
 
     def failed(what: str) -> None:
         """Log and count one part that could not be read or drawn; call while handling it."""
@@ -346,28 +377,26 @@ async def build_report(
         except Exception:
             failed(f"read the {title} section")
             fields.append(unreadable_field(title))
-    surges: tuple[Surge, ...] = ()
+    hits: tuple[PastHit, ...] = ()
     try:
         async with session_factory() as session:
             history = await _history(session, symbol, as_of)
-        surges = history.surges
+        hits = history.hits
         if at_alert is not None:
-            # One Alert a day, so the as-of day's case is the Alert's own.
-            surges = tuple(surge for surge in surges if surge.day != eastern_day(as_of))
-        sections = [
-            past_surges_field(surges, history.popularity_since, as_of, is_benchmark=symbol == BENCHMARK)
-        ]
-        if at_alert is None and history.fired:
-            sections.append(track_record_field(POPULARITY_SURGE, history.records))
+            # One Alert a day, so what the as-of day holds is the Alert's own.
+            hits = tuple(hit for hit in hits if hit.day != eastern_day(as_of))
+        sections = [past_hits_field(hits, history.since, as_of, is_benchmark=symbol == BENCHMARK)]
+        if at_alert is None:
+            sections.extend(track_record_field(trigger, rows, kind) for trigger, kind, rows in history.records)
         fields.extend(sections)
     except Exception:
-        failed("read the Past surges section")
-        fields.append(unreadable_field("Past surges"))
+        failed("read the Past hits section")
+        fields.append(unreadable_field("Past hits"))
         if at_alert is None:
             fields.append(unreadable_field("Track record"))
     try:
         async with session_factory() as session:
-            data = await _chart_data(session, symbol, as_of, surges)
+            data = await _chart_data(session, symbol, as_of, hits)
         # Drawn with the session closed: renders queue for each other.
         return await asyncio.to_thread(render_report, symbol, name, fields, chart=data, footer=footer)
     except Exception:

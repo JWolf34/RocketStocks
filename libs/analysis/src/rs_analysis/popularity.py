@@ -10,8 +10,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from rs_analysis.past_hits import PastHit
 from rs_analysis.popularity_score import baseline, readings_over
-from rs_analysis.surges import Surge
 from rs_domain import StoredDailyBar
 
 # Calendar days the chart covers, the last of them included: three months.
@@ -45,11 +45,11 @@ class MentionDay:
 @dataclass(frozen=True)
 class ChartData:
     """What a chart draws: every day of its range, the closing price of every session
-    in it, None where the stock has no bar for that session, and the past surges in it."""
+    in it, None where the stock has no bar for that session, and the past hits in it."""
 
     days: tuple[MentionDay, ...]
     closes: tuple[tuple[date, float | None], ...]
-    surges: tuple[Surge, ...] = ()
+    hits: tuple[PastHit, ...] = ()
 
 
 def chart_start(last: date) -> date:
@@ -61,7 +61,7 @@ def chart_data(
     highs: Mapping[date, int],
     stock: Sequence[StoredDailyBar],
     benchmark: Sequence[StoredDailyBar],
-    surges: Sequence[Surge] = (),
+    hits: Sequence[PastHit] = (),
 ) -> ChartData:
     """The chart ending on `last`. `highs` holds the stock's highest mention reading on
     each day that had any poll. The benchmark's bars say which sessions there were."""
@@ -75,5 +75,5 @@ def chart_data(
     return ChartData(
         days,
         tuple((day, closes.get(day)) for day in sessions if first <= day <= last),
-        tuple(surge for surge in surges if first <= surge.day <= last),
+        tuple(hit for hit in hits if first <= hit.day <= last),
     )
