@@ -327,6 +327,25 @@ async def test_a_price_a_split_ratio_from_the_previous_close_is_labelled(session
     assert {(row.previous_close, row.suspected_split) for row in stored} == {(40.0, True)}
 
 
+@pytest.mark.parametrize("daily_close", [2.5, 500.0])
+async def test_bars_on_another_basis_at_a_ratio_not_searched_for_are_labelled(session_factory, seed, run, daily_close):
+    # An 8-for-1 or a 1-for-25 since: the daily bars adjusted, the five-minute bars not.
+    await seed("AAA", closes={"AAA": {HALF_DAY: daily_close, MONDAY: daily_close}})
+
+    report = await run(market({"AAA": session(HALF_DAY, 20.0) + session(MONDAY, 20.0)}))
+
+    assert {row.suspected_split for row in await readings(session_factory, "AAA")} == {True}
+    assert report.suspected_splits == 2
+
+
+async def test_a_daily_close_a_little_off_the_bars_is_not_a_split(session_factory, seed, run):
+    await seed("AAA", closes={"AAA": {HALF_DAY: 22.0, MONDAY: 22.0}})
+
+    report = await run(market({"AAA": session(HALF_DAY, 20.0) + session(MONDAY, 20.0)}))
+
+    assert report.suspected_splits == 0
+
+
 async def test_an_empty_stock_is_not_asked_again_for_a_week(session_factory, seed, run):
     await seed("AAA", "GONE", "ODD")
     schwab = market()
