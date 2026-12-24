@@ -39,13 +39,16 @@ class Verdict(StrEnum):
     OVER_BUDGET = "over_budget"
     REPEAT = "repeat"
     STALE = "stale"
+    # The hit's Trigger is not set to post.
+    WITHHELD = "withheld"
 
 
 # The stock every excess move is measured against.
 BENCHMARK = "SPY"
 
-# The one Trigger so far, by the name stored on its Alerts, candidates and Outcomes.
+# The Triggers, by the name stored on their Alerts, candidates and Outcomes.
 POPULARITY_SURGE = "popularity_surge"
+VOLUME_SURGE = "volume_surge"
 
 # After an outage, an Alert or reply older than this (from its hit) is recorded as stale and
 # never posted. The bot enforces it; the Outcomes job reads it to know a row can no longer post.

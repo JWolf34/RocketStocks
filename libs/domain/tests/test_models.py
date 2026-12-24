@@ -109,8 +109,9 @@ class TestCandidate:
         )
         assert candidate.alert_id is None
 
-    def test_verdicts_are_the_six_the_selector_can_give(self):
-        assert [v.value for v in Verdict] == ["posted", "reply", "below_bar", "over_budget", "repeat", "stale"]
+    def test_verdicts_are_the_selectors_six_and_withheld(self):
+        verdicts = ["posted", "reply", "below_bar", "over_budget", "repeat", "stale", "withheld"]
+        assert [v.value for v in Verdict] == verdicts
 
     def test_rejects_naive_times(self):
         with pytest.raises(ValidationError, match="naive"):

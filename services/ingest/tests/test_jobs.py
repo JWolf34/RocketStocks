@@ -135,6 +135,14 @@ async def test_the_intraday_poll_is_a_quarter_hourly_schwab_job_that_never_catch
     assert job.time_limit < timedelta(minutes=15)
 
 
+async def test_volume_surge_is_judged_every_minute_in_a_job_of_its_own(session_factory):
+    job = _job(session_factory, "volume_surge")
+
+    assert job.schedule == Every(1)
+    assert job.needs_schwab is False
+    assert job.time_limit == timedelta(minutes=10)
+
+
 async def test_a_run_uses_the_client_current_at_run_time_not_registration_time(session_factory):
     old, rebuilt = RecordingClient(), RecordingClient()
     session = SwappableSession(old)
@@ -221,6 +229,7 @@ async def test_these_are_all_the_scheduled_jobs_and_none_snapshots_earnings(sess
         "universe_snapshot",
         "popularity_poll",
         "intraday_poll",
+        "volume_surge",
     }
 
 

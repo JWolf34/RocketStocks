@@ -5,7 +5,7 @@ the record of symbols it cannot price."""
 from collections.abc import Collection, Sequence
 from datetime import UTC, date, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,6 +63,29 @@ class DailyBarRepository:
             .order_by(DailyBarRow.session_date)
         )
         return [daily_bar_from_row(row) for row in rows]
+
+    async def list_many(
+        self, symbols: Collection[str], start: date, end: date
+    ) -> dict[str, list[StoredDailyBar]]:
+        """The bars of `symbols` with session_date in [start, end], oldest first; a symbol
+        with none is absent."""
+        # The dates go into the SQL itself. Left as parameters, the plan PostgreSQL keeps for a
+        # prepared statement guesses the range holds almost nothing and filters a whole chunk
+        # by date for every batch of symbols.
+        since, until = (literal(day, literal_execute=True) for day in (start, end))
+        rows = await self._session.execute(
+            select(*DailyBarRow.__table__.columns)
+            .where(
+                DailyBarRow.symbol.in_(symbols),
+                DailyBarRow.session_date >= since,
+                DailyBarRow.session_date <= until,
+            )
+            .order_by(DailyBarRow.symbol, DailyBarRow.session_date)
+        )
+        bars: dict[str, list[StoredDailyBar]] = {}
+        for row in rows.mappings():
+            bars.setdefault(row["symbol"], []).append(StoredDailyBar.model_validate(dict(row)))
+        return bars
 
     async def latest_session_dates(self, symbols: Collection[str]) -> dict[str, date]:
         """Newest stored session_date per symbol; symbols with no bars are absent."""

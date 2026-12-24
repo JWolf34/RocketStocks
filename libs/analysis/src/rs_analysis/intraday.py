@@ -72,13 +72,12 @@ def price_today(
     return PriceToday(_change(reading), against)
 
 
-def _restated(reading: IntradayReading, stock: Sequence[StoredDailyBar], previous_session: date) -> bool:
-    """Whether the reading's previous close and the stored bar of that session differ by a
+def restated(reading: IntradayReading, stored_close: float | None) -> bool:
+    """Whether the reading's previous close and the stored close of that session differ by a
     split ratio: a split since the bars were stored, which their volumes do not know of."""
-    stored = next((bar.close for bar in stock if bar.session_date == previous_session), None)
-    if stored is None or reading.previous_close is None:
+    if stored_close is None or reading.previous_close is None:
         return False
-    return split_factor(stored, reading.previous_close) is not None
+    return split_factor(stored_close, reading.previous_close) is not None
 
 
 def volume_today(
@@ -93,7 +92,8 @@ def volume_today(
 ) -> VolumeToday:
     """The reading's volume so far against its normal by then. `day` is the reading's session
     and `elapsed` the share of it that had passed at the reading."""
-    if reading.suspected_split or _restated(reading, stock, previous_session):
+    stored = next((bar.close for bar in stock if bar.session_date == previous_session), None)
+    if reading.suspected_split or restated(reading, stored):
         return VolumeToday(reading.volume, Gap(Missing.SUSPECTED_SPLIT))
     normal = normal_volume_before(stock, benchmark, day)
     if not isinstance(normal, Gap):

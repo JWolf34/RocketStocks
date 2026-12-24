@@ -611,6 +611,26 @@ Read today's polls:
 psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, failed, completed_at - polled_at AS took FROM intraday_poll WHERE (polled_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date ORDER BY 1"
 ```
 
+### Volume surge hits
+
+The `volume_surge` job runs every minute and judges the live readings of each poll stored since its last run, from 30 minutes after the open to the close.
+Each hit is a `candidate` with `trigger` `volume_surge`; `inputs` holds the sub-rules that fired (`unusual_volume`, `price_move`) and the values it was judged on, and `price_missing` says why a price was not compared.
+This version posts none of them: every hit has the verdict `withheld`, and Popularity's Alerts, budget and bar are unaffected.
+It judges nothing until the measured volume curve is in the code (`VOLUME_CURVE`, see "The volume probe"), and the log says so once after each start.
+
+The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30) and `RS_INGEST_VOLUME_SURGE_POSTING` (`false`); restart ingest after changing one.
+The multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move) are not settings.
+
+`strength` ranks a hit against the rule replayed over the readings, live and backfilled, of the 30 days before.
+A day counts when SPY has a reading at half of its 15-minute marks or more.
+With fewer than 7 counted days, or no hit in the replayed days, hits are stored with no strength and Ops hears `Volume surge ranking is failing` once.
+The replayed days are kept in memory, so restart ingest after a backfill or a fill of the daily bars has finished.
+
+Count today's hits:
+```
+psql -c "SELECT hit_at AT TIME ZONE 'America/New_York' AS mark, count(*), count(*) FILTER (WHERE inputs->'fired' ? 'price_move') AS price_moves, count(strength) AS ranked FROM candidate WHERE trigger = 'volume_surge' AND day = (now() AT TIME ZONE 'America/New_York')::date GROUP BY 1 ORDER BY 1"
+```
+
 ### Backfill the intraday readings
 
 The backfill fills past readings from Schwab's five-minute bars, about 207 days or roughly 140 sessions, for every listing of the latest Universe and SPY.
