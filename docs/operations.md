@@ -639,6 +639,16 @@ An Alert stored but not yet sent by the bot still posts, within an hour of its h
 
 It judges nothing until the measured volume curve is in the code (`VOLUME_CURVE`, see "The volume probe"), and the log says so once after each start.
 
+To launch, in this order:
+
+1. Deploy the build that holds the measured volume curve, with posting off.
+2. Run the backfill to the end (see "Backfill the intraday readings"), then `$COMPOSE restart ingest`.
+   Hits cannot be ranked, so none posts, without readings on at least 7 of the last 30 days.
+3. Check that new hits have a strength (the query under "Count today's hits").
+4. Create and map the Volume surge role, then set `RS_INGEST_VOLUME_SURGE_POSTING=true` and `$COMPOSE up -d ingest`.
+
+Volume surge launches before its launch test and is tuned afterwards (see "Volume surge Track records and the launch test").
+
 The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30), `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing one, `$COMPOSE up -d ingest`.
 The multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move) are not settings.
 
@@ -661,12 +671,14 @@ A reply never times a case: a hit announced only as a reply on the other Trigger
 Each row also holds the rest of the day: from the first reading after the case to that day's last, less SPY's (`rest_of_day_cases`, `rest_of_day_median_excess`, `rest_of_day_share_beating`).
 The job judges by the price, dollar volume and start settings above, so a changed one reaches the Track record at the next run.
 The two posting settings do not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so they can change those: with volume only withheld, a later price move that posts makes it a price-move case.
+A Volume surge Alert shows the Track record of its own kind with the rest-of-day line, and a Report shows each kind that has fired on the stock.
 
 The launch test says whether each kind is worth posting.
-Run it after the backfill has finished, outside the evening sweep and market hours (it reads every stored reading and takes minutes).
+It is run after launch, not before: posting is already on while the multiples are settled and the test is run.
+Run it outside the evening sweep and market hours (it reads every stored reading, takes minutes and needs about 2.5 GB of free memory).
 It reads only, and names no stock, so its output can be pasted into an issue.
 
-1. Settle the multiples first, on hit counts alone:
+1. Settle the multiples first, on hit counts alone and before looking at the test's result:
    ```
    $COMPOSE exec ingest python -m rs_ingest.tools.volume_launch_test --hits-only
    ```
@@ -676,7 +688,8 @@ It reads only, and names no stock, so its output can be pasted into an issue.
 2. Then run it without `--hits-only`.
    It adds, per kind and for 1, 5 and 20 sessions, the share of cases that moved 2x the stock's typical move or more, the same stocks' ordinary share, and the 95% interval of the difference, resampled by day.
    A kind passes when the interval is wholly above zero at one horizon or more; a horizon with fewer than 30 cases, or with cases on one day only, cannot pass.
-   If volume only fails, set `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false`, so only price moves post; if both fail, the milestone stops.
+   If volume only fails, set `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false` and `$COMPOSE up -d ingest`, so only price moves post.
+   If both fail, turn posting off (see "Volume surge") and decide on the numbers.
 
 ### Backfill the intraday readings
 

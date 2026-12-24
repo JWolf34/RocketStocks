@@ -568,7 +568,7 @@ def _volume(figures=None) -> PendingAlert:
 
 
 def test_a_volume_only_alert_follows_the_layout():
-    embed = render(_volume(), _track_record())
+    embed = render(_volume())
 
     assert embed.title == "ABCD · Volume surge"
     assert embed.description == (
@@ -580,12 +580,47 @@ def test_a_volume_only_alert_follows_the_layout():
             f"Trigger: Volume surge v1\n- Unusual volume: 2.1M shares by <t:{at}:t> vs a normal 340.0K"
         ),
         "Price": f"$20.14, +0.4% today (SPY +0.2%)\nAs of <t:{at}:f> (<t:{at}:R>)",
-        # Never another Trigger's numbers.
-        "Track record": "(volume only) Not shown yet.",
+        "Track record": "(volume only)\nNot measured yet for this Trigger version.",
         "Next Catalyst": "Earnings on Feb 4, 2027, estimated",
     }
     assert embed.footer.text == "alert #44 | volume_surge v1"
     _assert_within_discord_limits(embed)
+
+
+def _volume_record(kind: str = "volume_only", *, outcomes: int = 45, rest: int = 120) -> list[TrackRecord]:
+    update = {
+        "trigger": "volume_surge", "rule_version": "1", "kind": kind, "rest_of_day_cases": rest,
+        "rest_of_day_median_excess": 0.004 if rest else None, "rest_of_day_share_beating": 0.55 if rest else None,
+    }
+    return [record.model_copy(update=update) for record in _track_record(outcomes)]
+
+
+@pytest.mark.parametrize(("price_move", "label"), [(False, "volume only"), (True, "volume with a price move")])
+def test_a_volume_alert_shows_the_track_record_of_its_kind_with_the_rest_of_the_day(price_move, label):
+    pending = _volume(volume_figures(price_move=price_move))
+
+    embed = render(pending, _volume_record("price_move" if price_move else "volume_only"))
+
+    lines = _fields(embed)["Track record"].split("\n")
+    assert lines[0] == f"({label})"
+    assert re.fullmatch(r"\d+ cases, \d+ live \(the rest replayed from history\)", lines[1])
+    assert lines[2] == "Rest of that day: median +0.4% vs SPY, 55% beat it (120 cases)"
+    table = lines[lines.index("```") + 1 : lines.index("```", lines.index("```") + 1)]
+    assert table[0].split() == ["1d", "5d", "20d"] and max(len(row) for row in table) <= 32
+    _assert_within_discord_limits(embed)
+    assert not any(field.value.endswith("...") for field in embed.fields)
+
+
+@pytest.mark.parametrize("rest", [0, 29])
+def test_a_volume_track_record_says_too_few_cases_below_thirty(rest):
+    text = _fields(render(_volume(), _volume_record(outcomes=29, rest=rest)))["Track record"]
+
+    assert f"Rest of that day: too few cases ({rest} cases, 30 needed)" in text
+    assert "1d: too few cases (29 Outcomes, 30 needed)" in text and "```" not in text
+
+
+def test_a_popularity_track_record_has_no_rest_of_day_line():
+    assert "Rest of that day" not in _fields(render(_pending(), _track_record()))["Track record"]
 
 
 def test_an_alert_with_a_price_move_says_how_far_and_against_spy():
@@ -594,7 +629,7 @@ def test_an_alert_with_a_price_move_says_how_far_and_against_spy():
     assert embed.description.endswith("while its price is up 7.1%.")
     fields = _fields(embed)
     assert fields["Why it fired"].endswith("\n- Price move: +6.9% against SPY, 2.3x its typical daily move")
-    assert fields["Track record"] == "(volume with a price move) Not shown yet."
+    assert fields["Track record"] == "(volume with a price move)\nNot measured yet for this Trigger version."
 
 
 @pytest.mark.parametrize(

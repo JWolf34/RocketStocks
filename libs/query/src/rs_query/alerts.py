@@ -3,19 +3,30 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rs_domain import Delivery, PostedAlert
+from rs_domain import Announcement, Delivery, fired_rules
 from rs_persistence import AlertRow
 
 
-async def posted_alerts(session: AsyncSession, trigger: str, symbol: str) -> list[PostedAlert]:
-    """A stock's posted Alerts (not replies) of one Trigger, every rule version."""
+async def announcements(session: AsyncSession, trigger: str, symbol: str) -> list[Announcement]:
+    """A stock's posted Alerts and replies of one Trigger, every rule version."""
     rows = await session.scalars(
         select(AlertRow).where(
             AlertRow.trigger == trigger,
             AlertRow.symbol == symbol,
-            AlertRow.reply_to.is_(None),
             AlertRow.delivery == Delivery.POSTED,
             AlertRow.posted_at.is_not(None),
         )
     )
-    return [PostedAlert.model_validate(row, from_attributes=True) for row in rows]
+    return [
+        Announcement.model_validate(
+            {
+                "day": row.day,
+                "rule_version": row.rule_version,
+                "triggered_at": row.triggered_at,
+                "posted_at": row.posted_at,
+                "reply": row.reply_to is not None,
+                "fired": fired_rules(row.payload),
+            }
+        )
+        for row in rows
+    ]

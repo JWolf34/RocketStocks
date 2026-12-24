@@ -34,6 +34,7 @@ from typing import Protocol
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from rs_analysis.volume_surge import volume_kind
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
 from rs_bot.pings import GuildRoles, GuildUnavailable
@@ -43,11 +44,13 @@ from rs_bot.retry_gate import RetryGate
 from rs_domain import (
     ALERT_STALE_AFTER,
     POPULARITY_SURGE,
+    VOLUME_SURGE,
     Alert,
     Clock,
     Delivery,
     TrackRecord,
     TradingCalendar,
+    fired_rules,
 )
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
 from rs_persistence import (
@@ -146,18 +149,22 @@ class SweepWorker:
         self,
         session: AsyncSession,
         item: PendingAlert,
-        cache: dict[tuple[str, str], tuple[list[TrackRecord], bool]],
+        cache: dict[tuple[str, str, str], tuple[list[TrackRecord], bool]],
     ) -> tuple[list[TrackRecord], bool]:
-        """(track record rows, read failed), read once per rule version per sweep."""
+        """(track record rows, read failed), read once per rule version and kind per sweep.
+        A reply shows none."""
         alert = item.alert
-        if alert.trigger != POPULARITY_SURGE or alert.rule_version is None:
+        if alert.reply_to is not None or alert.rule_version is None:
             return [], False
-        key = (alert.trigger, alert.rule_version)
+        if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
+            return [], False
+        kind = volume_kind(fired_rules(alert.payload)) if alert.trigger == VOLUME_SURGE else ""
+        key = (alert.trigger, alert.rule_version, kind)
         if key not in cache:
             try:
                 cache[key] = (await track_records(session, *key), False)
             except Exception:
-                logger.exception("track record read failed for %s v%s", *key)
+                logger.exception("track record read failed for %s v%s %s", *key)
                 await session.rollback()
                 cache[key] = ([], True)
         return cache[key]
@@ -169,7 +176,7 @@ class SweepWorker:
         async with self._session_factory() as session:
             repo = AlertRepository(session)
             pending = await repo.list_undelivered(self._max_attempts)
-            track_record_cache: dict[tuple[str, str], tuple[list[TrackRecord], bool]] = {}
+            track_record_cache: dict[tuple[str, str, str], tuple[list[TrackRecord], bool]] = {}
             for item in pending:
                 if self._stopping.is_set():
                     break
@@ -193,7 +200,7 @@ class SweepWorker:
         session: AsyncSession,
         repo: AlertRepository,
         item: PendingAlert,
-        track_record_cache: dict[tuple[str, str], tuple[list[TrackRecord], bool]],
+        track_record_cache: dict[tuple[str, str, str], tuple[list[TrackRecord], bool]],
     ) -> None:
         alert = item.alert
         # A reply goes where its Alert stands now, which may have changed earlier this sweep.

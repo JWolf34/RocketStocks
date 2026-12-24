@@ -18,7 +18,7 @@ from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_nonce
 from rs_bot.render import CHART_UNAVAILABLE, report_marker
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert
+from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert, volume_figures
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_bot.tools.stage_alert import stage
@@ -34,6 +34,7 @@ from rs_domain import (
     ReadingOrigin,
     StoredDailyBar,
     SurgeFacts,
+    TrackRecord,
 )
 from rs_observability import HealthTracker, Source
 from rs_persistence import (
@@ -43,6 +44,7 @@ from rs_persistence import (
     PopularityRepository,
     ReportDeliveryRepository,
     ReportDeliveryRow,
+    TrackRecordRepository,
 )
 from rs_sources.calendar import ExchangeCalendar
 
@@ -366,7 +368,7 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
         "Price": "No daily bars are stored for this stock.",
         "Volume": "No daily bars are stored for this stock.",
         "Options": "No options chain is stored for this stock.",
-        "Past surges": "No past surge is stored.",
+        "Past hits": "P Popularity surge: none stored\nV Volume surge: none stored",
     }
 
 
@@ -393,11 +395,66 @@ async def test_a_thread_report_leaves_out_its_own_alert_and_the_track_record(ses
     (report,) = fake.reports
     fields = {f.name: f.value for f in report.embed.fields}
     assert [name for name in fields if name.startswith("Track record")] == []
-    name = "Past surges (1, moves vs SPY after each)"
-    rows = fields[name].split("\n")[2:-2]
-    assert [row.split()[:3] for row in rows] == [[f"{earlier:%b}", str(earlier.day), "*"]]
+    name = "Past hits (moves vs SPY after each)"
+    rows = fields[name].split("\n")[4:-2]
+    assert [row.split()[:4] for row in rows] == [["P", f"{earlier:%b}", str(earlier.day), "*"]]
     (data,) = drawn
-    assert [(surge.day, surge.posted) for surge in data.surges] == [(earlier.date(), True)]
+    assert [(hit.day, hit.posted) for hit in data.hits] == [(earlier.date(), True)]
+
+
+async def test_a_thread_report_shows_another_triggers_hit_from_an_earlier_day(session_factory):
+    earlier = HIT - timedelta(days=4)
+    (old,) = await _insert(session_factory, _surge_alert().model_copy(update={"symbol": "ABCD", "triggered_at": earlier}))
+    async with session_factory() as s:
+        await AlertRepository(s).mark_posted(old, 9, earlier)
+        await s.execute(text("DELETE FROM report_delivery"))
+        await s.commit()
+    await _insert(session_factory, volume_alert())
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=5))).sweep()
+
+    (report,) = fake.reports
+    fields = {f.name: f.value for f in report.embed.fields}
+    assert [name for name in fields if name.startswith("Track record")] == []
+    lines = fields["Past hits (moves vs SPY after each)"].split("\n")
+    # Its own Alert's case is left out, so Volume surge has none.
+    assert lines[0].startswith("P Popularity surge: 1")
+    assert lines[1].startswith("V Volume surge: none")
+    assert [line.split()[:4] for line in lines[4:-2]] == [["P", f"{earlier:%b}", str(earlier.day), "*"]]
+
+
+@pytest.mark.parametrize(("price_move", "label"), [(False, "volume only"), (True, "volume with a price move")])
+async def test_a_volume_surge_alert_posts_with_the_track_record_of_its_kind(session_factory, price_move, label):
+    async with session_factory() as s:
+        await TrackRecordRepository(s).upsert(
+            [
+                TrackRecord(
+                    trigger=trigger, rule_version="1", kind=kind, horizon=horizon, computed_at=HIT - timedelta(days=1),
+                    cases=cases, live_cases=3, outcomes=cases, median_excess=0.01, rest_of_day_cases=cases,
+                    rest_of_day_median_excess=0.002, rest_of_day_share_beating=0.6,
+                )
+                for trigger, kind, cases in (
+                    ("volume_surge", "volume_only", 41), ("volume_surge", "price_move", 57),
+                    ("popularity_surge", "", 99),
+                )
+                for horizon in (1, 5, 20)
+            ]
+        )
+        await s.commit()
+    await _insert(session_factory, volume_alert(volume_figures(price_move=price_move)))
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=5))).sweep()
+
+    (message,) = [m for m in fake.history if m.where == 0]
+    shown = next(f.value for f in message.embed.fields if f.name == "Track record").split("\n")
+    count = 57 if price_move else 41
+    assert shown[:3] == [
+        f"({label})",
+        f"{count} cases, 3 live (the rest replayed from history)",
+        f"Rest of that day: median +0.2% vs SPY, 60% beat it ({count} cases)",
+    ]
 
 
 # -- threads and crashes --------------------------------------------------------------------
@@ -563,7 +620,7 @@ async def test_a_thread_report_has_every_section_its_footer_and_the_chart(sessio
 
     (report,) = fake.reports
     assert [f.name for f in report.embed.fields] == [
-        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past surges"
+        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past hits"
     ]
     assert report.embed.description is None
     assert _is_png(report.image)

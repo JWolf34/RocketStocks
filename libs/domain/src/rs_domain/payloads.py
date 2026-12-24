@@ -4,8 +4,9 @@ value at write time, and a fact that could not be gathered says why instead of
 being omitted. `version` is bumped on any breaking change to a payload shape.
 """
 
+from collections.abc import Mapping
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
 
@@ -142,3 +143,10 @@ class EscalationPayload(BaseModel):
     strength_after: float | None = None
     first_of_trigger: bool = False
     figures: Annotated[PopularityFigures | VolumeSurgeFigures, Field(discriminator="trigger")] | None = None
+
+
+def fired_rules(payload: Mapping[str, Any]) -> tuple[str, ...]:
+    """The sub-rules a stored Alert or reply payload names, read without parsing the rest:
+    among its figures for Volume surge and for a reply, at the top for a Popularity surge Alert."""
+    figures = payload.get("figures")
+    return tuple((figures if isinstance(figures, dict) else payload).get("fired") or ())

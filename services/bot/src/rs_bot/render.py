@@ -33,9 +33,10 @@ from rs_analysis.options import (
     PricedIn,
 )
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
+from rs_analysis.past_hits import NoMove, PastHit
 from rs_analysis.popularity import ChartData, Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
-from rs_analysis.surges import NoMove, Surge
+from rs_analysis.volume_surge import volume_kind
 from rs_bot.chart import draw_chart
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
@@ -52,6 +53,7 @@ from rs_domain import (
     PopularityFigures,
     PopularitySurgePayload,
     TrackRecord,
+    VolumeKind,
     VolumeSurgeFigures,
     VolumeSurgePayload,
     eastern_day,
@@ -69,6 +71,10 @@ _RULE_NAME = {
     "unusual_volume": "Unusual volume",
     "price_move": "Price move",
 }
+_KIND_LABELS = {VolumeKind.VOLUME_ONLY: "volume only", VolumeKind.PRICE_MOVE: "volume with a price move"}
+_TRIGGER_LETTERS = {POPULARITY_SURGE: "P", VOLUME_SURGE: "V"}
+# A code block this wide still shows on a phone without wrapping.
+_PHONE_WIDTH = 32
 _TIME_OF_DAY = {"pre_market": "before the open", "after_hours": "after the close"}
 
 MAX_FIELDS = 25
@@ -112,8 +118,8 @@ def marked_report_id(embed: discord.Embed) -> int | None:
 def render(
     pending: PendingAlert, track_record: Sequence[TrackRecord] = (), *, track_record_failed: bool = False
 ) -> discord.Embed:
-    """`track_record` is the Trigger version's rows, one per horizon. `track_record_failed`
-    says the read errored, so "none measured yet" is not claimed."""
+    """`track_record` is the Trigger version's rows of the Alert's kind, one per horizon.
+    `track_record_failed` says the read errored, so "none measured yet" is not claimed."""
     try:
         return _render_full(pending, track_record, track_record_failed)
     except Exception:
@@ -132,7 +138,8 @@ def _render_full(
     if alert.reply_to is not None:
         return _render_reply(pending, EscalationPayload.model_validate(alert.payload))
     if alert.trigger == VOLUME_SURGE:
-        return _render_volume_surge(pending, VolumeSurgePayload.model_validate(alert.payload))
+        volume = VolumeSurgePayload.model_validate(alert.payload)
+        return _render_volume_surge(pending, volume, track_record, track_record_failed)
     payload = PopularitySurgePayload.model_validate(alert.payload)
     # Most important first: the fit drops from the end.
     fields = [
@@ -146,14 +153,15 @@ def _render_full(
     )
 
 
-def _render_volume_surge(pending: PendingAlert, payload: VolumeSurgePayload) -> discord.Embed:
+def _render_volume_surge(
+    pending: PendingAlert, payload: VolumeSurgePayload, track_record: Sequence[TrackRecord], track_record_failed: bool
+) -> discord.Embed:
     figures = payload.figures
-    # The Track record of Volume surge's two kinds is not shown yet; another Trigger's never stands in.
-    kind = "with a price move" if "price_move" in figures.fired else "only"
+    record = _track_record_text(track_record, track_record_failed)
     fields = [
         ("Why it fired", _volume_rule_text(payload)),
         ("Price", _volume_price_text(figures)),
-        ("Track record", f"(volume {kind}) Not shown yet."),
+        ("Track record", f"({_KIND_LABELS[volume_kind(figures.fired)]})\n{record}"),
         ("Next Catalyst", _earnings_text(payload.next_earnings)),
     ]
     return _alert_embed(
@@ -425,6 +433,8 @@ def _track_record_text(track_record: Sequence[TrackRecord], failed: bool) -> str
     first = track_record[0]
     enough = [r for r in track_record if not r.too_few_cases]
     lines = [f"{first.cases} cases, {first.live_cases} live (the rest replayed from history)"]
+    if first.trigger == VOLUME_SURGE:
+        lines.append(_rest_of_day_line(first))
     if enough:
         lines.append(_table(enough))
         lines.append(
@@ -446,6 +456,15 @@ def _track_record_text(track_record: Sequence[TrackRecord], failed: bool) -> str
     return "\n".join(lines)
 
 
+def _rest_of_day_line(record: TrackRecord) -> str:
+    """How the cases did from the first reading after the hit to that day's last. The same on
+    every horizon's row, and no move size is judged, so there is no multiple of the typical move."""
+    cases, median, beat = record.rest_of_day_cases, record.rest_of_day_median_excess, record.rest_of_day_share_beating
+    if cases < TOO_FEW_CASES_BELOW or median is None or beat is None:
+        return f"Rest of that day: too few cases ({cases} cases, {TOO_FEW_CASES_BELOW} needed)"
+    return f"Rest of that day: median {_percent(median)} vs {BENCHMARK}, {beat * 100:.0f}% beat it ({cases} cases)"
+
+
 # --- the Report ---------------------------------------------------------------
 
 _NO_BARS = "No daily bars are stored for this stock."
@@ -453,7 +472,7 @@ _NO_NORMAL = "too little history to say what's normal"
 
 
 CHART_UNAVAILABLE = "The chart is unavailable."
-MAX_SURGES = 5  # past surges a Report lists
+MAX_PAST_HITS = 5  # past hits a Report lists
 
 
 @dataclass(frozen=True)
@@ -773,34 +792,52 @@ def _contract_text(contract: OptionContract, session: date) -> str:
     return f"{expiry} ${strike} {side}   {contract.volume:,}"
 
 
-def past_surges_field(
-    surges: Sequence[Surge], since: datetime | None, as_of: datetime, *, is_benchmark: bool = False
+def past_hits_field(
+    hits: Sequence[PastHit], since: Mapping[str, datetime | None], as_of: datetime, *, is_benchmark: bool = False
 ) -> tuple[str, str]:
-    """The latest past surges as a table. `surges` is newest first and `since` is when
-    stored Popularity begins. The benchmark's surges have no moves to show."""
+    """The latest past hits of every Trigger as one table. `hits` is newest first and
+    `since` says when each Trigger's stored data begins, in the order the Triggers are
+    listed. The benchmark's hits have no moves to show."""
     if is_benchmark:
-        return "Past surges", f"{BENCHMARK}'s surges are not measured, because moves are measured against {BENCHMARK}."
-    month = None
-    if since is not None:
-        begins = eastern_day(since)
-        year = "" if begins.year == eastern_day(as_of).year else f" {begins.year}"
-        month = f"{begins:%B}{year}"
-    if not surges:
-        return "Past surges", "No past surge is stored." if month is None else f"No past surge since {month}."
-    total = f"{len(surges)}" if month is None else f"{len(surges)} since {month}"
+        return "Past hits", f"{BENCHMARK}'s hits are not measured, because moves are measured against {BENCHMARK}."
+    lines = [
+        _past_hits_total(trigger, sum(hit.trigger == trigger for hit in hits), begins, as_of)
+        for trigger, begins in since.items()
+    ]
+    shown = hits[:MAX_PAST_HITS]
+    if shown:
+        lines.append(_past_hits_table(shown))
+    if any(hit.posted for hit in shown):
+        lines.append("* posted as an Alert")
+    if any(hit.replied for hit in shown):
+        lines.append("+ posted as a reply to another Alert")
+    return f"Past hits (moves vs {BENCHMARK} after each)" if shown else "Past hits", "\n".join(lines)
+
+
+def _past_hits_total(trigger: str, total: int, since: datetime | None, as_of: datetime) -> str:
+    """One Trigger's letter, how many past hits it has and since when."""
+    head = f"{_TRIGGER_LETTERS[trigger]} {TRIGGER_LABELS[trigger]}"
+    if since is None:
+        return f"{head}: {total or 'none stored'}"
+    begins = eastern_day(since)
+    year = "" if begins.year == eastern_day(as_of).year else f" {begins.year}"
+    return f"{head}: {total or 'none'} since {begins:%B}{year}"
+
+
+def _past_hits_table(hits: Sequence[PastHit]) -> str:
     rows = [("", [f"{horizon}d" for horizon in HORIZONS])]
-    for surge in surges[:MAX_SURGES]:
-        label = f"{surge.day:%b} {surge.day.day:>2}{' *' if surge.posted else ''}"
-        rows.append((label, [move.value if isinstance(move, NoMove) else _excess(move) for move in surge.moves]))
+    for hit in hits:
+        mark = " *" if hit.posted else " +" if hit.replied else ""
+        label = f"{_TRIGGER_LETTERS[hit.trigger]} {hit.day:%b} {hit.day.day:>2}{mark}"
+        rows.append((label, [move.value if isinstance(move, NoMove) else _excess(move) for move in hit.moves]))
     label_width = max(len(label) for label, _ in rows[1:])
-    cell_width = max(len(cell) for _, cells in rows for cell in cells) + 2
+    widest = max(len(cell) for _, cells in rows for cell in cells)
+    # Two spaces between columns where a phone has room for them, never fewer than one.
+    cell_width = max(widest + 1, min(widest + 2, (_PHONE_WIDTH - label_width) // len(HORIZONS)))
     table = "\n".join(
         label.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells) for label, cells in rows
     )
-    lines = [f"```\n{table}\n```"]
-    if any(surge.posted for surge in surges[:MAX_SURGES]):
-        lines.append("* posted as an Alert")
-    return f"Past surges ({total}, moves vs {BENCHMARK} after each)", "\n".join(lines)
+    return f"```\n{table}\n```"
 
 
 def _excess(move: float) -> str:
@@ -808,9 +845,12 @@ def _excess(move: float) -> str:
     return f"{move * 100:+.0f}%" if abs(move) >= 0.9995 else f"{move * 100:+.1f}%"
 
 
-def track_record_field(trigger: str, records: Sequence[TrackRecord]) -> tuple[str, str]:
-    """One Trigger's Track record, as its Alert shows it."""
-    return f"Track record: {TRIGGER_LABELS[trigger]}", _clip(_track_record_text(records, False), MAX_VALUE)
+def track_record_field(trigger: str, records: Sequence[TrackRecord], kind: str = "") -> tuple[str, str]:
+    """The Track record of one Trigger, or of one kind of its hits, as its Alert shows it."""
+    name = f"Track record: {TRIGGER_LABELS[trigger]}"
+    if kind:
+        name += f" ({_KIND_LABELS[VolumeKind(kind)]})"
+    return name, _clip(_track_record_text(records, False), MAX_VALUE)
 
 
 def _percent(value: float | Gap | None) -> str:

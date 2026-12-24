@@ -28,12 +28,14 @@ from rs_bot.render import Report, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
-from rs_bot.testing import FixedClock
+from rs_bot.testing import FixedClock, volume_alert, volume_figures
 from rs_domain import (
     POPULARITY_SURGE,
+    VOLUME_SURGE,
     Alert,
     ChainFetchRecord,
     ChainPass,
+    EscalationPayload,
     FactUnavailable,
     FetchStatus,
     IntradayPoll,
@@ -273,7 +275,7 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
         f"Price (closed Fri Dec 18 at ${closes[-1]:,.2f})",
         "Volume (Fri Dec 18)",
         "Options",
-        "Past surges",
+        "Past hits",
     ]
     price = section(sent, "Price")[1]
     table = price.removesuffix(NO_POLL).split("\n")
@@ -313,7 +315,7 @@ async def test_a_stock_with_nothing_stored_says_so_in_every_section(universe):
         "Price": "No daily bars are stored for this stock." + NO_POLL,
         "Volume": "No daily bars are stored for this stock." + NO_POLL,
         "Options": "No options chain is stored for this stock.",
-        "Past surges": "No past surge is stored.",
+        "Past hits": "P Popularity surge: none stored\nV Volume surge: none stored",
     }
 
 
@@ -604,7 +606,7 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatc
 
     assert "file" not in sent
     assert sent["embed"].description == "The chart is unavailable."
-    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past surges"]
+    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
     assert "chart of the Report on ABCD" in caplog.text
 
 
@@ -680,7 +682,7 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
     _, (_, sent) = interaction.calls  # the defer and one answer
     assert "file" not in sent and sent["ephemeral"] is True
     assert sent["embed"].description == "The chart is unavailable."
-    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past surges"]
+    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
     assert "could not attach the chart of the Report on ABCD" in caplog.text
     assert await uses(universe) == [(7, NOW, False)]
 
@@ -826,7 +828,7 @@ async def test_a_share_discord_refuses_is_said_privately_and_logged_without_the_
     assert await uses(universe) == [(7, NOW, False)]
 
 
-# -- past surges and the Track record ----------------------------------------------------------
+# -- past hits and the Track records ----------------------------------------------------------
 
 
 def outcomes(day: date, *excess: float, symbol: str = "ABCD", version: str = "2") -> list[Outcome]:
@@ -877,15 +879,19 @@ async def spy_bars(session_factory, end: date = LAST) -> None:
     await store_bars(session_factory, series("SPY", [100.0] * 80, end=end))
 
 
-def surge_rows(sent: dict) -> list[list[str]]:
-    lines = section(sent, "Past surges")[1].split("\n")
-    assert lines[0] == "```"
-    table = lines[1 : lines.index("```", 1)]
+def hit_rows(sent: dict) -> list[list[str]]:
+    lines = section(sent, "Past hits")[1].split("\n")
+    opens = lines.index("```")
+    table = lines[opens + 1 : lines.index("```", opens + 1)]
     assert max(len(row) for row in table) <= 32  # a phone's code block
     return [row.split() for row in table]
 
 
-async def test_the_latest_five_past_surges_are_listed_with_their_moves(universe):
+def totals(sent: dict) -> list[str]:
+    return section(sent, "Past hits")[1].split("\n")[:2]
+
+
+async def test_the_latest_five_past_hits_are_listed_with_their_moves(universe):
     await spy_bars(universe)
     await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
     days = [date(2026, 10, d) for d in (1, 5, 6, 7)] + [date(2026, 11, 12)]
@@ -901,16 +907,17 @@ async def test_the_latest_five_past_surges_are_listed_with_their_moves(universe)
 
     sent = await report(universe, "ABCD")
 
-    name, value = section(sent, "Past surges")
-    assert name == "Past surges (7 since March, moves vs SPY after each)"
-    assert surge_rows(sent) == [
+    name, value = section(sent, "Past hits")
+    assert name == "Past hits (moves vs SPY after each)"
+    assert hit_rows(sent) == [
         ["1d", "5d", "20d"],
-        ["Dec", "17", "*", "n/a", "due", "due"],
-        ["Nov", "12", "*", "-0.8%", "-3.2%", "+150%"],
-        ["Oct", "7", "+1.0%", "+2.0%", "+3.0%"],
-        ["Oct", "6", "+1.0%", "+2.0%", "+3.0%"],
-        ["Oct", "5", "+1.0%", "+2.0%", "+3.0%"],
+        ["P", "Dec", "17", "*", "n/a", "due", "due"],
+        ["P", "Nov", "12", "*", "-0.8%", "-3.2%", "+150%"],
+        ["P", "Oct", "7", "+1.0%", "+2.0%", "+3.0%"],
+        ["P", "Oct", "6", "+1.0%", "+2.0%", "+3.0%"],
+        ["P", "Oct", "5", "+1.0%", "+2.0%", "+3.0%"],
     ]
+    assert totals(sent) == ["P Popularity surge: 7 since March", "V Volume surge: none stored"]
     assert value.endswith("* posted as an Alert")
     assert "median" not in value and "average" not in value
 
@@ -921,8 +928,8 @@ async def test_a_posted_alert_is_listed_before_anything_is_measured(universe):
 
     sent = await report(universe, "ABCD")
 
-    assert section(sent, "Past surges")[0] == "Past surges (1, moves vs SPY after each)"
-    assert surge_rows(sent)[1] == ["Dec", "18", "*", "due", "due", "due"]
+    assert totals(sent)[0] == "P Popularity surge: 1"
+    assert hit_rows(sent)[1] == ["P", "Dec", "18", "*", "due", "due", "due"]
     assert fields(sent)["Track record: Popularity surge"] == "Not measured yet for this Trigger version."
 
 
@@ -934,18 +941,179 @@ async def test_only_the_rule_version_most_recently_measured_is_used(universe):
 
     sent = await report(universe, "ABCD")
 
-    assert [row[:2] for row in surge_rows(sent)[1:]] == [["Nov", "3"]]
+    assert [row[:3] for row in hit_rows(sent)[1:]] == [["P", "Nov", "3"]]
     assert fields(sent)["Track record: Popularity surge"].startswith("40 cases")
 
 
-async def test_a_stock_with_no_past_surge_says_so_and_has_no_track_record(universe):
+async def test_a_stock_with_no_past_hit_says_so_and_has_no_track_record(universe):
     await store_popularity(universe, listing("OTHER", polls(date(2025, 3, 3), 1), rank=1, mentions=9))
     await measured(universe, outcomes(date(2026, 11, 3), 0.02, symbol="NEWC"))
 
     sent = await report(universe, "ABCD")
 
-    assert fields(sent)["Past surges"] == "No past surge since March 2025."
+    assert fields(sent)["Past hits"] == "P Popularity surge: none since March 2025\nV Volume surge: none stored"
     assert not any(name.startswith("Track record") for name in fields(sent))
+
+
+def volume_hit(day: date, *excess: float, kind: str = "volume_only", symbol: str = "ABCD") -> list[Outcome]:
+    """A measured Volume surge case."""
+    update = {"trigger": VOLUME_SURGE, "rule_version": "1", "kind": kind}
+    return [o.model_copy(update=update) for o in outcomes(day, *excess, symbol=symbol)]
+
+
+async def volume_measured(session_factory, *cases: list[Outcome], count: int = 40) -> None:
+    async with session_factory() as session:
+        repo = TrackRecordRepository(session)
+        await repo.replace_outcomes(VOLUME_SURGE, "1", [o for case in cases for o in case])
+        await repo.upsert(
+            [
+                TrackRecord(
+                    trigger=VOLUME_SURGE, rule_version="1", kind=kind, horizon=horizon,
+                    computed_at=FETCHED + timedelta(hours=1), cases=count, live_cases=2, outcomes=count,
+                    no_move_size=1, unpriced=1, share_at_2x=0.25, ordinary_share=0.1, median_multiple=1.4,
+                    median_excess=0.012, rest_of_day_cases=count, rest_of_day_median_excess=-0.003,
+                    rest_of_day_share_beating=0.45,
+                )
+                for kind in ("volume_only", "price_move")
+                for horizon in (1, 5, 20)
+            ]
+        )
+        await session.commit()
+
+
+async def volume_message(
+    session_factory, day: date, *, price_move: bool = False, reply_to: int | None = None, symbol: str = "ABCD"
+) -> None:
+    """A posted Volume surge Alert, or with `reply_to` a posted reply."""
+    hit = eastern_day_start(day) + timedelta(hours=11)
+    figures = volume_figures(price_move=price_move, polled_at=hit)
+    payload = volume_alert(figures).payload
+    if reply_to is not None:
+        payload = EscalationPayload(polled_at=hit, first_of_trigger=True, figures=figures).model_dump(mode="json")
+    async with session_factory() as session:
+        repo = AlertRepository(session)
+        alert_id = await repo.insert(
+            Alert(
+                symbol=symbol, trigger=VOLUME_SURGE, triggered_at=hit, rule_version="1", payload=payload,
+                reply_to=reply_to,
+            )
+        )
+        await repo.mark_posted(alert_id, 2000 + alert_id, hit + timedelta(minutes=1))
+        await session.commit()
+
+
+def track_record_names(sent: dict) -> list[str]:
+    return [name for name in fields(sent) if name.startswith("Track record")]
+
+
+async def test_past_hits_of_both_triggers_are_one_list_newest_first(universe, figures):
+    await spy_bars(universe)
+    await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
+    await store_polls(universe, reading("SPY", eastern(date(2026, 6, 1), 11), 1.0, 1, 1.0))
+    both = date(2026, 11, 12)
+    await measured(universe, outcomes(date(2026, 9, 3), 0.01), outcomes(both, 0.02))
+    await volume_measured(
+        universe, volume_hit(date(2026, 10, 5), 0.03), volume_hit(both, -0.04), volume_hit(date(2026, 9, 4), 0.01)
+    )
+    await posted(universe, both)
+    await posted(universe, date(2026, 9, 3))
+    # A Volume surge hit that only replied, on a Popularity Alert the job has yet to measure.
+    await posted(universe, LAST)
+    async with universe() as session:
+        parent = await AlertRepository(session).alert_id_of(LAST, "ABCD")
+    await volume_message(universe, LAST, reply_to=parent)
+
+    sent = await report(universe, "ABCD")
+
+    assert totals(sent) == ["P Popularity surge: 3 since March", "V Volume surge: 4 since June"]
+    rows = hit_rows(sent)[1:]
+    assert len(rows) == 5
+    assert [row[:4] for row in rows[:2]] == [["V", "Dec", "18", "+"], ["P", "Dec", "18", "*"]]
+    assert sorted((row[0], row[3] == "*") for row in rows[2:4]) == [("P", True), ("V", False)]
+    assert rows[4][:3] == ["V", "Oct", "5"]
+    assert section(sent, "Past hits")[1].split("\n")[-2:] == [
+        "* posted as an Alert", "+ posted as a reply to another Alert",
+    ]
+    [figure] = figures
+    marks = {
+        collection.get_label(): sorted(num2date(x).date() for x, _ in collection.get_offsets())
+        for collection in figure.axes[0].collections
+    }
+    assert both in marks["hit posted as an Alert"] and both in marks["hit without an Alert"]
+    assert date(2026, 10, 5) in marks["hit without an Alert"]
+
+
+@pytest.mark.parametrize(("kinds", "expected"), [
+    ((), []),
+    (("volume_only",), ["Track record: Volume surge (volume only)"]),
+    (("price_move",), ["Track record: Volume surge (volume with a price move)"]),
+    (
+        ("price_move", "volume_only"),
+        ["Track record: Volume surge (volume only)", "Track record: Volume surge (volume with a price move)"],
+    ),
+])
+async def test_report_shows_the_track_record_of_each_kind_that_has_fired(universe, kinds, expected):
+    await spy_bars(universe)
+    days = (date(2026, 11, 3), date(2026, 11, 4))
+    await volume_measured(
+        universe,
+        *[volume_hit(day, 0.01, kind=kind) for day, kind in zip(days, kinds, strict=False)],
+        volume_hit(date(2026, 11, 5), 0.01, kind="price_move", symbol="NEWC"),
+    )
+
+    sent = await report(universe, "ABCD")
+
+    assert track_record_names(sent) == expected
+    for name in expected:
+        lines = fields(sent)[name].split("\n")
+        assert lines[1] == "Rest of that day: median -0.3% vs SPY, 45% beat it (40 cases)"
+
+
+@pytest.mark.parametrize(("price_move", "label"), [(False, "volume only"), (True, "volume with a price move")])
+async def test_an_unmeasured_volume_alert_brings_its_own_kind(universe, price_move, label):
+    await spy_bars(universe)
+    await volume_message(universe, LAST, price_move=price_move)
+
+    sent = await report(universe, "ABCD")
+
+    assert hit_rows(sent)[1] == ["V", "Dec", "18", "*", "due", "due", "due"]
+    assert track_record_names(sent) == [f"Track record: Volume surge ({label})"]
+
+
+async def test_the_report_with_both_triggers_and_every_section_fits_discord_and_a_phone(universe):
+    await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
+    before = baseline_polls()
+    await store_popularity(universe, listing("ABCD", [*before, NOW], rank=85, mentions=60))
+    await store_polls(universe, reading("ABCD", NOW, 1_234.5, 999_999_999, 1_000.0))
+    big = [
+        contract(far, strike, side, volume=999_999, open_interest=999_999, symbol="ABCD")
+        for far, strike in ((date(2028, 1, 21), 1_234.5), (date(2028, 1, 21), 1_240.0))
+        for side in ("C", "P")
+    ]
+    await store_chain(universe, LAST, big)
+    await store_morning(universe, big, day=sessions(2, LAST)[0])
+    days = sessions(8, date(2026, 11, 30))
+    await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in days], count=99_999)
+    await volume_measured(
+        universe,
+        *[volume_hit(day, 0.99, -0.99, 12.5, kind=("volume_only", "price_move")[n % 2]) for n, day in enumerate(days)],
+        count=99_999,
+    )
+    for day in days:
+        await posted(universe, day)
+
+    embed = (await report(universe, "ABCD"))["embed"]
+
+    assert [f.name if f.name.startswith("Track record") else f.name.split(" (")[0] for f in embed.fields] == [
+        "Popularity", "Price", "Volume", "Options", "Past hits", "Track record: Popularity surge",
+        "Track record: Volume surge (volume only)", "Track record: Volume surge (volume with a price move)",
+    ]
+    assert len(embed) <= 6000
+    assert all(len(f.name) <= 256 and len(f.value) <= 1024 for f in embed.fields)
+    for field in embed.fields:
+        assert not field.value.endswith("...")
+        for table in field.value.split("```")[1::2]:
+            assert max(len(row) for row in table.split("\n")) <= 32
 
 
 async def test_report_ends_with_the_track_record_the_alert_shows(universe):
@@ -969,7 +1137,7 @@ async def test_report_ends_with_the_track_record_the_alert_shows(universe):
     assert sent["embed"].fields[-1].value == next(f.value for f in shown.fields if f.name == "Track record")
 
 
-async def test_every_past_surge_in_the_charts_range_is_marked(universe, figures):
+async def test_every_past_hit_in_the_charts_range_is_marked(universe, figures):
     await spy_bars(universe)
     days = [date(2026, 11, d) for d in (2, 3, 4, 5, 6, 9)]
     await measured(universe, outcomes(date(2026, 8, 3), 0.01), *[outcomes(day, 0.01) for day in days])
@@ -986,8 +1154,8 @@ async def test_every_past_surge_in_the_charts_range_is_marked(universe, figures)
         for collection in figure.axes[0].collections
     }
     assert marks == {
-        "surge posted as an Alert": ([days[0]], True),
-        "surge not posted": (days[1:], False),
+        "hit posted as an Alert": ([days[0]], True),
+        "hit without an Alert": (days[1:], False),
     }
 
 
@@ -1011,7 +1179,7 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     embed = (await report(universe, "ABCD"))["embed"]
 
     assert [f.name.split(" (")[0] for f in embed.fields] == [
-        "Popularity", "Price", "Volume", "Options", "Past surges", "Track record: Popularity surge",
+        "Popularity", "Price", "Volume", "Options", "Past hits", "Track record: Popularity surge",
     ]
     assert len(embed) <= 6000
     assert all(len(f.name) <= 256 and len(f.value) <= 1024 for f in embed.fields)
@@ -1022,21 +1190,21 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
             assert "..." not in field.value
 
 
-async def test_past_surges_that_cannot_be_read_say_so(universe, monkeypatch, caplog):
+async def test_past_hits_that_cannot_be_read_say_so(universe, monkeypatch, caplog):
     def broken(*args, **kwargs):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.report, "past_surges", broken)
+    monkeypatch.setattr(rs_bot.report, "past_hits", broken)
 
     sent = await report(universe, "ABCD")
 
-    assert fields(sent)["Past surges"] == fields(sent)["Track record"] == "This section could not be read."
+    assert fields(sent)["Past hits"] == fields(sent)["Track record"] == "This section could not be read."
     assert "file" in sent
-    assert "Past surges section of the Report on ABCD" in caplog.text
+    assert "Past hits section of the Report on ABCD" in caplog.text
 
 
 @pytest.mark.parametrize("alerted", [True, False])
-async def test_spys_past_surges_say_they_are_not_measured(universe, figures, alerted):
+async def test_spys_past_hits_say_they_are_not_measured(universe, figures, alerted):
     await store_bars(universe, series("SPY", [100.0] * 80))
     await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
     await measured(universe, outcomes(date(2026, 11, 3), 0.02))
@@ -1046,14 +1214,14 @@ async def test_spys_past_surges_say_they_are_not_measured(universe, figures, ale
 
     sent = await report(universe, "SPY")
 
-    assert fields(sent)["Past surges"] == "SPY's surges are not measured, because moves are measured against SPY."
+    assert fields(sent)["Past hits"] == "SPY's hits are not measured, because moves are measured against SPY."
     assert ("Track record: Popularity surge" in fields(sent)) is alerted
     [figure] = figures
     marks = {
         collection.get_label(): [num2date(x).date() for x, _ in collection.get_offsets()]
         for collection in figure.axes[0].collections
     }
-    assert marks == ({"surge posted as an Alert": [date(2026, 11, 12)]} if alerted else {})
+    assert marks == ({"hit posted as an Alert": [date(2026, 11, 12)]} if alerted else {})
 
 
 async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_record(universe):
@@ -1063,12 +1231,12 @@ async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_re
 
     sent = await report(universe, "ABCD")
 
-    assert fields(sent)["Past surges"].startswith("No past surge")
+    assert totals(sent)[0].startswith("P Popularity surge: none")
     assert fields(sent)["Track record: Popularity surge"].startswith("40 cases")
 
 
 @pytest.mark.parametrize(("module", "broken"), [
-    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.report, "past_surges"),
+    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.report, "past_hits"),
     (rs_bot.render, "draw_chart"),
 ])
 async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, module, broken):
@@ -1463,7 +1631,7 @@ async def test_a_thread_report_has_the_options_section(universe):
     )
 
     assert [f.name.split(" (")[0] for f in built.embed.fields] == [
-        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past surges",
+        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past hits",
     ]
 
 

@@ -4,7 +4,7 @@ Reads only; writes go through rs_persistence repositories. Every function takes
 an AsyncSession (the caller owns it) and returns frozen models, never ORM rows.
 """
 
-from rs_query.alerts import posted_alerts
+from rs_query.alerts import announcements
 from rs_query.chains import (
     Chain,
     EveningSession,
@@ -23,6 +23,7 @@ from rs_query.intraday import (
     intraday_readings,
     latest_reading,
     polled_on_day,
+    readings_begin,
 )
 from rs_query.popularity import (
     LatestPopularity,
@@ -55,6 +56,7 @@ __all__ = [
     "ReadingGap",
     "SettledOpenInterest",
     "TickerEarnings",
+    "announcements",
     "chain",
     "daily_bars",
     "daily_bars_as_of",
@@ -69,7 +71,7 @@ __all__ = [
     "popularity_begins",
     "popularity_history",
     "popularity_window",
-    "posted_alerts",
+    "readings_begin",
     "schwab_token_issued_at",
     "search_universe",
     "security_name",
