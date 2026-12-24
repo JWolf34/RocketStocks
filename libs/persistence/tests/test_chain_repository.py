@@ -11,6 +11,7 @@ from rs_domain import (
     FetchStatus,
     OpenInterest,
     OptionContract,
+    QuotedContract,
     UniverseCounts,
     UniverseListing,
     UniverseSnapshot,
@@ -27,7 +28,7 @@ NIGHT = date(2026, 11, 9)
 FETCHED = datetime(2026, 11, 9, 23, 30, tzinfo=UTC)
 
 
-def _contract(underlying: str = "AAA", strike: float = 100.0, put_call: str = "C", **overrides) -> OptionContract:
+def _contract(underlying: str = "AAA", strike: float = 100.0, put_call: str = "C", **overrides) -> QuotedContract:
     fields = {
         "underlying": underlying,
         "option_symbol": f"{underlying:<6}261120{put_call}{int(strike * 1000):08d}",
@@ -56,7 +57,7 @@ def _contract(underlying: str = "AAA", strike: float = 100.0, put_call: str = "C
         "expiration_type": "R",
         "non_standard": False,
     }
-    return OptionContract(**(fields | overrides))
+    return QuotedContract(**(fields | overrides))
 
 
 def _record(underlying: str = "AAA", status: FetchStatus = FetchStatus.OK, count: int = 0, **overrides):
@@ -70,6 +71,11 @@ def _record(underlying: str = "AAA", status: FetchStatus = FetchStatus.OK, count
         "fetched_at": FETCHED,
     }
     return ChainFetchRecord(**(fields | overrides))
+
+
+def _as_stored(chain: list[QuotedContract]) -> list[OptionContract]:
+    """The contracts as they read back: without the open interest they were quoted with."""
+    return [OptionContract.model_validate(c.model_dump(exclude={"open_interest"})) for c in chain]
 
 
 async def _store(session_factory, record, contracts=()) -> bool:
@@ -91,7 +97,7 @@ async def test_a_chain_round_trips_with_its_nulls_and_its_record(session_factory
 
     async with session_factory() as s:
         repo = ChainRepository(s)
-        assert await repo.contracts(NIGHT, "AAA") == chain
+        assert await repo.contracts(NIGHT, "AAA") == _as_stored(chain)
         assert await repo.record(NIGHT, ChainPass.EVENING, "AAA") == record
         assert await repo.record(NIGHT, ChainPass.MORNING, "AAA") is None
 
@@ -156,7 +162,7 @@ async def test_a_chunk_of_stored_contracts_compresses_and_reads_back(session_fac
     async with session_factory() as s:
         chunk = await s.scalar(text("SELECT show_chunks('option_contract')::text LIMIT 1"))
         await s.execute(text(f"SELECT compress_chunk('{chunk}')"))
-        assert await ChainRepository(s).contracts(NIGHT, "AAA") == chain
+        assert await ChainRepository(s).contracts(NIGHT, "AAA") == _as_stored(chain)
         await s.rollback()
 
 
