@@ -1,10 +1,17 @@
 """What the summary says of a run's payloads: the answers, and nothing that identifies a stock."""
 
+import json
 import re
 from dataclasses import replace
+from datetime import date
+
+import pytest
 
 from rs_ingest.tools.volume_probe.summary import build_summary
 from rs_sources import ExchangeCalendar
+
+CALENDAR = ExchangeCalendar()
+SESSION = date(2026, 10, 28)
 
 
 async def summarise(harness) -> str:
@@ -128,3 +135,42 @@ async def test_a_run_that_only_started_says_what_is_missing(harness):
 
 def test_a_directory_with_no_plan_says_so(tmp_path):
     assert "nothing to summarise" in build_summary(tmp_path, ExchangeCalendar())
+
+
+def spoil(harness, key: str, day: date, **values) -> None:
+    """Rewrite one regular-hours candle of `day` in the saved raw answer of the call `key`."""
+    record = harness.out.latest(key)
+    payload = harness.out.payload(record)
+    moment = CALENDAR.session_open(day).timestamp() * 1000
+    next(candle for candle in payload["candles"] if candle["datetime"] == moment).update(values)
+    harness.out.write_raw(key, json.dumps(payload).encode())
+
+
+@pytest.mark.parametrize("bad", [{"close": 0}, {"volume": -1}, {"volume": None}])
+async def test_a_day_with_a_bad_bar_is_left_out_of_the_curve(harness, bad):
+    await harness.run()
+    whole = build_summary(harness.directory, CALENDAR)
+    spoil(harness, "history/BIG", date(2026, 10, 27), **bad)
+
+    text = build_summary(harness.directory, CALENDAR)
+
+    def stock_days(summary: str) -> int:
+        return int(re.search(r"Full days, all sizes: .*?; (\d+) stock-days", summary)[1])
+
+    assert stock_days(text) == stock_days(whole) - 1
+    # Schwab did return the session, so the history is not said to be missing it.
+    history = "Five-minute history"
+    assert text.split(history)[1].split("In market hours")[0] == whole.split(history)[1].split("In market hours")[0]
+
+
+async def test_a_session_with_a_bad_bar_is_not_compared(harness):
+    await harness.run()
+    whole = build_summary(harness.directory, CALENDAR)
+    spoil(harness, f"{SESSION}/after/bars/BIG", SESSION, close=-1)
+
+    text = build_summary(harness.directory, CALENDAR)
+
+    def compared(summary: str) -> int:
+        return int(re.search(r"five-minute, regular hours: .*?n=(\d+)", summary)[1])
+
+    assert compared(text) == compared(whole) - 1

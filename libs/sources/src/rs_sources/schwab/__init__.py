@@ -23,6 +23,7 @@ from rs_sources.schwab.market_data import (
     RejectReason,
     SchwabMarketData,
     SchwabResponseError,
+    five_minute_candles,
 )
 from rs_sources.schwab.oauth import CallbackRejected, ExchangeFailed, SchwabOAuth
 from rs_sources.schwab.option_chain import (
@@ -55,6 +56,7 @@ __all__ = [
     "TokenMissingError",
     "TokenStore",
     "build_schwab_client",
+    "five_minute_candles",
     "normalize_chain",
     "schwab_failure",
     "schwab_symbol",

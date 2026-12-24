@@ -25,7 +25,8 @@ from rs_ingest.tools.volume_probe.payloads import (
     BUCKET,
     Candle,
     by_day,
-    candles,
+    daily_candles,
+    five_minute_days,
     quote_volumes,
     volume_until,
 )
@@ -36,7 +37,7 @@ from rs_ingest.tools.volume_probe.store import (
     Record,
     VolumeProbeDir,
 )
-from rs_sources.schwab import schwab_symbol
+from rs_sources.schwab import FiveMinuteBar, five_minute_candles, schwab_symbol
 
 MARK = timedelta(minutes=15)
 FULL_SESSION = timedelta(hours=6, minutes=30)
@@ -135,9 +136,13 @@ class _Summary:
         record = self._out.latest(key)
         return record if record is not None and record.ok else None
 
-    def _bars(self, key: str) -> dict[date, list[Candle]]:
+    def _bars(self, key: str) -> dict[date, list[FiveMinuteBar]]:
         record = self._ok(key)
-        return {} if record is None else by_day(candles(self._out.payload(record)))
+        return {} if record is None else five_minute_days(self._out.payload(record))
+
+    def _daily_bars(self, key: str) -> dict[date, list[Candle]]:
+        record = self._ok(key)
+        return {} if record is None else by_day(daily_candles(self._out.payload(record)))
 
     def build(self) -> str:
         self.header()
@@ -192,24 +197,26 @@ class _Summary:
             record = self._ok(f"history/{slug(symbol)}")
             if record is None:
                 continue
-            history = self._bars(record.key)
-            days = sorted(history)
-            if not days:
+            fetched, _ = five_minute_candles(self._out.payload(record))
+            if not fetched.bars:
                 continue
+            history = by_day(fetched.bars)
+            # What Schwab returned, days with a bad bar included; the curve leaves those out.
+            days = sorted(history.keys() | fetched.broken_days)
             kept.sizes.append((record.bytes or 0) / 1e6)
             kept.times.append(record.latency_s or 0.0)
             kept.depths.append((eastern_day(datetime.fromisoformat(record.at)) - days[0]).days)
             kept.sessions.append(len(days))
             kept.holes.append(len(set(self._calendar.sessions_in_range(days[0], days[-1])) - set(days)))
-            kept.first_bars[symbol] = history[days[0]][0].start
+            kept.first_bars[symbol] = fetched.bars[0].start
             daily = self._ok(f"daily/{slug(symbol)}")
             if symbol not in groups or daily is None:
                 continue
             before = eastern_day(datetime.fromisoformat(daily.at))
-            totals = {d: found[-1].volume for d, found in self._bars(daily.key).items() if d < before}
+            totals = {d: found[-1].volume for d, found in self._daily_bars(daily.key).items() if d < before}
             for day, bars in history.items():
                 total = totals.get(day)
-                if not total:
+                if not total or day in fetched.broken_days:
                     continue
                 if day not in hours:
                     hours[day] = (
@@ -250,7 +257,7 @@ class _Summary:
             if older is None or (first := kept.first_bars.get(symbol)) is None:
                 continue
             answered += 1
-            more += any(bar.start < first for bar in candles(self._out.payload(older)))
+            more += any(bar.start < first for bar in five_minute_candles(self._out.payload(older))[0].bars)
         if not answered:
             self._add("  One call returns the whole history: not checked")
         else:
@@ -259,7 +266,7 @@ class _Summary:
                 f"({more} of {answered} older windows held earlier bars)"
             )
 
-    def _sums(self, bars: list[Candle], moment: datetime) -> dict[str, float]:
+    def _sums(self, bars: list[FiveMinuteBar], moment: datetime) -> dict[str, float]:
         opens = self._calendar.session_open(self._plan.session_day)
         return dict(
             zip(LIVE_SUMS, (volume_until([b for b in bars if b.start >= opens], moment), volume_until(bars, moment)), strict=True)
@@ -316,7 +323,7 @@ class _Summary:
             if (record := self._ok(self._plan.key(key))) is not None
         }
         for symbol in self._plan.compared:
-            daily = self._bars(self._plan.key(f"after/daily/{slug(symbol)}")).get(day)
+            daily = self._daily_bars(self._plan.key(f"after/daily/{slug(symbol)}")).get(day)
             if not daily or daily[-1].volume <= 0:
                 continue
             total = daily[-1].volume
@@ -418,7 +425,7 @@ class _Summary:
             )
 
 
-def _shares_by(bars: Sequence[Candle], marks: Sequence[datetime], total: int) -> list[float]:
+def _shares_by(bars: Sequence[FiveMinuteBar], marks: Sequence[datetime], total: int) -> list[float]:
     """The share of `total` the bars (in time order) had traded by each mark."""
     shares, summed, index = [], 0, 0
     for mark in marks:

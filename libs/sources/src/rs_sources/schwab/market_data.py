@@ -8,7 +8,7 @@ the adapter sends tz-aware ET bounds.
 
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from typing import Any, NamedTuple
@@ -170,6 +170,41 @@ def _eastern_window(start: date, end: date) -> tuple[datetime, datetime]:
     )
 
 
+def five_minute_candles(
+    payload: Mapping[str, Any], *, within: tuple[datetime, datetime] | None = None
+) -> tuple[FiveMinuteHistory, int]:
+    """The usable candles of a five-minute price history answer, and how many were rejected.
+
+    Of repeated starts the last is kept. A candle with a time but an unusable close or volume
+    also marks its Eastern day broken. A candle outside `within` is left out uncounted.
+    """
+    bars: dict[datetime, FiveMinuteBar] = {}
+    broken: set[date] = set()
+    rejected = 0
+    for candle in payload.get("candles") or []:
+        try:
+            millis = candle["datetime"]
+            if millis <= 0:
+                raise ValueError("datetime is not a positive epoch")
+            begins = _utc_from_millis(millis)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            rejected += 1
+            continue
+        if within is not None and not within[0] <= begins <= within[1]:
+            continue
+        try:
+            close, volume = float(candle["close"]), int(candle["volume"])
+            if not (math.isfinite(close) and close > 0 and volume >= 0):
+                raise ValueError("unusable close or volume")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            rejected += 1
+            broken.add(eastern_day(begins))
+            continue
+        bars[begins] = FiveMinuteBar(begins, close, volume)
+    ordered = tuple(bars[begins] for begins in sorted(bars))
+    return FiveMinuteHistory(bars=ordered, broken_days=frozenset(broken)), rejected
+
+
 class SchwabMarketData:
     """Quote and price history over the daemon's ONE schwab-py async client."""
 
@@ -265,32 +300,10 @@ class SchwabMarketData:
                 need_extended_hours_data=True,
             )
         payload = response_payload(response, spelled)
-        bars: dict[datetime, FiveMinuteBar] = {}
-        broken: set[date] = set()
-        rejected = 0
-        for candle in payload.get("candles") or []:
-            try:
-                millis = candle["datetime"]
-                if millis <= 0:
-                    raise ValueError("datetime is not a positive epoch")
-                begins = _utc_from_millis(millis)
-            except (KeyError, TypeError, ValueError, OverflowError, OSError):
-                rejected += 1
-                continue
-            if not window_start <= begins <= window_end:
-                continue
-            try:
-                close, volume = float(candle["close"]), int(candle["volume"])
-                if not (math.isfinite(close) and close > 0 and volume >= 0):
-                    raise ValueError("unusable close or volume")
-            except (KeyError, TypeError, ValueError, OverflowError):
-                rejected += 1
-                broken.add(eastern_day(begins))
-                continue
-            bars[begins] = FiveMinuteBar(begins, close, volume)
+        history, rejected = five_minute_candles(payload, within=(window_start, window_end))
         if rejected:
             logger.warning("%s: rejected %d five-minute candle(s)", spelled, rejected)
-        return FiveMinuteHistory(bars=tuple(bars[begins] for begins in sorted(bars)), broken_days=frozenset(broken))
+        return history
 
     def _validate_candle(
         self, symbol: str, candle: Any, start: date, end: date, seen: set[date]

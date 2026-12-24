@@ -33,7 +33,7 @@ from rs_ingest.tools.sweep_probe.store import error_text, slug
 from rs_ingest.tools.volume_probe.payloads import (
     answered_symbols,
     by_day,
-    candles,
+    daily_candles,
     normal_dollar_volume,
 )
 from rs_ingest.tools.volume_probe.store import (
@@ -46,6 +46,7 @@ from rs_ingest.tools.volume_probe.store import (
 from rs_sources.schwab import (
     SchwabAuthError,
     TokenMissingError,
+    five_minute_candles,
     schwab_symbol,
     translate_auth_errors,
 )
@@ -225,7 +226,7 @@ class VolumeProbeRunner:
             history = self._out.latest(f"history/{slug(symbol)}")
             if self._done(key := f"older/{slug(symbol)}") or history is None or not history.ok:
                 continue
-            found = candles(self._out.payload(history))
+            found = five_minute_candles(self._out.payload(history))[0].bars
             if found:
                 day_before = eastern_day(found[0].start) - timedelta(days=1)
                 if _end_of(day_before) > since:
@@ -379,7 +380,7 @@ class VolumeProbeRunner:
             detail = "200 body is not a JSON object"
         elif step.ladder and (returned or 0) < CUT_SHORT_BELOW * (step.asked or 0):
             detail = "answer cut short"
-        elif step.session is not None and step.session not in by_day(candles(payload)):
+        elif step.session is not None and step.session not in by_day(daily_candles(payload)):
             detail = NO_SESSION_BAR
         return replace(record, returned=returned, detail=detail)
 
