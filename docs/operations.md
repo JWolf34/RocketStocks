@@ -574,6 +574,28 @@ ORDER BY week DESC, uses DESC;
 SQL
 ```
 
+### Who still plays paper trading
+
+`paper_view` holds one row each time a member opened their positions or the Leaderboard: their Discord ID, the time and which of the two.
+With the fills (`paper_fill`), it answers the kill test: who besides John traded or opened a view in the last 30 days.
+Put John's Discord ID in place of `<id>`:
+```
+psql -v john=<id> <<'SQL'
+SELECT discord_user_id,
+       count(*) FILTER (WHERE what = 'trade') AS trades,
+       count(*) FILTER (WHERE what = 'view') AS views
+FROM (
+    SELECT player_id AS discord_user_id, filled_at AS at, 'trade' AS what FROM paper_fill
+    UNION ALL
+    SELECT discord_user_id, viewed_at, 'view' FROM paper_view
+) AS activity
+WHERE at >= now() - interval '30 days' AND discord_user_id <> :john
+GROUP BY discord_user_id
+ORDER BY trades DESC, views DESC;
+SQL
+```
+Each row is one friend; fewer than two rows makes paper trading a candidate for removal.
+
 ### The nightly sweep
 
 Every trading evening ingest records the whole market, and the next morning it records the settled open interest.
@@ -1038,7 +1060,7 @@ These kinds of data cannot be fetched again:
 
 - Popularity snapshots (`popularity_snapshot`): ApeWisdom serves only the current reading, so a missed poll is gone for good.
 - The `/report` usage record (`report_use`): who used it and when.
-- Paper trading (`paper_fill` and `paper_trade_request`): the fills are the only record of every account, so losing them loses what each player holds.
+- Paper trading (`paper_fill`, `paper_trade_request` and `paper_view`): the fills are the only record of every account, so losing them loses what each player holds; the views say who opened positions or the Leaderboard.
 - User state such as settings and roles.
   These are written by the bot and live in the same database.
 - Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 207 days, and not the record of a poll, so older readings are gone for good.

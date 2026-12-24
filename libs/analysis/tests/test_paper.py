@@ -1,16 +1,27 @@
 """The account worked out from a record of fills."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+
+import pytest
 
 from rs_analysis.paper import (
     STARTING_CASH,
     Holding,
+    PriceSource,
     account_return,
     account_value,
+    held_price,
     rebuild_account,
+    value_account,
 )
-from rs_domain import PaperFill, TradeSide
+from rs_domain import (
+    IntradayReading,
+    PaperFill,
+    ReadingOrigin,
+    StoredDailyBar,
+    TradeSide,
+)
 
 AT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)
 
@@ -78,3 +89,72 @@ def test_value_and_return_at_given_prices():
     value = account_value(account, {"AAA": Decimal("150"), "BBB": Decimal("10")})
     assert value == Decimal("10450")
     assert account_return(value) == Decimal("0.045")
+
+
+TODAY, YESTERDAY = date(2026, 7, 6), date(2026, 7, 2)
+
+
+def reading(price: float, at: datetime) -> IntradayReading:
+    return IntradayReading(
+        polled_at=at,
+        symbol="AAA",
+        price=price,
+        previous_close=None,
+        volume=1,
+        quote_time=at,
+        origin=ReadingOrigin.LIVE,
+    )
+
+
+def close(price: float, day: date) -> StoredDailyBar:
+    return StoredDailyBar(
+        symbol="AAA",
+        session_date=day,
+        open=price,
+        high=price,
+        low=price,
+        close=price,
+        volume=1,
+        fetched_at=AT,
+        adjusted=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("read", "closed", "source", "amount"),
+    [
+        (None, None, PriceSource.FILL, "10"),
+        (reading(11.5, AT + timedelta(minutes=3)), None, PriceSource.READING, "11.5"),
+        (reading(11.5, AT - timedelta(minutes=3)), None, PriceSource.FILL, "10"),
+        (None, close(12.25, TODAY), PriceSource.CLOSE, "12.25"),
+        (None, close(12.25, YESTERDAY), PriceSource.FILL, "10"),
+        (reading(11.5, AT + timedelta(minutes=3)), close(12.25, TODAY), PriceSource.CLOSE, "12.25"),
+        (reading(11.5, AT + timedelta(minutes=3)), close(12.25, YESTERDAY), PriceSource.READING, "11.5"),
+    ],
+)
+def test_the_price_is_the_newest_of_reading_close_and_fill(read, closed, source, amount):
+    price = held_price(fill(TradeSide.BUY, "AAA", 1, "10"), read, closed, TODAY)
+
+    assert (price.source, price.amount, price.old) == (source, Decimal(amount), False)
+    assert price.unstored is (read is None and closed is None)
+
+
+def test_a_price_from_before_the_latest_session_is_old():
+    bought = fill(TradeSide.BUY, "AAA", 1, "10")
+
+    assert held_price(bought, None, None, TODAY + timedelta(days=1)).old
+    assert held_price(bought, None, close(9, TODAY), TODAY + timedelta(days=1)).old
+    assert not held_price(bought, None, None, None).old
+
+
+def test_an_account_is_valued_with_its_largest_holding_first():
+    fills = [buy("BBB", 2, "20"), buy("AAA", 10, "100")]
+
+    account = value_account(fills, {"AAA": reading(90.0, AT + timedelta(minutes=3))}, {}, TODAY)
+
+    assert [(h.symbol, h.value, h.gain) for h in account.holdings] == [
+        ("AAA", Decimal("900.0"), Decimal("-100.0")),
+        ("BBB", Decimal("40"), Decimal("0")),
+    ]
+    assert account.holdings[0].gain_share == Decimal("-0.1")
+    assert account.value == account.cash + Decimal("940")

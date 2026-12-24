@@ -45,6 +45,7 @@ from rs_persistence.models import (
     OutcomeRow,
     PaperFillRow,
     PaperTradeRequestRow,
+    PaperViewRow,
     PopularitySnapshotRow,
     ReportDeliveryRow,
     ReportUseRow,
@@ -64,6 +65,7 @@ from rs_persistence.paper_trades import (
     TRADE_REQUEST_WINDOW,
     PaperTradeRepository,
 )
+from rs_persistence.paper_views import PaperViewRepository
 from rs_persistence.popularity import PopularityRepository
 from rs_persistence.report_delivery import PendingReport, ReportDeliveryRepository
 from rs_persistence.report_uses import ReportUseRepository
@@ -126,6 +128,8 @@ __all__ = [
     "PaperFillRow",
     "PaperTradeRepository",
     "PaperTradeRequestRow",
+    "PaperViewRepository",
+    "PaperViewRow",
     "TRADE_NOTIFY_CHANNEL",
     "TRADE_REQUEST_WINDOW",
     "PendingAlert",

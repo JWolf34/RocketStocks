@@ -175,6 +175,10 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     "channel_setting": {
         "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     },
+    # One row per opening of positions or the Leaderboard.
+    "paper_view": {
+        "bot": _SELECT_INSERT,
+    },
 }
 
 # view -> service -> privileges. schwab_token_issue exposes only when the token was
