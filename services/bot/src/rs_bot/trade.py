@@ -41,7 +41,8 @@ CANCELLED = "The trade was not settled within a minute, so it was cancelled. It 
 WAITING_CANCELLED = "The trade was cancelled. It will not fill. See /trade positions."
 FAILED = "The trade could not be placed. Try again later."
 UNKNOWN_OUTCOME = (
-    "I could not check on your trade. It is filled within a minute of when you placed it, or not at all."
+    "I could not check on your trade. See /trade positions before you place it again: "
+    "while the market is closed it may be waiting for the open."
 )
 # Far beyond any account, and well within what the database holds.
 _SHARE_COUNT = re.compile(r"[0-9]{1,12}")

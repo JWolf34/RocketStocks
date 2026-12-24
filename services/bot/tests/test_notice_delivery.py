@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from rs_bot.counters import new_counters
-from rs_bot.notice_delivery import NoticeDelivery
+from rs_bot.notice_delivery import DiscordNoticeSender, NoticeDelivery
 from rs_bot.testing import FixedClock
 from rs_domain import Delivery, NoticeFacts, NoticeKind, TradeSide
 from rs_observability import HealthTracker
@@ -101,10 +101,12 @@ async def test_a_failed_send_is_tried_again_up_to_the_cap(session_factory):
     await notice(session_factory)
     sender = FakeDMs()
     sender.failure = ConnectionError("down")
-    worker = delivery(session_factory, sender)
+    counters = new_counters()
+    worker = delivery(session_factory, sender, counters)
 
     for _ in range(3):
         await worker.deliver()
+    assert counters["paper_dms_abandoned_total"] == 1
 
     assert await row(session_factory) == (Delivery.SENDING, None, 2)
 
@@ -148,3 +150,36 @@ async def test_a_notice_carries_exact_money(session_factory):
         (stored,) = await repo.since(PLAYER, NOW)
 
     assert stored.facts == facts
+
+
+async def test_the_discord_adapter_sends_to_the_players_direct_messages_and_finds_them_again():
+    sent: list[tuple[str, dict]] = []
+    others = SimpleNamespace(id=3, content="line", author=SimpleNamespace(id=99))  # recorded already
+    theirs = SimpleNamespace(id=4, content="line", author=SimpleNamespace(id=PLAYER))
+    mine = SimpleNamespace(id=5, content="line", author=SimpleNamespace(id=99))
+
+    async def history(**_kwargs):
+        for message in (others, theirs, mine):
+            yield message
+
+    async def send(content, **kwargs):
+        sent.append((content, kwargs))
+        return SimpleNamespace(id=11)
+
+    dm = SimpleNamespace(send=send, history=history)
+
+    async def create_dm():
+        return dm
+
+    async def fetch_user(player_id):
+        assert player_id == PLAYER
+        return SimpleNamespace(dm_channel=None, create_dm=create_dm)
+
+    client = SimpleNamespace(get_user=lambda _id: None, fetch_user=fetch_user)
+    sender = DiscordNoticeSender(client, 99)  # type: ignore[arg-type]
+
+    assert await sender.send_dm(PLAYER, "@everyone", notice_id=12) == 11
+    assert await sender.find_dm(PLAYER, "line", NOW, {3}) == 5
+    ((content, options),) = sent
+    assert (content, options["nonce"]) == ("@everyone", "notice-12")
+    assert options["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()

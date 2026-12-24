@@ -27,6 +27,7 @@ from rs_bot.trade import (
     CANCELLED,
     FAILED,
     UNKNOWN_OUTCOME,
+    WAITING_CANCELLED,
     TradeCommand,
     parse_shares,
 )
@@ -234,6 +235,23 @@ async def test_a_trade_that_waits_says_when_it_fills_and_what_is_set_aside(
         f"It fills at the next open, {stamp}.\n{held} See or cancel it with `/trade positions`.",
         "ephemeral": True,
     }
+
+
+async def test_a_trade_cancelled_after_it_began_to_wait_is_not_called_unsettled(session_factory):
+    async def waits_then_is_cancelled(_seconds: float) -> None:
+        async with session_factory() as session:
+            repo = PaperTradeRepository(session)
+            for request in await repo.open_requests():
+                await repo.accept_waiting(request.id, NOW, 10, Decimal("1"))
+                await repo.cancel_waiting(request.id, NOW)
+            await session.commit()
+
+    interaction = Interaction()
+    await TradeCommand(session_factory, FixedClock(NOW), sleep=waits_then_is_cancelled).run(
+        interaction, TradeSide.BUY, "NVDA", "10"
+    )
+
+    assert interaction.calls[-1][1]["content"] == WAITING_CANCELLED
 
 
 async def test_a_request_not_settled_within_a_minute_is_cancelled(session_factory):

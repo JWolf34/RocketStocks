@@ -178,7 +178,10 @@ class NoticeDelivery:
         try:
             await report_unless_refused(self._health, exc)
             async with self._session_factory() as session:
-                await PaperNoticeRepository(session).increment_post_attempts(item.notice.id)
+                attempts = await PaperNoticeRepository(session).increment_post_attempts(item.notice.id)
                 await session.commit()
+            if attempts is not None and attempts >= self._max_attempts:
+                self._counters["paper_dms_abandoned_total"] += 1
+                logger.warning("gave up sending a direct message after %d attempts", attempts)
         except Exception:
             logger.exception("could not record the failed direct message")

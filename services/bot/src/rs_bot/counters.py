@@ -17,6 +17,7 @@ COUNTER_NAMES = (
     "fills_abandoned_total",
     "paper_dms_sent_total",
     "paper_dm_failures_total",
+    "paper_dms_abandoned_total",
     "sweeps_total",
     "notify_wakes_total",
     "listen_reconnects_total",

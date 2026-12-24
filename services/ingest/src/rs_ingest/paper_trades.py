@@ -340,13 +340,13 @@ class PaperTradeHandler:
         due = []
         for trade in waiting:
             assert trade.opens_at is not None  # set as it began to wait
-            if now >= self._closes_at(trade.opens_at):
-                try:
+            try:
+                if now >= self._closes_at(trade.opens_at):
                     await self._cancel_unpriced(trade)
-                except Exception:
-                    logger.exception("waiting trade %d could not be cancelled", trade.id)
-            elif now >= trade.opens_at:
-                due.append(trade)
+                elif now >= trade.opens_at:
+                    due.append(trade)
+            except Exception:
+                logger.exception("waiting trade %d could not be seen to", trade.id)
         minute = now.replace(second=0, microsecond=0)
         if not due or minute == self._quoted_minute or self._gate.dead:
             return

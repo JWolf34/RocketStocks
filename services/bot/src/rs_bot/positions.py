@@ -25,7 +25,13 @@ from rs_analysis.paper import (
 from rs_bot.notices import notice_text
 from rs_bot.render import cents, day_text, dollars, share_count, when
 from rs_bot.report_share import ShareButton, post_shared
-from rs_bot.waiting import CANCEL_PROMPT, CancelView, waiting_line
+from rs_bot.waiting import (
+    CANCEL_PROMPT,
+    CANCEL_PROMPT_FIRST,
+    CANCELLABLE,
+    CancelView,
+    waiting_line,
+)
 from rs_domain import Clock, PaperNotice, PaperTradeRequest, PaperView
 from rs_persistence import (
     PaperNoticeRepository,
@@ -196,9 +202,12 @@ class PositionsCommand:
         """The player's positions at the latest prices, or None when there is nothing to show."""
         async with self._session_factory() as session:
             trades = PaperTradeRepository(session)
-            # Waiting first: one that fills between the reads shows as both, never as neither.
+            # Waiting first, then dropping those the fills show as filled since: a trade that fills
+            # between the reads is neither lost nor counted twice.
             waiting = await trades.waiting_trades(player_id)
             fills = await trades.fills(player_id)
+            filled = {fill.request_id for fill in fills}
+            waiting = [trade for trade in waiting if trade.id not in filled]
             changes = await PaperNoticeRepository(session).since(player_id, self._clock.now() - CHANGES_SHOWN_FOR)
             if not (fills or waiting or changes):
                 return None
@@ -209,7 +218,8 @@ class PositionsCommand:
     async def _offer_cancel(self, interaction: discord.Interaction, waiting: list[PaperTradeRequest]) -> None:
         """Sends the cancel menus on a message of their own, which sharing leaves in place."""
         view = CancelView(self._session_factory, self._clock, waiting)
-        view.message = await interaction.followup.send(CANCEL_PROMPT, view=view, ephemeral=True, wait=True)
+        prompt = CANCEL_PROMPT if len(waiting) <= CANCELLABLE else CANCEL_PROMPT_FIRST
+        view.message = await interaction.followup.send(prompt, view=view, ephemeral=True, wait=True)
 
     async def _show(self, interaction: discord.Interaction, embeds: list[discord.Embed]) -> None:
         """Sends the private answer, the Share button under its last message."""

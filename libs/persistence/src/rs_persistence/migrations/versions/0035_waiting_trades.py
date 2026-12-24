@@ -55,6 +55,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("paper_notice")
     # A release without waiting trades cannot read one.
-    op.execute("UPDATE paper_trade_request SET state = 'cancelled' WHERE state::text = 'waiting'")
+    op.execute("UPDATE paper_trade_request SET state = 'cancelled', settled_at = now() WHERE state::text = 'waiting'")
     op.drop_column("paper_trade_request", "set_aside")
     op.drop_column("paper_trade_request", "opens_at")

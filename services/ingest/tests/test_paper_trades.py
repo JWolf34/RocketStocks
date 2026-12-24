@@ -17,6 +17,7 @@ from rs_domain import (
     IntradayPoll,
     IntradayReading,
     NoticeKind,
+    PaperFill,
     ReadingOrigin,
     StoredDailyBar,
     TradeRefusal,
@@ -724,19 +725,54 @@ async def test_a_trade_with_no_price_by_the_close_is_cancelled(desk):
     assert (notice.kind, notice.facts.shares) == (NoticeKind.WAITING_NO_PRICE, 1)
 
 
-async def test_a_half_day_fills_until_its_close_and_cancels_after(desk):
-    await closes(desk, date(2026, 11, 25), AAA=20.0)
+async def test_a_half_day_fills_until_its_close_and_cancels_at_it(desk):
+    await closes(desk, date(2026, 11, 25), AAA=20.0, BBB=1000.0)
     desk.clock.current = eastern(date(2026, 11, 26), 12, 0)
     early = await desk.buy("AAA", 1)
-    late = await desk.buy("AAA", 1, player=SAM)
+    unpriced = await desk.buy("BBB", 1, player=SAM)
     desk.schwab.traded["AAA"] = eastern(HALF_DAY, 12, 58)
+    desk.schwab.traded["BBB"] = eastern(date(2026, 11, 25), 15, 59)
 
     await open_at(desk, 12, 59, day=HALF_DAY)
-    assert await states(desk, early, late) == [TradeState.FILLED] * 2
+    assert await states(desk, early, unpriced) == [TradeState.FILLED, TradeState.WAITING]
+    await open_at(desk, 13, 0, 0, day=HALF_DAY)
 
-    desk.clock.current = eastern(HALF_DAY, 13, 30)
+    assert await states(desk, unpriced) == [TradeState.CANCELLED]
+    (notice,) = await notices(desk, SAM)
+    assert notice.kind is NoticeKind.WAITING_NO_PRICE
+
     after = await desk.buy("AAA", 1)
     assert (after.state, after.opens_at) == (TradeState.WAITING, eastern(date(2026, 11, 30), 9, 30))
+
+
+async def test_a_waiting_sell_of_shares_no_longer_held_is_cancelled(desk):
+    await desk.buy("AAA", 10)
+    await evening(desk)
+    waiting = await desk.sell("AAA", 8)
+    # Shares taken from under it, as a closed position would.
+    async with desk.session_factory() as session:
+        repo = PaperTradeRepository(session)
+        taken = await repo.request(ALEX, "AAA", TradeSide.SELL, 5, desk.clock.now())
+        await repo.fill(
+            PaperFill(
+                request_id=taken,
+                player_id=ALEX,
+                symbol="AAA",
+                side=TradeSide.SELL,
+                shares=5,
+                price=Decimal("20"),
+                traded_at=desk.clock.now(),
+                filled_at=desk.clock.now(),
+            )
+        )
+        await session.commit()
+
+    await open_at(desk)
+
+    assert await states(desk, waiting) == [TradeState.CANCELLED]
+    (notice,) = await notices(desk)
+    assert (notice.kind, notice.facts.shares) == (NoticeKind.WAITING_NOT_ENOUGH_SHARES, 8)
+    assert rebuild_account(await desk.fills()).shares_of("AAA") == 5
 
 
 async def test_a_waiting_trade_fills_once_schwab_is_back_in_that_session(desk):

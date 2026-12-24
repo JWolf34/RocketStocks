@@ -20,6 +20,10 @@ CANCEL_FAILED = "I could not confirm the cancellation. Check /trade positions."
 # A menu takes 25 options and a message five menus.
 _OPTIONS_PER_MENU = 25
 _MENUS = 5
+CANCELLABLE = _OPTIONS_PER_MENU * _MENUS
+CANCEL_PROMPT_FIRST = (
+    f"{CANCEL_PROMPT} Only the first {CANCELLABLE} are offered: run /trade positions again for the rest."
+)
 CANCEL_SECONDS = 14 * 60.0  # Discord lets the private answer be edited for 15 minutes
 
 
@@ -84,7 +88,7 @@ class CancelView(discord.ui.View):
         self._clock = clock
         # Set by the sender: the private message holding the menus.
         self.message: discord.WebhookMessage | None = None
-        for page in batched(trades[: _OPTIONS_PER_MENU * _MENUS], _OPTIONS_PER_MENU, strict=False):
+        for page in batched(trades[:CANCELLABLE], _OPTIONS_PER_MENU, strict=False):
             self.add_item(_CancelMenu(self, page))
 
     async def cancel(self, interaction: discord.Interaction, request_id: int) -> None:
