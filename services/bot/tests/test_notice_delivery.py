@@ -183,3 +183,27 @@ async def test_the_discord_adapter_sends_to_the_players_direct_messages_and_find
     ((content, options),) = sent
     assert (content, options["nonce"]) == ("@everyone", "notice-12")
     assert options["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+
+async def test_a_closed_position_is_sent_with_the_price_and_its_moment(session_factory):
+    async with session_factory() as session:
+        await PaperNoticeRepository(session).add(
+            PLAYER,
+            NoticeKind.POSITION_CLOSED,
+            "GONE",
+            NOW,
+            NoticeFacts(shares=1, price=Decimal("0.5"), price_day=NOW.date(), price_at=NOW),
+        )
+        await session.commit()
+    sender = FakeDMs()
+
+    await delivery(session_factory, sender).deliver()
+
+    unix = int(NOW.timestamp())
+    assert sender.sent == [
+        (
+            PLAYER,
+            f"Your 1 share of GONE was closed at $0.5000, the last stored price (as of <t:{unix}:f> (<t:{unix}:R>)), "
+            "and $0.50 was added to your cash. GONE was missing from the stock listings 5 days in a row.",
+        )
+    ]

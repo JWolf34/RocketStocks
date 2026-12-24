@@ -1,15 +1,23 @@
 """The registered universe_snapshot job: its schedule and how a night without a snapshot ends."""
 
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
 import pytest
 
-from rs_domain import EASTERN
+from rs_domain import (
+    EASTERN,
+    ClosedPosition,
+    PaperFill,
+    TradeSide,
+    UniverseCounts,
+    UniverseSnapshot,
+)
 from rs_ingest.cron import CronTable, Daily
 from rs_ingest.jobs import Dependencies, register_jobs
 from rs_ingest.rate_limit import RateLimiter
 from rs_observability import HealthTracker, QuietFailure
-from rs_persistence import UniverseRepository
+from rs_persistence import PaperTradeRepository, UniverseRepository
 from rs_sources import ExchangeCalendar
 from rs_sources.testing import (
     NASDAQ_LISTED_HEADER,
@@ -93,3 +101,48 @@ async def test_a_fresh_snapshot_ends_the_run_normally_and_stores_it(session_fact
     assert latest is not None and latest.snapshot_date == date(2026, 10, 19)
     assert {x.symbol: x.optionable for x in latest.listings} == {"AAA": True, "BBB": True}
     assert notices == []
+
+
+async def test_the_nightly_job_closes_positions_in_stocks_that_left_the_listings(session_factory, notices):
+    bought = datetime(2026, 10, 9, 14, 0, tzinfo=UTC)
+    async with session_factory() as s:
+        repo = PaperTradeRepository(s)
+        request_id = await repo.request(7, "GONE", TradeSide.BUY, 10, bought)
+        await repo.fill(
+            PaperFill(
+                request_id=request_id, player_id=7, symbol="GONE", side=TradeSide.BUY, shares=10,
+                price=Decimal(20), traded_at=bought, filled_at=bought,
+            )
+        )
+        for day in (13, 14, 15, 16):
+            await UniverseRepository(s).save(
+                UniverseSnapshot(
+                    snapshot_date=date(2026, 10, day),
+                    as_of=datetime(2026, 10, day, 22, 1, tzinfo=UTC),
+                    counts=UniverseCounts(nasdaq_listed=1, other_listed=1, options_symbols=1, cboe_symbols=1),
+                    optionable_carried=False,
+                    listings=(),
+                )
+            )
+        await s.commit()
+    # Tonight's files fail, so the night has no snapshot of its own: a fifth is still missing.
+    async with session_factory() as s:
+        await UniverseRepository(s).save(
+            UniverseSnapshot(
+                snapshot_date=date(2026, 10, 12),
+                as_of=datetime(2026, 10, 12, 22, 1, tzinfo=UTC),
+                counts=UniverseCounts(nasdaq_listed=1, other_listed=1, options_symbols=1, cboe_symbols=1),
+                optionable_carried=False,
+                listings=(),
+            )
+        )
+        await s.commit()
+    host = FakeDirectoryHost()
+    host.statuses["nasdaqlisted.txt"] = 503
+
+    with pytest.raises(QuietFailure):
+        await _job(session_factory, host).run()
+
+    async with session_factory() as s:
+        closed = (await PaperTradeRepository(s).record(7))[-1]
+    assert isinstance(closed, ClosedPosition) and (closed.symbol, closed.shares) == ("GONE", 10)

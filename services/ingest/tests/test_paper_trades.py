@@ -14,6 +14,7 @@ from sqlalchemy import select
 from rs_analysis.paper import rebuild_account
 from rs_domain import (
     EASTERN,
+    ClosedPosition,
     IntradayPoll,
     IntradayReading,
     NoticeKind,
@@ -28,7 +29,7 @@ from rs_domain import (
     UniverseSnapshot,
 )
 from rs_ingest.monitored import MonitoredBatchQuotes
-from rs_ingest.paper_trades import PaperTradeHandler
+from rs_ingest.paper_trades import PaperTradeHandler, close_vanished_positions
 from rs_ingest.rate_limit import RateLimiter
 from rs_observability import HealthTracker
 from rs_persistence import (
@@ -862,3 +863,108 @@ async def test_a_request_whose_quote_arrives_after_the_close_waits(desk):
 
     assert (await desk.buy("AAA", 1)).state is TradeState.WAITING
     assert await desk.all_fills() == 0
+
+
+# --- stocks that leave the listings -------------------------------------------
+
+# The five sessions of the week after MONDAY's fills.
+EVENINGS = [date(2026, 10, day) for day in (19, 20, 21, 22, 23)]
+
+
+async def snapshots_without(desk, symbol: str, days: list[date]) -> None:
+    for day in days:
+        await list_stocks(desk.session_factory, *({"AAA", "BBB", "SPY", "NEW"} - {symbol}), day=day)
+
+
+async def close_vanished(desk) -> None:
+    desk.clock.current = eastern(EVENINGS[-1], 18, 5)
+    await close_vanished_positions(desk.session_factory, desk.clock)
+
+
+async def record(desk, player: int = ALEX):
+    async with desk.session_factory() as session:
+        return await PaperTradeRepository(session).record(player)
+
+
+async def test_a_stock_missing_from_five_snapshots_is_closed_at_its_last_stored_price(desk):
+    await desk.buy("AAA", 10)
+    await desk.buy("BBB", 1)
+    await desk.buy("AAA", 3, player=SAM)
+    await closes(desk, MONDAY, AAA=25.5)
+    await snapshots_without(desk, "AAA", EVENINGS)
+
+    await close_vanished(desk)
+
+    account = rebuild_account(await record(desk))
+    assert account.cash == Decimal(10_000) - Decimal("20.5") * 10 - 1000 + Decimal("25.5") * 10
+    assert set(account.holdings) == {"BBB"}
+    assert rebuild_account(await record(desk, SAM)).cash == Decimal(10_000) - Decimal("61.5") + Decimal("76.5")
+    closed = (await record(desk))[-1]
+    assert isinstance(closed, ClosedPosition)
+    assert (closed.symbol, closed.shares, closed.price) == ("AAA", 10, Decimal("25.5"))
+    assert (closed.price_day, closed.price_at) == (MONDAY, None)
+    [notice] = await notices(desk)
+    assert (notice.kind, notice.symbol) == (NoticeKind.POSITION_CLOSED, "AAA")
+    assert (notice.facts.shares, notice.facts.price, notice.facts.price_day) == (10, Decimal("25.5"), MONDAY)
+    assert len(await notices(desk, SAM)) == 1
+    assert await desk.all_fills() == 3  # a close is no fill, so nothing is posted for it
+
+
+async def test_a_stock_missing_from_four_snapshots_and_then_back_is_kept(desk):
+    await desk.buy("AAA", 10)
+    await snapshots_without(desk, "AAA", EVENINGS[:4])
+
+    await close_vanished(desk)
+    await list_stocks(desk.session_factory, "AAA", "SPY", day=EVENINGS[4])
+    await close_vanished(desk)
+
+    assert set(rebuild_account(await record(desk)).holdings) == {"AAA"}
+    assert await notices(desk) == []
+
+
+async def test_nothing_is_closed_while_fewer_than_five_snapshots_are_stored(session_factory):
+    await list_stocks(session_factory, "AAA", "SPY")
+    desk = Desk(session_factory)
+    await desk.buy("AAA", 10)
+    await snapshots_without(desk, "AAA", EVENINGS[:3])
+
+    await close_vanished(desk)
+
+    assert set(rebuild_account(await record(desk)).holdings) == {"AAA"}
+
+
+async def test_a_position_is_closed_once(desk):
+    await desk.buy("AAA", 10)
+    await snapshots_without(desk, "AAA", EVENINGS)
+
+    await close_vanished(desk)
+    await close_vanished(desk)
+
+    assert len(await record(desk)) == 2
+    assert len(await notices(desk)) == 1
+
+
+async def test_a_position_with_no_later_stored_price_is_closed_at_the_players_own(desk):
+    await desk.buy("AAA", 10)
+    await closes(desk, FRIDAY, AAA=12.0)  # older than the fill
+    await snapshots_without(desk, "AAA", EVENINGS)
+
+    await close_vanished(desk)
+
+    closed = (await record(desk))[-1]
+    assert (closed.price, closed.price_day, closed.price_at) == (Decimal("20.5"), MONDAY, TEN - timedelta(seconds=2))
+    assert rebuild_account(await record(desk)).cash == Decimal(10_000)
+
+
+async def test_a_rename_leaves_the_cash_to_buy_the_new_ticker(desk):
+    await desk.buy("AAA", 10)
+    await snapshots_without(desk, "AAA", EVENINGS)
+    await close_vanished(desk)
+    desk.clock.current = eastern(date(2026, 10, 26), 10, 0)
+
+    assert (await desk.buy("NEW", 2)).refusal is TradeRefusal.NO_QUOTE  # not yet quoted
+    desk.schwab.prices["NEW"] = 20.5
+    assert (await desk.buy("NEW", 10)).state is TradeState.FILLED
+
+    account = rebuild_account(await record(desk))
+    assert account.shares_of("NEW") == 10 and account.cash == Decimal(10_000) - 205

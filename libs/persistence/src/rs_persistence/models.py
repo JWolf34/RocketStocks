@@ -584,6 +584,23 @@ class PaperFillRow(Base):
     post_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class PaperCloseRow(Base):
+    """paper_close: one position closed because its stock left the listings, part of the
+    record an account is worked out from. `price_at` is null when `price` is a daily close."""
+
+    __tablename__ = "paper_close"
+    __table_args__ = (Index("ix_paper_close_player_id", "player_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    player_id: Mapped[int] = mapped_column(BigInteger)
+    symbol: Mapped[str] = mapped_column(Text)
+    shares: Mapped[int] = mapped_column(BigInteger)
+    price: Mapped[Decimal] = mapped_column(Numeric)
+    price_day: Mapped[date] = mapped_column(Date)
+    price_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    closed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
 class ChannelSettingRow(Base):
     """channel_setting: the channel an admin chose for one kind of post. A plain id, not a
     key: the channel lives in Discord and may be deleted there."""

@@ -32,7 +32,7 @@ from rs_bot.waiting import (
     CancelView,
     waiting_line,
 )
-from rs_domain import Clock, PaperNotice, PaperTradeRequest, PaperView
+from rs_domain import Clock, PaperFill, PaperNotice, PaperTradeRequest, PaperView
 from rs_persistence import (
     PaperNoticeRepository,
     PaperTradeRepository,
@@ -202,17 +202,17 @@ class PositionsCommand:
         """The player's positions at the latest prices, or None when there is nothing to show."""
         async with self._session_factory() as session:
             trades = PaperTradeRepository(session)
-            # Waiting first, then dropping those the fills show as filled since: a trade that fills
-            # between the reads is neither lost nor counted twice.
+            # Waiting first, then dropping those the record shows as filled since: a trade that
+            # fills between the reads is neither lost nor counted twice.
             waiting = await trades.waiting_trades(player_id)
-            fills = await trades.fills(player_id)
-            filled = {fill.request_id for fill in fills}
+            record = await trades.record(player_id)
+            filled = {event.request_id for event in record if isinstance(event, PaperFill)}
             waiting = [trade for trade in waiting if trade.id not in filled]
             changes = await PaperNoticeRepository(session).since(player_id, self._clock.now() - CHANGES_SHOWN_FOR)
-            if not (fills or waiting or changes):
+            if not (record or waiting or changes):
                 return None
-            prices = await latest_prices(session, rebuild_account(fills).holdings.keys())
-        account = value_account(fills, prices.readings, prices.closes, prices.market_day)
+            prices = await latest_prices(session, rebuild_account(record).holdings.keys())
+        account = value_account(record, prices.readings, prices.closes, prices.market_day)
         return Positions(account, waiting, changes)
 
     async def _offer_cancel(self, interaction: discord.Interaction, waiting: list[PaperTradeRequest]) -> None:

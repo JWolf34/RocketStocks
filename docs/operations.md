@@ -177,6 +177,7 @@ There the bot needs View Channel, Send Messages and Read Message History, the la
 
 A trade placed while the market is closed waits, and ingest fills it from the next open, which needs ingest running and Schwab signed in; one with no price by that session's close is cancelled.
 The player gets a direct message when a waiting trade fills or is cancelled (`paper_notice`); if they block those, `/trade positions` still shows it.
+The nightly Universe job closes a held stock that five stored Universe snapshots in a row do not list, at its last stored price (`paper_close`), and tells its players the same way; it posts nothing in the channel.
 
 Without a channel, trading works and nothing is posted.
 A fill made before the channel was chosen, or one over an hour old, is never posted (`paper_fill.delivery` of `stale`).
@@ -1063,7 +1064,7 @@ These kinds of data cannot be fetched again:
 
 - Popularity snapshots (`popularity_snapshot`): ApeWisdom serves only the current reading, so a missed poll is gone for good.
 - The `/report` usage record (`report_use`): who used it and when.
-- Paper trading (`paper_fill`, `paper_trade_request`, `paper_notice` and `paper_view`): the fills are the only record of every account, so losing them loses what each player holds; the requests include the trades still waiting for the open, the notices what each player was told, and the views who opened positions or the Leaderboard.
+- Paper trading (`paper_fill`, `paper_close`, `paper_trade_request`, `paper_notice` and `paper_view`): the fills and closed positions are the only record of every account, so losing them loses what each player holds; the requests include the trades still waiting for the open, the notices what each player was told, and the views who opened positions or the Leaderboard.
 - User state such as settings and roles.
   These are written by the bot and live in the same database.
 - Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 207 days, and not the record of a poll, so older readings are gone for good.

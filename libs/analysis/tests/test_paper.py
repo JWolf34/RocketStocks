@@ -1,4 +1,4 @@
-"""The account worked out from a record of fills."""
+"""The account worked out from a record of fills and closed positions."""
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -19,6 +19,7 @@ from rs_analysis.paper import (
     value_account,
 )
 from rs_domain import (
+    ClosedPosition,
     IntradayReading,
     PaperFill,
     PaperTradeRequest,
@@ -197,3 +198,36 @@ def test_waiting_buys_set_cash_aside_and_waiting_sells_shares():
     assert cash_set_aside(trades) == Decimal("30.4")
     assert shares_set_aside(trades, "AAA") == 6
     assert (cash_set_aside([]), shares_set_aside([], "AAA")) == (0, 0)
+
+
+def closed(symbol: str, shares: int, price: str) -> ClosedPosition:
+    return ClosedPosition(
+        player_id=7,
+        symbol=symbol,
+        shares=shares,
+        price=Decimal(price),
+        price_day=date(2026, 7, 6),
+        closed_at=AT + timedelta(days=7),
+    )
+
+
+def test_a_closed_position_pays_its_shares_into_cash():
+    record = [buy("AAA", 10, "20"), buy("BBB", 1, "100"), closed("AAA", 10, "25.5")]
+
+    account = rebuild_account(record)
+
+    assert account.cash == STARTING_CASH - 200 - 100 + 255
+    assert account.holdings == {"BBB": Holding(1, Decimal(100))}
+
+
+def test_a_stock_bought_again_after_its_position_was_closed_starts_its_average_again():
+    record = [buy("AAA", 10, "20"), closed("AAA", 10, "30"), buy("AAA", 2, "50")]
+
+    assert rebuild_account(record).holdings == {"AAA": Holding(2, Decimal(50))}
+
+
+def test_a_closed_position_is_valued_as_cash():
+    account = value_account([buy("AAA", 10, "20"), closed("AAA", 10, "25")], {}, {}, None)
+
+    assert account.holdings == ()
+    assert account.value == account.cash == STARTING_CASH + 50
