@@ -34,6 +34,7 @@ from rs_analysis.price import (
     volume_reading,
 )
 from rs_analysis.surges import Surge, past_surges
+from rs_bot.discord_sender import report_discord_health
 from rs_bot.render import (
     NoOptions,
     Report,
@@ -55,6 +56,7 @@ from rs_domain import (
     TrackRecord,
     eastern_day,
 )
+from rs_observability import HealthTracker
 from rs_query import (
     chain,
     daily_bars_as_of,
@@ -79,6 +81,14 @@ _Field = tuple[str, str]
 def refused(exc: discord.HTTPException) -> bool:
     """Discord turned this message down, so nothing was posted and a smaller one may go."""
     return 400 <= exc.status < 500 and exc.status != 429
+
+
+async def report_unless_refused(health: HealthTracker, exc: Exception) -> None:
+    """Count a delivery's failure against Discord's health, unless Discord only refused this
+    one message or channel (a deleted thread, a lost permission): reported as Discord failing,
+    the next Alert would clear it and it would flap."""
+    if not (isinstance(exc, discord.HTTPException) and refused(exc)):
+        await report_discord_health(health, exc)
 
 
 async def send_with_fallback[T](

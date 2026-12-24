@@ -2,7 +2,7 @@
 the admin `/setup`.
 
 Handlers are thin: each hands its arguments to `ReportCommand`, `TradeCommand`, `PingRoles` or
-`SchwabAuthFlow` and sends the answer back. `/setup` is hidden from members who are not server administrators (Discord's
+`ChannelSettings` or `SchwabAuthFlow` and sends the answer back. `/setup` is hidden from members who are not server administrators (Discord's
 default member permissions; the Schwab sign-in then checks the owner or configured admin on
 its own). Administrator is the one permission both John and the operator hold and no member
 has by default; a server admin can still widen or narrow it in Server Settings, Integrations.
@@ -13,6 +13,7 @@ from typing import cast
 import discord
 from discord import app_commands
 
+from rs_bot.channels import PURPOSE_LABELS, ChannelSettings, channel_info
 from rs_bot.pings import (
     DiscordGuildRoles,
     PingMember,
@@ -29,6 +30,7 @@ SETUP_PERMISSIONS = discord.Permissions(administrator=True)
 MENU_TIMEOUT_SECONDS = 300.0
 
 _TRIGGER_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in TRIGGER_LABELS.items()]
+_PURPOSE_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in PURPOSE_LABELS.items()]
 
 
 def _guild_roles(interaction: discord.Interaction) -> DiscordGuildRoles:
@@ -105,6 +107,28 @@ def add_roles_commands(setup: app_commands.Group, pings: PingRoles) -> None:
         )
 
 
+def add_channels_commands(setup: app_commands.Group, channels: ChannelSettings) -> None:
+    group = app_commands.Group(name="channels", description="Which channel posts go to", parent=setup)
+
+    @group.command(name="add", description="Choose the channel for a kind of post")
+    @app_commands.describe(purpose="What posts there", channel="A channel I can post in")
+    @app_commands.choices(purpose=_PURPOSE_CHOICES)
+    async def add(interaction: discord.Interaction, purpose: str, channel: discord.TextChannel) -> None:
+        await interaction.response.send_message(
+            await channels.add(purpose, channel_info(channel)), ephemeral=True
+        )
+
+    @group.command(name="remove", description="Stop posting a kind of post")
+    @app_commands.describe(purpose="What should no longer post")
+    @app_commands.choices(purpose=_PURPOSE_CHOICES)
+    async def remove(interaction: discord.Interaction, purpose: str) -> None:
+        await interaction.response.send_message(await channels.remove(purpose), ephemeral=True)
+
+    @group.command(name="show", description="Show which channel each kind of post goes to")
+    async def show(interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(await channels.show(), ephemeral=True)
+
+
 def register_commands(
     tree: app_commands.CommandTree,
     *,
@@ -112,6 +136,7 @@ def register_commands(
     pings: PingRoles,
     reports: ReportCommand,
     trades: TradeCommand,
+    channels: ChannelSettings,
     admin_user_id: int | None,
 ) -> None:
     setup = app_commands.Group(
@@ -122,6 +147,7 @@ def register_commands(
     )
     add_schwab_command(setup, flow, admin_user_id)
     add_roles_commands(setup, pings)
+    add_channels_commands(setup, channels)
     tree.add_command(setup)
     add_pings_command(tree, pings)
     add_report_command(tree, reports)

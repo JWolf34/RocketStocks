@@ -11,6 +11,7 @@ import discord
 import pytest
 from discord import app_commands
 
+from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
@@ -119,6 +120,7 @@ def _command(session_factory, ingest: FakeIngest, admin_user_id: int | None):
         pings=PingRoles(session_factory),
         reports=ReportCommand(session_factory, FixedClock(), new_counters()),
         trades=TradeCommand(session_factory, FixedClock()),
+        channels=ChannelSettings(session_factory, FixedClock()),
         admin_user_id=admin_user_id,
     )
     return tree.get_command("setup").get_command("schwab")

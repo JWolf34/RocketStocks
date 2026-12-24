@@ -72,6 +72,16 @@ def filled_text(fill: PaperFill) -> str:
     )
 
 
+def posted_text(name: str, fill: PaperFill) -> str:
+    """The line posted for everyone when a trade fills."""
+    verb = "bought" if fill.side is TradeSide.BUY else "sold"
+    name = discord.utils.escape_markdown(name)
+    return (
+        f"{name} {verb} {fill.shares:,} {fill.symbol} at {dollars(fill.price)} "
+        f"({_eastern_time(fill.traded_at)})"
+    )
+
+
 def refused_text(request: PaperTradeRequest) -> str:
     symbol, facts = request.symbol, request.facts
     match request.refusal:
