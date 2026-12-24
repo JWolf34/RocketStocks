@@ -201,7 +201,7 @@ If the two releases' compose files pin different `timescale/timescaledb` images,
 **The schema changed**, or you are not sure: the earlier version cannot run on the newer database (its `migrate` fails with `Can't locate revision`), so the backup taken before the upgrade goes back first.
 Everything recorded since that backup is lost, so roll back soon or not at all.
 
-1. Restore that backup: "Restore from a dump", steps 1 and 2, then "Verify a restore".
+1. Restore that backup: "Restore from a dump", steps 1 to 3, then "Verify a restore".
    Do not run `migrate` or start the services: they are still the newer version.
 2. In the stack's editor, replace the file with the earlier release's `docker-compose.yml` and click "Update the stack".
 3. Check as in "First deploy", step 5.
@@ -1042,20 +1042,37 @@ On a new host, first make the stack as in "First deploy" with the release the du
    ```
    docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
    ```
-2. Replace the database, put Timescale into restore mode, load the dump, then leave restore mode.
+2. Check the dump, before anything is deleted.
+   A dump loads only into the Timescale version that took it, not into a newer one.
+   The image carries earlier versions too, so step 3 creates the extension at the dump's version and updates it afterwards.
+   The Postgres major version must match.
+   These commands read the whole dump, then its Timescale version, and look for that version in the image:
+   ```
+   docker exec -i rocketstocks-v2-timescaledb-1 pg_restore -f - < rocketstocks.dump > /dev/null && echo "the dump reads to its end"
+   ts="$(docker exec -i rocketstocks-v2-timescaledb-1 pg_restore --data-only --table=metadata -f - < rocketstocks.dump | awk '$1 == "timescaledb_version" {print $2}')"
+   psql -X -At -c "SELECT version FROM pg_available_extension_versions WHERE name = 'timescaledb' AND version = '$ts'"
+   ```
+   It must print `the dump reads to its end` and then a version number.
+   If either is missing, stop here: nothing has been deleted.
+   Either the dump cannot be read, or this image cannot load it and you need a release with a newer `timescaledb` image.
+3. In the same shell, replace the database, put Timescale into restore mode, load the dump, leave restore mode and update the extension to the image's version.
    `dropdb` deletes the existing database, so be sure that is what you want.
+   `-T template0` makes the new database without an extension: the default template still has the version the volume was first made with.
    Each statement runs in its own session, as shown.
    ```
    docker exec rocketstocks-v2-timescaledb-1 dropdb -U postgres --force rocketstocks
-   docker exec rocketstocks-v2-timescaledb-1 createdb -U postgres rocketstocks
-   psql -X -At -c "CREATE EXTENSION IF NOT EXISTS timescaledb"
+   docker exec rocketstocks-v2-timescaledb-1 createdb -U postgres -T template0 rocketstocks
+   psql -X -At -c "CREATE EXTENSION timescaledb VERSION '$ts'"
    psql -X -At -c "SELECT timescaledb_pre_restore()"
    docker exec -i rocketstocks-v2-timescaledb-1 pg_restore -U postgres -d rocketstocks --no-owner --no-privileges < rocketstocks.dump
    psql -X -At -c "SELECT timescaledb_post_restore()"
+   psql -X -c "ALTER EXTENSION timescaledb UPDATE"
+   psql -c "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
    ```
-   The image's Timescale version must be the same as or newer than the one that took the dump, and the Postgres major version must match.
    Read the `pg_restore` output: a clean restore prints nothing and exits 0.
-3. Run the deployed version's migrate step again, then check the schema.
+   `extversion` must equal the version in the `timescaledb` image tag.
+   A notice that the version is already installed means there was nothing to update.
+4. Run the deployed version's migrate step again, then check the schema.
    The dump leaves out role grants (`--no-privileges`), so the step reapplies them and the per-service roles' passwords from the stack's variables.
    If the dump is from an older release, it also upgrades the schema to head.
    ```
@@ -1065,12 +1082,12 @@ On a new host, first make the stack as in "First deploy" with the release the du
    ```
    `current` must print the head revision and `check` must report no drift.
    Verify the restore now (see "Verify a restore"), before anything writes new rows.
-4. Start the services and watch them come up healthy on the restored data:
+5. Start the services and watch them come up healthy on the restored data:
    ```
    docker start rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
    docker ps
    ```
-5. Account for the gap between the backup and now.
+6. Account for the gap between the backup and now.
    Popularity snapshots from that window are lost for good.
    Daily bars repair themselves on the next runs.
    If the restored token is older than seven days, run `/setup schwab`.
@@ -1087,7 +1104,7 @@ On a new host, first make the stack as in "First deploy" with the release the du
    docker start rocketstocks-v2-timescaledb-1
    ```
 2. Confirm `database system is ready to accept connections` in `docker logs rocketstocks-v2-timescaledb-1`.
-3. Run the migrate step and the `current` and `check` commands from step 3 above, then start the services as in step 4.
+3. Run the migrate step and the `current` and `check` commands from "Restore from a dump", step 4, then start the services as in its step 5.
 
 ### Verify a restore
 
