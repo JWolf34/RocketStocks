@@ -257,7 +257,7 @@ It needs Attach Files there too for the chart; without it the text is shared alo
 
 Alerts ping by Trigger, so people opt in to what pings them:
 
-1. Create a server role for each Trigger you want pinged, for example `popularity-surge`, and turn on "Allow anyone to @mention this role" for it.
+1. Create a server role for each Trigger you want pinged, for example `popularity-surge` and `volume-surge`, and turn on "Allow anyone to @mention this role" for it.
    A role that is not mentionable is still shown in the Alert, but Discord does not notify its members.
    The alternative, giving the bot the Mention Everyone permission, lets it notify any role and is not needed.
 2. As an administrator, run `/setup roles add`, choose the Trigger and the role.
@@ -344,6 +344,11 @@ It has no TLS and no rate limits, so it must never be reachable from the interne
 
 Every route needs the key, the OpenAPI schema (`/openapi.json`) and the docs page (`/docs`) included; only `/health` is open.
 A browser opening `/docs` sends no key and gets a 401, so fetch the schema with `curl` as above.
+
+`/v1/intraday-readings/{symbol}?start=2026-07-06&end=2026-07-10` serves a stock's 15-minute readings for those sessions (see "Intraday readings"): price, volume so far, quote time and origin.
+`volume` is what Schwab said; a backfilled reading also carries `volume_scale`, and `volume` times `volume_scale` is an estimate of the real count (see "Backfill the intraday readings").
+Without the dates it serves the session of the stock's latest reading.
+A mark without a reading is listed under `data.gaps` as `not_read` (polled, but the stock was not read) or `no_poll` (no poll recorded), never as zero.
 
 `/v1/earnings/{ticker}` serves only stored calendar snapshots and computes no EDGAR estimate.
 Earnings is paused (see "Earnings calendar"), so nothing stores new snapshots.
@@ -612,13 +617,14 @@ The verdicts, in the order they are decided:
 - `stale`: the hit is more than an hour old when decided (a catch-up after an outage).
   Recorded, never posted.
 - `reply`: the stock already has its Alert today and this hit escalates, and the stock has had fewer than 3 replies today.
-  Escalation is a sub-rule neither the Alert nor an earlier reply carried, or strength at least `REPLY_STRENGTH_MARGIN` above the highest strength announced so far that day.
+  Escalation is judged against what the hit's own Trigger has said on the stock that day: a sub-rule none of its Alert or replies carried, or strength at least `REPLY_STRENGTH_MARGIN` above the highest it announced.
+  The first hit of a Trigger that has said nothing on the stock escalates when it clears that Trigger's bar.
   A reply is a row in `alerts` with `reply_to` set, posts in the Alert's thread, never pings and never uses the budget.
 - `repeat`: the stock already has its Alert today and this hit does not escalate (or the replies are used up).
-- `below_bar`: no Alert yet, and the strength is under the bar.
-  The stock can still get its first Alert later in the day.
+- `below_bar`: the strength is under the bar, and either the stock has no Alert yet (it can still get its first later in the day) or this is a Trigger's first hit on a stock the other Trigger alerted.
 - `over_budget`: no Alert yet, the strength clears the bar, and the day already has 5 Alerts (`DAILY_BUDGET`).
   The budget never frees within a day, so this is final for the stock until the next Eastern day.
+  While Volume surge posts, the two Triggers share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`); see "Volume surge".
 - `posted`: the rest.
 
 A day is the US Eastern calendar day.
@@ -670,7 +676,7 @@ Three jobs run beside each other:
 | 18:05 to 20:00 | `universe_snapshot` | The night's Universe, once the listing files are stamped after the close; it makes no Schwab calls and does not hold the chains back |
 | 07:00 | `morning_open_interest` | The morning pass: every optionable chain again, keeping only open interest |
 
-The three Schwab passes share one budget of `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` (default 120, Schwab's documented limit), which is why they run one after the other: about 5,500 chain calls take about 46 minutes alone, and about 13,000 bar calls about 108 minutes.
+The three Schwab passes share one budget of `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` (default 120, Schwab's documented limit; the intraday backfill shares it through the `schwab_budget` table), which is why they run one after the other: about 5,500 chain calls take about 46 minutes alone, and about 13,000 bar calls about 108 minutes.
 Each stage starts when the one before ends, whether it ended well or not: a stage that failed does not hold back the next, which reads what is stored and skips what is recorded, and the failure is raised once the last stage has run.
 A dead Schwab token, or no token stored at all, ends the whole run at once instead; the daemon pauses Schwab jobs and runs the sweep again when the sign-in reopens the gate, and every stage skips what it had already recorded.
 
@@ -688,6 +694,211 @@ That includes a restart outside a pass's window, with these results:
 
 The Universe snapshot has its own section below.
 
+### Intraday readings
+
+The `intraday_poll` job runs every 15 minutes of the regular session, from 15 minutes after the open to the close, half days included (9:45 to 16:00 ET on a full day).
+It asks Schwab batch quotes for every listing of the latest stored Universe and SPY, 200 to a call, so a poll is about 65 calls of the shared budget.
+It has no setting and no off switch.
+
+- `intraday_reading` holds one row per stock per poll: `polled_at` (the 15-minute mark), `symbol`, `price`, `previous_close` (empty when Schwab gave none), `volume` so far that day, `quote_time` and `origin` (`live`).
+  Readings are compressed after their chunk ends and are never dropped.
+- `intraday_poll` holds one row per poll: how many stocks were `asked`, `read` and `failed`.
+  A stock that is asked and neither read nor failed is one Schwab says it does not know.
+  A stock without a reading at a mark is unobserved, not zero.
+- A missed poll is not caught up: a mark more than 5 minutes past (a restart, a sign-in that reopened the token gate) is left without a record.
+- A poll with more than about 5% of its stocks failed, or a 429, pings `Schwab intraday quotes is failing`; the next good poll pings the recovery.
+
+Read today's polls:
+```
+psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, failed, completed_at - polled_at AS took FROM intraday_poll WHERE (polled_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date ORDER BY 1"
+```
+
+### Volume surge
+
+The `volume_surge` job runs every minute and judges the live readings of each poll stored since its last run, from 30 minutes after the open to the close.
+Each hit is a `candidate` with `trigger` `volume_surge`; `inputs` holds the sub-rules that fired (`unusual_volume`, `price_move`) and the values it was judged on, and `price_missing` says why a price was not compared.
+
+Posting is off unless `RS_INGEST_VOLUME_SURGE_POSTING` is `true`.
+While it is off, every hit has the verdict `withheld`, and Popularity keeps its budget of 5 and its bar.
+While it is on, a hit posts as an Alert under the same rules as Popularity's, and:
+
+- The two Triggers share at most 6 Alerts per Eastern day, at most 4 from either, and each bar is set for about 3 on a typical day.
+  Popularity's bar and budget change with the setting, even while Volume surge judges nothing.
+- On a stock already alerted that day, the other Trigger's hit replies in the thread only when it clears its own bar.
+  A stock gets at most 3 replies a day in all.
+- With `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false`, a hit without a price move is withheld; the stock can still post later that day on a price move.
+- An Alert pings the role mapped to Volume surge: create the role, then `/setup roles add`, choose Volume surge and the role, and members opt in with `/pings` (see "Discord permissions and role pings").
+
+To turn posting off, without a release:
+
+1. Set the stack variable `RS_INGEST_VOLUME_SURGE_POSTING=false` in Portainer (see "Conventions").
+2. "Update the stack" (the file stays as it is), which recreates `ingest` with the new value (`docker restart` keeps the old one).
+
+Alerts already posted stay, later hits are stored `withheld`, and Popularity is back to its own bar and a budget of 5.
+On the day itself, Alerts that Volume surge posted earlier still count against those 5.
+An Alert stored but not yet sent by the bot still posts, within an hour of its hit.
+
+The normal volume by a time of day comes from the curve in the code (`VOLUME_CURVE` in `rs_analysis/intraday.py`, see "The volume probe").
+Every hit is judged on that one curve, whatever the stock's size and the dollar volume setting; a Report's line on a stock under $1M a day uses a second one (`SMALL_STOCK_VOLUME_CURVE`).
+
+To launch, in this order:
+
+1. Deploy a release that holds the measured volume curve and scales backfilled volume (see "Upgrade to a new version"), with posting off.
+2. Run the backfill to the end (see "Backfill the intraday readings"), then `docker restart rocketstocks-v2-ingest-1`.
+   Hits cannot be ranked, so none posts, without readings on at least 7 of the last 30 days.
+3. Check that new hits have a strength (the query under "Count today's hits").
+4. Create and map the Volume surge role, then set the stack variable `RS_INGEST_VOLUME_SURGE_POSTING=true` and update the stack.
+
+Volume surge launches before its launch test and is tuned afterwards (see "Volume surge Track records and the launch test").
+
+The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30), `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing the stack variable of one, update the stack.
+The multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move) are not settings.
+
+`strength` ranks a hit against the rule replayed over the readings, live and backfilled, of the 30 days before.
+A day counts when SPY has a reading at half of its 15-minute marks or more.
+With fewer than 7 counted days, or no hit in the replayed days, hits are stored with no strength and Ops hears `Volume surge ranking is failing` once.
+The replayed days are kept in memory, so restart ingest after a backfill or a fill of the daily bars has finished.
+
+Count today's hits:
+```
+psql -c "SELECT hit_at AT TIME ZONE 'America/New_York' AS mark, count(*), count(*) FILTER (WHERE inputs->'fired' ? 'price_move') AS price_moves, count(strength) AS ranked FROM candidate WHERE trigger = 'volume_surge' AND day = (now() AT TIME ZONE 'America/New_York')::date GROUP BY 1 ORDER BY 1"
+```
+
+### Volume surge Track records and the launch test
+
+The nightly Outcomes job measures Volume surge's cases after Popularity's, over a replay of the rule on every stored reading merged with the candidates the live job stored.
+It keeps one Track record for volume only and one for volume with a price move (`track_record.kind`, `volume_only` or `price_move`; Popularity's is empty).
+A case's kind is that of the hit whose Alert posted, or of the day's first hit when none did.
+A reply never times a case: a hit announced only as a reply on the other Trigger's Alert leaves the case at the day's first hit.
+Each row also holds the rest of the day: from the first reading after the case to that day's last, less SPY's (`rest_of_day_cases`, `rest_of_day_median_excess`, `rest_of_day_share_beating`).
+The job judges by the price, dollar volume and start settings above, so a changed one reaches the Track record at the next run.
+The two posting settings do not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so they can change those: with volume only withheld, a later price move that posts makes it a price-move case.
+A Volume surge Alert shows the Track record of its own kind with the rest-of-day line, and a Report shows each kind that has fired on the stock.
+
+The launch test says whether each kind is worth posting.
+It is run after launch, not before: posting is already on while the multiples are settled and the test is run.
+Run it outside the evening sweep and market hours (it reads every stored reading, takes minutes and needs about 2.5 GB of free memory).
+It reads only, and names no stock, so its output can be pasted into an issue.
+
+1. Settle the multiples first, on hit counts alone and before looking at the test's result:
+   ```
+   docker exec rocketstocks-v2-ingest-1 python -m rs_ingest.tools.volume_launch_test --hits-only
+   ```
+   It prints the stocks hit a session at the rule's multiples (3x the normal volume, 2x the typical move) and at others, and compares judging from 15 and from 30 minutes after the open, with how often a first hit still holds 15 minutes later.
+   Stocks are counted by the kind of their first hit; `any move` counts every stock with a price move that day.
+   The multiples are in `rs_analysis/volume_surge.py`; changing one bumps `RULE_VERSION`.
+2. Then run it without `--hits-only`.
+   It adds, per kind and for 1, 5 and 20 sessions, the share of cases that moved 2x the stock's typical move or more, the same stocks' ordinary share, and the 95% interval of the difference, resampled by day.
+   A kind passes when the interval is wholly above zero at one horizon or more; a horizon with fewer than 30 cases, or with cases on one day only, cannot pass.
+   If volume only fails, set the stack variable `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false` and update the stack, so only price moves post.
+   If both fail, turn posting off (see "Volume surge") and decide on the numbers.
+
+### Backfill the intraday readings
+
+The backfill fills past readings from Schwab's five-minute bars, about 260 days (a median of 191 sessions a stock), for every listing of the latest Universe and SPY.
+Each reading it writes has `origin` `backfilled`, and none of them leads to an Alert.
+
+Before the first run:
+
+- Ingest runs this version, so the migrations are applied and its calls go through the shared budget.
+- The Schwab sign-in is current, a Universe is stored, and the daily bars are filled: the previous close and the volume scale factor of a backfilled reading come from `daily_bar`, and a stock filled without them has neither.
+- No evening's daily bars pass is under way or still to come for a session that has closed: a session filled before its daily bar is stored gets no factor, and a rerun does not add it (the statement below does).
+
+1. Start it detached, on a day the token has more than a few hours left:
+   ```
+   rs_run ingest --rm=false -d --name intraday-backfill "$(rs_image)" python -m rs_ingest.tools.intraday_backfill
+   docker logs -f intraday-backfill
+   ```
+   `rs_run` is one of the shell functions of "Conventions"; `--rm=false` keeps the container, its log and its exit status after it ends.
+2. Read the closing summary, the last lines of the log: how many stocks were `filled`, `empty` and `failed`, how many are `left`, the readings stored and the stock sessions labelled suspected split.
+   It exits 0 when every stock is filled or empty (`docker ps -a --filter name=intraday-backfill` shows `Exited (0)`).
+   Then `docker rm intraday-backfill` removes it.
+3. When it exits 1 (failures, a dead token, a 429), or after a restart of the host, fix what the log names, remove the container and start it again: it resumes.
+   A new Schwab sign-in is picked up only by a new start.
+   ```
+   docker rm -f intraday-backfill
+   ```
+
+**Expected duration:** about 3 to 4 hours of free budget.
+The 13,000 or so calls take under 2 hours at 120 a minute; reading each answer and storing its readings, about a second a stock on a development machine, takes longer.
+That holds when one call answers a stock's whole history, which the volume probe reports; if it takes several calls, multiply by that number.
+Stocks with no trade on the first day of SPY's history are asked twice.
+It calls Schwab only in slots of the shared budget that ingest leaves free, and stands back until ingest has made no call for 30 seconds.
+So it makes no progress during the chain passes and the daily bars pass, and loses about a minute in every 15 while the market is open: started before the evening sweep, it finishes hours later than its own work takes.
+The volume probe and the sweep probe keep their own rate and do not take part, so do not run the backfill beside either.
+
+What it stores:
+
+- One reading per 15-minute mark of each session Schwab answered with a bar, up to the last settled session.
+  A session with no bar is left unobserved; a mark before the session's first trade has zero volume at the previous close.
+- `volume` is the five-minute bars' sum with pre-market included (`BACKFILL_VOLUME_SUM` in `rs_ingest/tools/intraday_backfill.py`), never changed afterwards.
+  The reading at the close (13:00 on a half day) also counts the bar that starts at the close, which holds the closing auction.
+- `volume_scale` is that day's daily bar volume over its five-minute total.
+  Five-minute bars hold about three quarters of the daily bar, so everything that judges a backfilled reading uses `volume` times `volume_scale`; a live reading has no factor and needs none.
+  A session with no daily bar, no volume or a suspected split has no factor, and its readings are not judged.
+- `suspected_split` is true for a session whose last five-minute price and daily close differ by a split ratio or by more than 20% either way (its own or the previous session's), or whose price jumps by a split ratio from the previous close; nothing is to fire on those readings.
+  Volume surge also checks each reading's previous close against the stored daily close when it judges it, so a split after the reading was stored stops it too.
+- `intraday_backfill` holds one row per stock settled: `filled` or `empty`, and the last session asked for.
+  A rerun skips a stock filled through the last settled session and one found empty within a week, and asks every failed one again.
+  It never changes a stored reading, live or backfilled.
+- It writes no `intraday_poll` rows.
+
+Count the backfilled sessions of stocks with no factor, by month:
+```
+psql -c "SELECT date_trunc('month', day) AS month, count(*) FILTER (WHERE unscaled) AS unscaled, count(*) AS sessions FROM (SELECT symbol, (polled_at AT TIME ZONE 'America/New_York')::date AS day, bool_and(volume_scale IS NULL) AS unscaled FROM intraday_reading WHERE origin = 'backfilled' GROUP BY 1, 2) AS stock_session GROUP BY 1 ORDER BY 1"
+```
+
+A rerun never changes a stored reading, so it does not add or correct a factor.
+
+#### Recompute the factor from the stored readings
+
+The reading at the close holds the day's five-minute total as its `volume`, so the factor can be recomputed at any time from `intraday_reading` and `daily_bar`, with no call to Schwab.
+Do this after daily bars were filled or corrected, or for a session that was filled before its daily bar was stored.
+It changes `volume_scale` of backfilled readings only, never `volume`, a live reading or a session labelled suspected split.
+A session with no daily bar or a total of zero gets no factor, and so does one whose daily close and price at the close are more than 20% apart, since the two are then on different bases.
+A stock's day with no backfilled reading at the close is left as it is: no earlier mark stands in for the total.
+
+The statement may have to decompress every compressed chunk, so check the free disk first, and run it outside the nightly sweep.
+```
+psql -c "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 0;
+WITH closes AS (
+    SELECT max(polled_at) AS closed_at FROM intraday_reading WHERE origin = 'backfilled'
+    GROUP BY (polled_at AT TIME ZONE 'America/New_York')::date
+    HAVING (max(polled_at) AT TIME ZONE 'America/New_York')::time IN ('13:00', '16:00')
+), factors AS (
+    SELECT r.symbol, (r.polled_at AT TIME ZONE 'America/New_York')::date AS day,
+        CASE WHEN greatest(d.close / r.price, r.price / d.close) <= 1.2
+            THEN NULLIF(d.volume, 0)::double precision / NULLIF(r.volume, 0) END AS volume_scale
+    FROM closes AS c
+    JOIN intraday_reading AS r ON r.polled_at = c.closed_at AND r.origin = 'backfilled' AND NOT r.suspected_split
+    LEFT JOIN daily_bar AS d
+        ON d.symbol = r.symbol AND d.session_date = (r.polled_at AT TIME ZONE 'America/New_York')::date
+)
+UPDATE intraday_reading AS t SET volume_scale = f.volume_scale FROM factors AS f
+WHERE t.symbol = f.symbol AND (t.polled_at AT TIME ZONE 'America/New_York')::date = f.day
+    AND t.origin = 'backfilled' AND NOT t.suspected_split AND t.volume_scale IS DISTINCT FROM f.volume_scale"
+```
+Then restart ingest, which keeps the days it has replayed for the Track records in memory:
+```
+docker restart rocketstocks-v2-ingest-1
+```
+
+#### Delete and fill again
+
+The statement is not enough in these cases:
+
+- the choice of bars that are summed changed;
+- the readings were stored by a build without `volume_scale` (before migration `0035`), whose reading at the close lacks the bar that starts there: do not run the statement on those;
+- a previous close left empty has to be filled, or a suspected split labelled again.
+
+For these, delete the backfilled readings and the records and run the backfill again.
+Schwab holds only about 260 days, so older sessions are gone for good:
+```
+psql -c "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 0; DELETE FROM intraday_reading WHERE origin = 'backfilled'"
+psql -c "TRUNCATE intraday_backfill"
+```
+The first line lifts Timescale's limit for that one statement, which may have to decompress every compressed chunk, so check the free disk first.
+
 ### Option chains
 
 The chains are the irreplaceable part of the sweep: Schwab serves only the current chain, so a missed night cannot be fetched again.
@@ -703,7 +914,7 @@ At the deadline a call already in flight finishes and is recorded (or is a Tombs
 
 **The morning pass** starts at 07:00 ET, once open interest has settled, runs the same ladder over the same roster and stores only open interest in `option_open_interest`, under the session it settled for (the last session before the morning).
 Its deadline is the 09:30 ET open.
-A failed morning loses nothing, because the evening sweep carries the same open interest a session later.
+The morning pass is the only source of open interest, because the evening chains carry 0 for most contracts (`docs/reference/schwab-facts.md`), so a missed morning is a gap that cannot be refilled.
 
 Every pass writes one `chain_fetch` row per optionable underlying: its pass (`evening` or `morning`), session, status, attempts, contract count and fetch time.
 `ok` is a stored chain, `empty` is Schwab saying there are no contracts, `rejected` is a 400 or 404 for the symbol, and `failed` is a Tombstone (the ladder ran out, or the deadline came first).
@@ -853,6 +1064,39 @@ It reads the Schwab token without writing it, keeps to 20 calls a minute by defa
    rs_run ingest --user "$(id -u):$(id -g)" -v ~/sweep-probe:/probe "$(rs_image)" python -m rs_ingest.tools.sweep_probe summary /probe
    ```
 
+### The volume probe
+
+The volume probe measures how volume builds through a day and whether Schwab's live quotes, five-minute bars and daily bars count it the same way.
+It fixes the volume curve that Volume surge and the Report use, and its results go in `docs/reference/schwab-facts.md`.
+It reads the stored Universe and the Schwab token without writing either, keeps to 20 calls a minute by default, and its output holds vendor payloads, so it goes in a directory outside the repo and is never committed.
+It needs a current Schwab sign-in and a stored Universe, not stored daily bars.
+
+1. Start it detached on a trading day while the market is open, by 11:00 ET if you can (10:00 America/Chicago), on a deployed release that holds the probe (see "Upgrade to a new version").
+   Its first Schwab call is a check, and it exits non-zero at once when the token or Schwab does not answer.
+   ```
+   mkdir -p ~/volume-probe
+   rs_run ingest --rm=false -d --name volume-probe --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe "$(rs_image)" python -m rs_ingest.tools.volume_probe run --out /probe
+   docker logs -f volume-probe
+   ```
+   It runs beside ingest; its rate limit is its own, so start it in market hours, when no pass of the nightly sweep is running.
+   It takes about 40 minutes to size its sample and about 20 to fetch the sample's history, and compares live volume every half hour while the market is open.
+   After the close it waits: one quote call at 20:05 ET, then the day's bars from 04:05 ET the next morning, between the evening sweep and the morning pass, and it is done a few minutes later (`probe complete`).
+   Started with less than two hours of the session left, or outside one, it compares the next session and waits for it.
+2. If it stops (`volume probe stopped: ...`, a restart of the host), fix what it names, remove the container and start it again with the same `--out`: it resumes where its records stop.
+   Do the same when it ends with `no live comparison was taken`; a session that passed without one is replaced by the next.
+   ```
+   docker rm -f volume-probe
+   ```
+3. Print the summary, and paste it into the operator ticket.
+   It reads five-minute bars as the backfill does, so a day with a bad bar is in no curve and no comparison.
+   Its curves are what the code takes: each stock-day's five-minute bars scaled to its daily bar, with the bar at the close counted at the close, so the last point is the whole day.
+   It holds counts, times, shares and ratios only, and ends with the two curves the code takes: $1M and over, which every hit is judged on, and under $1M, which only a Report shows.
+   When the captured data can only build one, the output says so.
+   ```
+   rs_run ingest --user "$(id -u):$(id -g)" -v ~/volume-probe:/probe "$(rs_image)" python -m rs_ingest.tools.volume_probe summary /probe
+   ```
+4. Copy the numbers into `docs/reference/schwab-facts.md`, then remove the container (`docker rm volume-probe`); delete `~/volume-probe` once nothing needs its payloads.
+
 ### Disk space
 
 The chains add about 1.9 million contract rows a night (about 9.7 million a five-session week), kept compressed and indefinitely.
@@ -882,6 +1126,17 @@ df -h <the mountpoint>
 Take the same sizes again after the first week and note both sets on the operator ticket.
 Project the whole database, not only the chains: a night's compressed chain size times about 500 sessions for two years, plus the other tables' own growth (the bars seed is a one-off, the Universe adds a few hundred MB a year), against the free space on `df`.
 If the projection passes 80% of the disk, grow it.
+
+**Measure the intraday readings' growth in the first days.**
+The estimate is 2 to 4 GB a year, at about 340,000 rows a trading day.
+A chunk spans 28 days, so the policy compresses nothing for weeks: after the first few trading days, compress by hand and read the ratio and the size.
+Later polls still write into a chunk compressed this way.
+```
+psql -c "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('intraday_reading') c"
+psql -c "SELECT pg_size_pretty(before_compression_total_bytes) AS before, pg_size_pretty(after_compression_total_bytes) AS after FROM hypertable_compression_stats('intraday_reading')"
+psql -c "SELECT pg_size_pretty(hypertable_size('intraday_reading')) AS size, count(*) AS readings, count(DISTINCT polled_at) AS polls FROM intraday_reading"
+```
+Bytes per reading (`size` over `readings`) times about 85 million is a year's growth.
 
 **Grow the disk.**
 The first step depends on the host and is yours; the steps after it run inside the VM.
@@ -954,7 +1209,7 @@ If a pass was missed (the stack down, a dead token past the deadline), its under
 ### Ops pings to expect
 
 A source pings once when it starts failing and once when it clears; repeated failures in between say nothing.
-The sources are ApeWisdom, Schwab, Nasdaq Trader (the listing files), the Nasdaq options list (`options.txt`), Cboe (its options directory), EDGAR and Discord.
+The sources are ApeWisdom, Schwab, Schwab intraday quotes, Nasdaq Trader (the listing files), the Nasdaq options list (`options.txt`), Cboe (its options directory), EDGAR and Discord.
 A ping reads `<source> is failing (<reason>). See the <service> logs.` and later `<source> recovered.`.
 The reason is an exception type or a count, never vendor text; the logs have the detail.
 
@@ -971,6 +1226,7 @@ Which pings to expect, by cause:
 - `Schwab is failing ...`: quotes for an Alert's facts failed, or one of the sweep's passes failed by itself: more than about 5% of the evening's chains (a Tombstone counts, one written past its deadline too), of its bar requests, or of the morning's chains.
   The reason names each failing pass, such as `(400 of 5500 chains failed)` or `(700 of 13000 bar requests failed)`.
   The Alert still posts, with the missing facts labelled.
+- `Schwab intraday quotes is failing (N of M stock quotes failed)`: a 15-minute poll; see "Intraday readings".
 - `EDGAR is failing ...`: the filings lookup failed.
   The next-earnings date, which is estimated from EDGAR, is then missing from the Alert and labelled so.
 - `Nasdaq Trader is failing ...`, `Nasdaq options list is failing ...` and `Cboe is failing ...`: the Universe snapshot could not use the listing files, `options.txt` or the Cboe directory.
@@ -1012,6 +1268,7 @@ These kinds of data cannot be fetched again:
 - The `/report` usage record (`report_use`): who used it and when.
 - User state such as paper trades, settings and roles.
   These are written by the bot and live in the same database.
+- Intraday readings (`intraday_reading` and `intraday_poll`): the backfill can fill price and volume from Schwab's five-minute bars for only about 260 days, and not the record of a poll, so older readings are gone for good.
 - Universe snapshots (`universe_snapshot` and `universe_listing`): the listing files serve only the current day, so a missed night cannot be rebuilt.
 - Nightly earnings snapshots (`earnings_snapshot` rows with origin `nightly`): they record what Nasdaq's calendar said on each date, which cannot be fetched again; earnings is paused, so no new ones are written.
 - Option chains (`option_contract`, the morning's `option_open_interest` and the `chain_fetch` records beside them): Schwab serves only the current chain, so a missed night is gone.

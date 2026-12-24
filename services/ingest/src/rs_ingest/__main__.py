@@ -25,6 +25,7 @@ from rs_ingest.metrics import DaemonMetrics
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
 from rs_ingest.settings import LOGIN_HINT, IngestSettings
+from rs_ingest.volume_surge import VolumeSurgeSettings
 from rs_observability import (
     HealthTracker,
     configure_logging,
@@ -34,6 +35,7 @@ from rs_observability import (
     start_metrics_server,
 )
 from rs_persistence import (
+    SchwabBudget,
     SchwabTokenStore,
     build_engine,
     build_session_factory,
@@ -70,13 +72,16 @@ async def run_daemon(settings: IngestSettings) -> int:
                 db_url=settings.rs_db_url,
                 clock=clock,
                 schwab=schwab,
-                schwab_limiter=RateLimiter(settings.schwab_calls_per_minute),
+                schwab_limiter=RateLimiter(
+                    settings.schwab_calls_per_minute, shared=SchwabBudget(session_factory)
+                ),
                 calendar=ExchangeCalendar(),
                 http=http,
                 edgar_user_agent=settings.rs_edgar_user_agent,
                 trip_token_gate=gate.trip,
                 health=health,
                 daily_bars_stop_at=settings.daily_bars_stop_at,
+                volume_surge=VolumeSurgeSettings.of(settings),
             ),
         )
         daemon = Daemon(

@@ -55,18 +55,41 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "bot": _SELECT,
         "serve": _SELECT,
     },
-    # Written whole per underlying by the chain passes (a record and its contracts, never changed); no bot reader yet.
+    # Written whole per underlying by the chain passes (a record and its contracts, never changed); the bot's
+    # Report reads them.
     "chain_fetch": {
         "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
         "serve": _SELECT,
     },
     "option_contract": {
         "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
         "serve": _SELECT,
     },
     "option_open_interest": {
         "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
         "serve": _SELECT,
+    },
+    # Written by the intraday job every 15 minutes and never changed.
+    "intraday_reading": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+        "serve": _SELECT,
+    },
+    "intraday_poll": {
+        "ingest": _SELECT_INSERT,
+        "bot": _SELECT,
+        "serve": _SELECT,
+    },
+    # The intraday backfill's record of each stock.
+    "intraday_backfill": {
+        "ingest": ("SELECT", "INSERT", "UPDATE"),
+    },
+    # One row through which the daemon and the backfill space their Schwab calls.
+    "schwab_budget": {
+        "ingest": ("SELECT", "INSERT", "UPDATE"),
     },
     "bar_request": {
         "ingest": ("SELECT", "INSERT", "UPDATE"),

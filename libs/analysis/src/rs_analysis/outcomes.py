@@ -131,6 +131,19 @@ def usable(price: float) -> bool:
     return math.isfinite(price) and price > 0
 
 
+def split_factor(before: float, after: float) -> float | None:
+    """The split ratio (or its inverse) that takes `before` to about `after`, or None when
+    the change between them does not look like a split."""
+    if not (usable(before) and usable(after)):
+        return None
+    ratio = after / before
+    size = max(ratio, 1.0 / ratio)  # as `unadjusted_split` measures it
+    for split in SPLIT_RATIOS:
+        if abs(size / split - 1.0) <= SPLIT_TOLERANCE:
+            return split if ratio > 1.0 else 1.0 / split
+    return None
+
+
 def unadjusted_split(bars: AlignedBars, window: slice) -> bool:
     """Whether the bars in `window` are not all known to be split-adjusted and hold a
     close-to-close jump that looks like a split."""
@@ -240,6 +253,32 @@ def measure_case(
             )
         )
     return results
+
+
+def rest_of_day_excess(first: float, last: float, benchmark_first: float, benchmark_last: float) -> float | None:
+    """The stock's move from the `first` price to the `last`, less the benchmark's over the
+    same readings; None when a price is not usable."""
+    if not all(usable(price) for price in (first, last, benchmark_first, benchmark_last)):
+        return None
+    return (last / first - 1.0) - (benchmark_last / benchmark_first - 1.0)
+
+
+class RestOfDaySummary(BaseModel):
+    """What the rest of the day came to over the cases that have one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    cases: int
+    median_excess: float | None
+    share_beating: float | None
+
+
+def summarize_rest_of_day(excesses: Sequence[float]) -> RestOfDaySummary:
+    return RestOfDaySummary(
+        cases=len(excesses),
+        median_excess=median(excesses) if excesses else None,
+        share_beating=fmean(x > 0 for x in excesses) if excesses else None,
+    )
 
 
 class HorizonSummary(BaseModel):

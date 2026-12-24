@@ -49,7 +49,6 @@ def test_a_contract_rejects_a_non_finite_price_and_an_unknown_side():
         "ask_size": 1,
         "last_size": 1,
         "volume": 0,
-        "open_interest": 0,
         "quote_time": None,
         "trade_time": None,
         "iv": None,

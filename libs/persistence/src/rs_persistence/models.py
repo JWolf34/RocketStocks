@@ -35,12 +35,14 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from rs_domain import (
     AuthRequestState,
+    BackfillStatus,
     ChainPass,
     Delivery,
     EarningsOrigin,
     EarningsTime,
     FetchStatus,
     PopularityOrigin,
+    ReadingOrigin,
     Verdict,
 )
 
@@ -173,6 +175,61 @@ class DailyBarRow(Base):
     adjusted: Mapped[bool] = mapped_column(Boolean)
 
 
+class IntradayReadingRow(Base):
+    """intraday_reading hypertable, partitioned by polled_at (the 15-minute mark)."""
+
+    __tablename__ = "intraday_reading"
+    __table_args__ = (Index("ix_intraday_reading_symbol_polled_at", "symbol", "polled_at"),)
+
+    polled_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), primary_key=True)
+    symbol: Mapped[str] = mapped_column(Text, primary_key=True)
+    price: Mapped[float] = mapped_column(Double)
+    previous_close: Mapped[float | None] = mapped_column(Double)
+    volume: Mapped[int] = mapped_column(BigInteger)
+    quote_time: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    origin: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in ReadingOrigin), name="reading_origin", create_type=False)
+    )
+    suspected_split: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    volume_scale: Mapped[float | None] = mapped_column(Double)
+
+
+class IntradayBackfillRow(Base):
+    """intraday_backfill: what the backfill last made of each stock."""
+
+    __tablename__ = "intraday_backfill"
+
+    symbol: Mapped[str] = mapped_column(Text, primary_key=True)
+    status: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in BackfillStatus), name="backfill_status", create_type=False)
+    )
+    through: Mapped[date] = mapped_column(Date)
+    requested_as: Mapped[str] = mapped_column(Text)
+    attempted_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class SchwabBudgetRow(Base):
+    """schwab_budget: the one row through which processes space their Schwab calls."""
+
+    __tablename__ = "schwab_budget"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    next_free_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    priority_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class IntradayPollRow(Base):
+    """intraday_poll: how one poll of the intraday job went."""
+
+    __tablename__ = "intraday_poll"
+
+    polled_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), primary_key=True)
+    asked: Mapped[int] = mapped_column(Integer)
+    read: Mapped[int] = mapped_column(Integer)
+    failed: Mapped[int] = mapped_column(Integer)
+    completed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
 class BarRequestRow(Base):
     """The earliest start already requested of the price vendor for a symbol."""
 
@@ -247,7 +304,6 @@ class OptionContractRow(Base):
     ask_size: Mapped[int] = mapped_column(Integer)
     last_size: Mapped[int] = mapped_column(Integer)
     volume: Mapped[int] = mapped_column(BigInteger)
-    open_interest: Mapped[int] = mapped_column(BigInteger)
     quote_time: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     trade_time: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     iv: Mapped[float | None] = mapped_column(Double)
@@ -340,15 +396,17 @@ class OutcomeRow(Base):
     typical_move: Mapped[float | None] = mapped_column(Double)
     move_multiple: Mapped[float | None] = mapped_column(Double)
     ordinary_share: Mapped[float | None] = mapped_column(Double)
+    kind: Mapped[str] = mapped_column(Text, server_default=text("''"))
 
 
 class TrackRecordRow(Base):
-    """track_record: one row per Trigger version and horizon, rewritten by the nightly job."""
+    """track_record: one row per Trigger version, kind and horizon, rewritten by the nightly job."""
 
     __tablename__ = "track_record"
 
     trigger: Mapped[str] = mapped_column(Text, primary_key=True)
     rule_version: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("''"))
     horizon: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
     computed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
     cases: Mapped[int] = mapped_column(Integer)
@@ -361,6 +419,9 @@ class TrackRecordRow(Base):
     ordinary_share: Mapped[float | None] = mapped_column(Double)
     median_multiple: Mapped[float | None] = mapped_column(Double)
     median_excess: Mapped[float | None] = mapped_column(Double)
+    rest_of_day_cases: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    rest_of_day_median_excess: Mapped[float | None] = mapped_column(Double)
+    rest_of_day_share_beating: Mapped[float | None] = mapped_column(Double)
 
 
 class SchwabAuthRequestRow(Base):

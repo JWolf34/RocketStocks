@@ -12,7 +12,8 @@ stock or SPY has a bar for, so a bar only one of them is missing never shifts a 
 A number that cannot be computed is None and carries the Gap that says why.
 """
 
-from collections.abc import Sequence
+from bisect import bisect_left
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import StrEnum
@@ -52,6 +53,11 @@ class Missing(StrEnum):
     SHORT_VOLUME_HISTORY = "short_volume_history"
     # The stock did not move against the benchmark, so it has no typical move.
     NO_DEVIATION = "no_deviation"
+    # An intraday reading's own.
+    NO_PREVIOUS_CLOSE = "no_previous_close"
+    NO_BENCHMARK_READING = "no_benchmark_reading"
+    NO_VOLUME_CURVE = "no_volume_curve"
+    NO_SCALE_FACTOR = "no_scale_factor"
 
 
 @dataclass(frozen=True)
@@ -159,6 +165,48 @@ def price_reading(
     )
 
 
+def normal_volume(earlier: Sequence[int]) -> float | None:
+    """The median of the sessions' volumes before the one being judged; None with too few."""
+    recent = earlier[-NORMAL_VOLUME_SESSIONS:]
+    return float(np.median(recent)) if len(recent) >= MIN_NORMAL_VOLUME_SESSIONS else None
+
+
+def _volumes_before(
+    by_day: dict[date, int], grid: SessionGrid, aligned: AlignedBars, end: int, split_end: int
+) -> list[int] | Gap:
+    """The volumes of the grid sessions before index `end` that a normal is made of; a
+    suspected split among the bars before index `split_end` withholds them."""
+    first = max(end - NORMAL_VOLUME_SESSIONS, 0)
+    earlier = [by_day[day] for day in grid.days[first:end] if day in by_day]
+    if len(earlier) < MIN_NORMAL_VOLUME_SESSIONS:
+        return Gap(Missing.SHORT_VOLUME_HISTORY)
+    if unadjusted_split(aligned, slice(first, split_end)):
+        return Gap(Missing.SUSPECTED_SPLIT)
+    return earlier
+
+
+def volumes_before(
+    stock: Sequence[StoredDailyBar], benchmark: Sequence[StoredDailyBar], days: Collection[date]
+) -> dict[date, list[int] | Gap]:
+    """For each of `days`, the stock's volumes of the sessions before it that its normal
+    volume is the median of. The benchmark's bars only say which sessions there were."""
+    if not stock:
+        return {day: Gap(Missing.SHORT_VOLUME_HISTORY) for day in days}
+    grid, aligned, _, _ = _align(stock, benchmark)
+    by_day = {bar.session_date: bar.volume for bar in stock}
+    ends = {day: bisect_left(grid.days, day) for day in days}
+    return {day: _volumes_before(by_day, grid, aligned, end, end) for day, end in ends.items()}
+
+
+def normal_volume_before(
+    stock: Sequence[StoredDailyBar], benchmark: Sequence[StoredDailyBar], day: date
+) -> float | Gap:
+    """The stock's normal full-day volume for `day`, from the sessions before it. The
+    benchmark's bars only say which sessions there were."""
+    earlier = volumes_before(stock, benchmark, [day])[day]
+    return earlier if isinstance(earlier, Gap) else float(np.median(earlier))
+
+
 def volume_reading(
     stock: Sequence[StoredDailyBar], benchmark: Sequence[StoredDailyBar]
 ) -> VolumeReading | None:
@@ -168,13 +216,7 @@ def volume_reading(
         return None
     grid, aligned, _, last = _align(stock, benchmark)
     by_day = {bar.session_date: bar.volume for bar in stock}
-    first = max(last - NORMAL_VOLUME_SESSIONS, 0)
-    earlier = [by_day[day] for day in grid.days[first:last] if day in by_day]
-    normal: float | Gap
-    if len(earlier) < MIN_NORMAL_VOLUME_SESSIONS:
-        normal = Gap(Missing.SHORT_VOLUME_HISTORY)
-    elif unadjusted_split(aligned, slice(first, last + 1)):
-        normal = Gap(Missing.SUSPECTED_SPLIT)
-    else:
-        normal = float(np.median(earlier))
+    # A split at the latest bar itself also withholds the normal it is compared with.
+    earlier = _volumes_before(by_day, grid, aligned, last, last + 1)
+    normal = earlier if isinstance(earlier, Gap) else float(np.median(earlier))
     return VolumeReading(session=grid.days[last], volume=by_day[grid.days[last]], normal=normal)

@@ -2,9 +2,9 @@
 message (text and chart), from the readings of stored data. The bot never calls a vendor:
 every fact of an Alert was written into its payload at alert time.
 
-A popularity-surge Alert is a templated talking point, the reasons, the price, the Track
-record and the next Catalyst; a reply in its thread (`reply_to` set) is a short reply
-saying what escalated. Every time is Discord timestamp markup, so each reader sees their own
+An Alert is a templated talking point, the reasons, the price, the Track record and the
+next Catalyst, for Popularity surge and for Volume surge; a reply in its thread (`reply_to`
+set) is a short reply saying which Trigger escalated and why. Every time is Discord timestamp markup, so each reader sees their own
 zone; a date without a time is shown as a date. Any other Trigger, a payload that does not
 parse, or any render exception falls back to the generic embed: an alert can be render-ugly,
 never render-poisoned.
@@ -17,28 +17,45 @@ from the end, so the same alert always renders the same embed.
 import io
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 import discord
 
+from rs_analysis.intraday import STALE_AFTER, PriceToday, VolumeToday
+from rs_analysis.options import (
+    NoOpenInterest,
+    NoPricedIn,
+    OptionsActivity,
+    PricedIn,
+)
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
+from rs_analysis.past_hits import NoMove, PastHit
 from rs_analysis.popularity import ChartData, Normal
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
-from rs_analysis.surges import NoMove, Surge
+from rs_analysis.volume_surge import volume_kind
 from rs_bot.chart import draw_chart
-from rs_bot.triggers import TRIGGER_LABELS
+from rs_bot.triggers import TRIGGER_LABELS, TRIGGER_LETTERS
 from rs_domain import (
     BENCHMARK,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
+    VOLUME_SURGE,
     Alert,
     EscalationPayload,
     FactUnavailable,
+    IntradayReading,
+    NextEarningsFact,
+    OptionContract,
+    PopularityFigures,
     PopularitySurgePayload,
     TrackRecord,
+    VolumeKind,
+    VolumeSurgeFigures,
+    VolumeSurgePayload,
     eastern_day,
 )
 from rs_persistence import PendingAlert
@@ -48,7 +65,13 @@ logger = logging.getLogger(__name__)
 
 TRIGGER_TITLE = TRIGGER_LABELS[POPULARITY_SURGE]
 
-_RULE_NAME = {"mention_surge": "Mention surge", "rank_jump": "Rank jump"}
+_RULE_NAME = {
+    "mention_surge": "Mention surge",
+    "rank_jump": "Rank jump",
+    "unusual_volume": "Unusual volume",
+    "price_move": "Price move",
+}
+_KIND_LABELS = {VolumeKind.VOLUME_ONLY: "volume only", VolumeKind.PRICE_MOVE: "volume with a price move"}
 _TIME_OF_DAY = {"pre_market": "before the open", "after_hours": "after the close"}
 
 MAX_FIELDS = 25
@@ -92,8 +115,8 @@ def marked_report_id(embed: discord.Embed) -> int | None:
 def render(
     pending: PendingAlert, track_record: Sequence[TrackRecord] = (), *, track_record_failed: bool = False
 ) -> discord.Embed:
-    """`track_record` is the Trigger version's rows, one per horizon. `track_record_failed`
-    says the read errored, so "none measured yet" is not claimed."""
+    """`track_record` is the Trigger version's rows of the Alert's kind, one per horizon.
+    `track_record_failed` says the read errored, so "none measured yet" is not claimed."""
     try:
         return _render_full(pending, track_record, track_record_failed)
     except Exception:
@@ -107,39 +130,77 @@ def _render_full(
     pending: PendingAlert, track_record: Sequence[TrackRecord], track_record_failed: bool
 ) -> discord.Embed:
     alert = pending.alert
-    if alert.trigger != POPULARITY_SURGE:
+    if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
         return render_generic(pending)
     if alert.reply_to is not None:
         return _render_reply(pending, EscalationPayload.model_validate(alert.payload))
+    if alert.trigger == VOLUME_SURGE:
+        volume = VolumeSurgePayload.model_validate(alert.payload)
+        return _render_volume_surge(pending, volume, track_record, track_record_failed)
     payload = PopularitySurgePayload.model_validate(alert.payload)
     # Most important first: the fit drops from the end.
     fields = [
         ("Why it fired", _rule_text(payload)),
         ("Price", _price_text(payload)),
         ("Track record", _track_record_text(track_record, track_record_failed)),
-        ("Next Catalyst", _earnings_text(payload)),
+        ("Next Catalyst", _earnings_text(payload.facts.next_earnings)),
     ]
+    return _alert_embed(
+        pending, _talking_point(alert.symbol, payload), payload.rule_version, fields
+    )
+
+
+def _render_volume_surge(
+    pending: PendingAlert, payload: VolumeSurgePayload, track_record: Sequence[TrackRecord], track_record_failed: bool
+) -> discord.Embed:
+    figures = payload.figures
+    record = _track_record_text(track_record, track_record_failed)
+    fields = [
+        ("Why it fired", _volume_rule_text(payload)),
+        ("Price", _volume_price_text(figures)),
+        ("Track record", f"({_KIND_LABELS[volume_kind(figures.fired)]})\n{record}"),
+        ("Next Catalyst", _earnings_text(payload.next_earnings)),
+    ]
+    return _alert_embed(
+        pending, _volume_talking_point(pending.alert.symbol, figures), payload.rule_version, fields
+    )
+
+
+def _alert_embed(
+    pending: PendingAlert, talking_point: str, rule_version: str, fields: list[tuple[str, str]]
+) -> discord.Embed:
+    alert = pending.alert
     embed = discord.Embed(
-        title=f"{alert.symbol} · {TRIGGER_TITLE}",
-        description=_clip(_talking_point(alert.symbol, payload), MAX_DESCRIPTION),
+        title=f"{alert.symbol} · {TRIGGER_LABELS[alert.trigger]}",
+        description=_clip(talking_point, MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
-    embed.set_footer(text=_clip(f"{footer_marker(pending.id)} | {POPULARITY_SURGE} v{payload.rule_version}", MAX_FOOTER))
+    embed.set_footer(text=_clip(f"{footer_marker(pending.id)} | {alert.trigger} v{rule_version}", MAX_FOOTER))
     for name, value in _fit(embed, fields):
         embed.add_field(name=name, value=value, inline=False)
     return embed
 
 
 def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.Embed:
-    """A short reply in the Alert's thread: what escalated and when."""
+    """A short reply in the Alert's thread: which Trigger escalated, why and when."""
     alert = pending.alert
+    label = TRIGGER_LABELS[alert.trigger]
+    figures = payload.figures
     lines = []
-    if payload.new_rules:
+    if payload.first_of_trigger:
+        lines.append(f"{label} also fired on {alert.symbol} today.")
+        if isinstance(figures, PopularityFigures):
+            lines.extend(_popularity_figure_lines(payload.new_rules, figures))
+    elif payload.new_rules:
         names = " and ".join(_RULE_NAME[rule].lower() for rule in payload.new_rules)
         lines.append(f"The {names} rule also fired now; the Alert did not carry it.")
+    if isinstance(figures, VolumeSurgeFigures):
+        lines.append(_volume_talking_point(alert.symbol, figures))
+        lines.extend(_volume_rule_lines(figures))
+        lines.append(_volume_price_line(figures))
     if payload.strength_after is not None:
         lines.append(
-            f"{alert.symbol} is more Unusual than at the Alert: percentile "
+            f"{alert.symbol} is more Unusual than before: percentile "
             f"{payload.strength_after * 100:.0f} of this Trigger's hits over the last 30 days"
             + (
                 "."
@@ -151,12 +212,94 @@ def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.
         lines.append("It escalated; the details were not stored.")
     lines.append(f"As of {_when(payload.polled_at)}")
     embed = discord.Embed(
-        title=f"{alert.symbol} · escalated",
+        title=f"{alert.symbol} · {label} escalated",
         description=_clip("\n".join(lines), MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
     embed.set_footer(text=f"{footer_marker(pending.id)} | reply to #{alert.reply_to}")
     return embed
+
+
+def _popularity_figure_lines(rules: Sequence[str], figures: PopularityFigures) -> list[str]:
+    lines = []
+    for rule in rules:
+        if rule == "mention_surge":
+            lines.append(_mention_surge_line(figures.mentions, figures.mentions_24h_ago))
+        else:
+            lines.append(_rank_jump_line(figures.rank_24h_ago, figures.rank))
+    return lines
+
+
+def _mention_surge_line(mentions: int, day_ago: int | None) -> str:
+    return f"- {_RULE_NAME['mention_surge']}: {mentions} mentions vs {day_ago} a day ago"
+
+
+def _rank_jump_line(day_ago: int | None, rank: int) -> str:
+    return f"- {_RULE_NAME['rank_jump']}: #{day_ago} to #{rank}"
+
+
+def _volume_talking_point(symbol: str, figures: VolumeSurgeFigures) -> str:
+    """One templated line on the volume and whether the price has moved. It describes; it
+    never advises."""
+    return (
+        f"{symbol} has traded {figures.volume_multiple:.1f}x its normal volume for this time of day,\n"
+        f"while its price {_moved(figures)}."
+    )
+
+
+def _moved(figures: VolumeSurgeFigures) -> str:
+    change = figures.change
+    if change is None:
+        return "change is unknown"
+    percent = f"{abs(change) * 100:.1f}%"
+    direction = "is unchanged" if percent == "0.0%" else f"is {'up' if change > 0 else 'down'} {percent}"
+    # "Little" is said of the price itself, so it is the price's own change that is held against
+    # a usual day, not its move against the benchmark, which is what fires a price move.
+    usual = figures.typical_move is not None and abs(change) <= figures.typical_move
+    return "is little changed" if usual and "price_move" not in figures.fired else direction
+
+
+def _volume_rule_lines(figures: VolumeSurgeFigures) -> list[str]:
+    lines = [
+        f"- {_RULE_NAME['unusual_volume']}: {_shares(figures.volume)} shares by "
+        f"{_clock_time(figures.polled_at)} vs a normal {_shares(figures.normal_by_time)}"
+    ]
+    change, against = figures.change, figures.benchmark_change
+    if "price_move" in figures.fired and change is not None and against is not None:
+        assert figures.move_multiple is not None  # a price move fires on its multiple
+        lines.append(
+            f"- {_RULE_NAME['price_move']}: {_percent(change - against)} against {BENCHMARK}, "
+            f"{figures.move_multiple:.1f}x its typical daily move"
+        )
+    elif figures.price_missing is not None:
+        lines.append(f"- {_RULE_NAME['price_move']}: not checked, {_why_not_compared(figures.price_missing)}")
+    return lines
+
+
+def _why_not_compared(reason: str) -> str:
+    """In the words of the Report's line on today, for the gaps it has too."""
+    match reason:
+        case "no_benchmark_previous_close":
+            return f"no {BENCHMARK} previous close"
+        case "no_typical_move":
+            return "too little history to know its typical daily move"
+        case _:
+            return _why(Gap(Missing(reason)))
+
+
+def _volume_rule_text(payload: VolumeSurgePayload) -> str:
+    head = f"Trigger: {TRIGGER_LABELS[VOLUME_SURGE]} v{payload.rule_version}"
+    return "\n".join([head, *_volume_rule_lines(payload.figures)])
+
+
+def _volume_price_line(figures: VolumeSurgeFigures) -> str:
+    moved = "change n/a" if figures.change is None else f"{_percent(figures.change)} today"
+    return f"{_dollars(figures.price)}, {moved} ({BENCHMARK} {_percent(figures.benchmark_change)})"
+
+
+def _volume_price_text(figures: VolumeSurgeFigures) -> str:
+    # The mark of the reading that fired: the As-of time of its price and its volume.
+    return f"{_volume_price_line(figures)}\nAs of {_when(figures.polled_at)}"
 
 
 def render_generic(pending: PendingAlert) -> discord.Embed:
@@ -213,14 +356,12 @@ def _rule_text(payload: PopularitySurgePayload) -> str:
     for rule in payload.fired:
         if rule == "mention_surge":
             lines.append(
-                f"- {_RULE_NAME[rule]}: {payload.mentions} mentions vs {payload.mentions_24h_ago} a day ago "
+                f"{_mention_surge_line(payload.mentions, payload.mentions_24h_ago)} "
                 f"({payload.mention_ratio or 0:.1f}x; the rule needs {payload.mention_multiplier:g}x "
                 f"from at least {payload.mention_min_prior})"
             )
         else:
-            lines.append(
-                f"- {_RULE_NAME[rule]}: #{payload.rank_24h_ago} to #{payload.rank} (gained {payload.rank_gain})"
-            )
+            lines.append(f"{_rank_jump_line(payload.rank_24h_ago, payload.rank)} (gained {payload.rank_gain})")
     lines.append(f"Popularity as of {_when(payload.polled_at)}")
     return "\n".join(lines)
 
@@ -235,8 +376,7 @@ def _price_text(payload: PopularitySurgePayload) -> str:
     )
 
 
-def _earnings_text(payload: PopularitySurgePayload) -> str:
-    fact = payload.facts.next_earnings
+def _earnings_text(fact: NextEarningsFact | FactUnavailable) -> str:
     if isinstance(fact, FactUnavailable):
         return _unavailable(fact)
     # A date has no time zone: shown as a date, never as timestamp markup.
@@ -291,6 +431,8 @@ def _track_record_text(track_record: Sequence[TrackRecord], failed: bool) -> str
     first = track_record[0]
     enough = [r for r in track_record if not r.too_few_cases]
     lines = [f"{first.cases} cases, {first.live_cases} live (the rest replayed from history)"]
+    if first.trigger == VOLUME_SURGE:
+        lines.append(_rest_of_day_line(first))
     if enough:
         lines.append(_table(enough))
         lines.append(
@@ -312,6 +454,15 @@ def _track_record_text(track_record: Sequence[TrackRecord], failed: bool) -> str
     return "\n".join(lines)
 
 
+def _rest_of_day_line(record: TrackRecord) -> str:
+    """How the cases did from the first reading after the hit to that day's last. The same on
+    every horizon's row, and no move size is judged, so there is no multiple of the typical move."""
+    cases, median, beat = record.rest_of_day_cases, record.rest_of_day_median_excess, record.rest_of_day_share_beating
+    if cases < TOO_FEW_CASES_BELOW or median is None or beat is None:
+        return f"Rest of that day: too few cases ({cases} cases, {TOO_FEW_CASES_BELOW} needed)"
+    return f"Rest of that day: median {_percent(median)} vs {BENCHMARK}, {beat * 100:.0f}% beat it ({cases} cases)"
+
+
 # --- the Report ---------------------------------------------------------------
 
 _NO_BARS = "No daily bars are stored for this stock."
@@ -319,7 +470,7 @@ _NO_NORMAL = "too little history to say what's normal"
 
 
 CHART_UNAVAILABLE = "The chart is unavailable."
-MAX_SURGES = 5  # past surges a Report lists
+MAX_PAST_HITS = 5  # past hits a Report lists
 
 
 @dataclass(frozen=True)
@@ -428,9 +579,56 @@ def _mentions(count: int) -> str:
     return f"{count:,} mention{'' if count == 1 else 's'}"
 
 
-def price_field(reading: PriceReading | None) -> tuple[str, str]:
+def _today_head(day: date) -> str:
+    # The date, not only "today": a thread Report is read on later days.
+    return f"Today ({_day(day)}): "
+
+
+def _clock_time(moment: datetime) -> str:
+    """A time of day as Discord timestamp markup."""
+    return f"<t:{int(moment.timestamp())}:t>"
+
+
+def _old(stale: bool) -> str:
+    return f", over {STALE_AFTER // timedelta(minutes=1)} minutes old" if stale else ""
+
+
+def price_today_line(day: date, reading: IntradayReading, today: PriceToday, *, stale: bool) -> str:
+    change = today.change
+    moved = f"change n/a: {_why(change)}" if isinstance(change, Gap) else _percent(change)
+    against = today.benchmark_change
+    if isinstance(against, Gap):
+        moved += f" ({BENCHMARK} n/a: {_why(against)})"
+    elif against is not None:
+        moved += f" ({BENCHMARK} {_percent(against)})"
+    # A stock that has not traded today still carries an earlier quote, which needs its date.
+    quoted = reading.quote_time
+    when = _clock_time(quoted) if eastern_day(quoted) == day else _when(quoted)
+    return f"{_today_head(day)}{_dollars(reading.price)}, {moved}, as of {when}{_old(stale)}"
+
+
+def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *, stale: bool) -> str:
+    text = f"{_today_head(day)}{_shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
+    normal = today.normal
+    if isinstance(normal, Gap):
+        if normal.why in (Missing.SUSPECTED_SPLIT, Missing.NO_PREVIOUS_CLOSE, Missing.NO_SCALE_FACTOR):
+            return f"{text}; its normal is n/a: {_why(normal)}"
+        return f"{text}; {_why(normal)}"
+    if normal == 0:
+        return f"{text}; its normal by then is no shares at all, so there is no multiple"
+    return f"{text}, {today.volume / normal:.1f}x its normal {_shares(normal)} by then"
+
+
+def no_reading_line(day: date, *, polled: bool) -> str:
+    """Why a session that should have a reading of the stock shows none."""
+    why = "this stock was not read" if polled else "no poll has run"
+    return f"{_today_head(day)}no reading, {why}"
+
+
+def price_field(reading: PriceReading | None, today: str | None = None) -> tuple[str, str]:
+    """`today` is the line on the session under way, when there is one to show."""
     if reading is None:
-        return "Price", _NO_BARS
+        return "Price", _lines(_NO_BARS, today)
     head = ["", "move"] if reading.is_benchmark else ["", "move", f"vs {BENCHMARK}", "x typical"]
     rows = [head]
     # reason -> the horizons it applies to, in the order first seen
@@ -461,12 +659,17 @@ def price_field(reading: PriceReading | None) -> tuple[str, str]:
     if reading.sessions_behind:
         plural = "" if reading.sessions_behind == 1 else "s"
         lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
-    return f"Price (closed {_day(reading.session)} at {_dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
+    name = f"Price (closed {_day(reading.session)} at {_dollars(reading.close)})"
+    return name, _clip(_lines(*lines, today), MAX_VALUE)
 
 
-def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
+def _lines(*lines: str | None) -> str:
+    return "\n".join(line for line in lines if line is not None)
+
+
+def volume_field(reading: VolumeReading | None, today: str | None = None) -> tuple[str, str]:
     if reading is None:
-        return "Volume", _NO_BARS
+        return "Volume", _lines(_NO_BARS, today)
     text = f"{_shares(reading.volume)} shares"
     normal = reading.normal
     if isinstance(normal, Gap):
@@ -478,38 +681,161 @@ def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
         text += "; its normal is no shares at all, so there is no multiple"
     else:
         text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
-    return f"Volume ({_day(reading.session)})", text
+    return f"Volume ({_day(reading.session)})", _lines(text, today)
 
 
-def past_surges_field(
-    surges: Sequence[Surge], since: datetime | None, as_of: datetime, *, is_benchmark: bool = False
+class NoOptions(StrEnum):
+    """Why a Report has no options activity to show."""
+
+    NOT_LISTED = "No listed options."
+    NOT_STORED = "No options chain is stored for this stock."
+    NOT_FETCHED = "The options chain could not be fetched."
+    EMPTY = "The options chain had no contracts."
+
+
+def no_options_field(why: NoOptions, session: date | None = None) -> tuple[str, str]:
+    return _options_name(session), why.value
+
+
+def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
+    """One evening chain's activity, a line each, short enough for a phone."""
+    calls, puts = activity.traded.calls, activity.traded.puts
+    total = calls + puts
+    share = f" ({calls / total:.0%} calls)" if total else ""
+    lines = [f"Calls {calls:,} · Puts {puts:,}{share}"]
+    traded = f"{total:,} contract{'' if total == 1 else 's'}"
+    if activity.normal is None:
+        lines.append(f"{traded}; {_NO_NORMAL}")
+    elif activity.normal == 0:
+        lines.append(f"{traded}; its normal is no contracts at all, so there is no multiple")
+    else:
+        # A median of counts is whole or a half, and a half is shown.
+        normal = f"{activity.normal:,.1f}".removesuffix(".0")
+        lines.append(f"{traded}, {total / activity.normal:.1f}x its normal {normal}")
+    lines.append(_open_interest_text(activity))
+    lines.append(_priced_in_text(activity.priced_in))
+    if activity.most_traded:
+        lines.append(_most_traded_heading(activity))
+        for contract in activity.most_traded:
+            lines.append(_contract_text(contract, session) + _held_text(activity.before, contract))
+    return _options_name(session), _clip("\n".join(lines), MAX_VALUE)
+
+
+def _options_name(session: date | None) -> str:
+    return "Options" if session is None else f"Options (session of {_day(session)})"
+
+
+def _open_interest_text(activity: OptionsActivity) -> str:
+    interest, session = activity.open_interest, activity.open_interest_session
+    if isinstance(interest, NoOpenInterest):
+        return f"Open interest: unavailable, {_no_open_interest_text(interest, session)}"
+    assert session is not None  # a session's rows name it
+    return f"Open interest ({_day(session)}): {interest.calls:,} calls, {interest.puts:,} puts"
+
+
+def _no_open_interest_text(why: NoOpenInterest, session: date | None) -> str:
+    day = "" if session is None else _day(session)  # None only with no session before
+    match why:
+        case NoOpenInterest.NO_SESSION:
+            return "the session before is not known"
+        case NoOpenInterest.NO_RECORD:
+            return f"no morning pass record for {day}"
+        case NoOpenInterest.NOT_FETCHED:
+            return f"the morning pass for {day} could not fetch it"
+        case NoOpenInterest.NO_CONTRACTS:
+            return f"the morning pass for {day} found no contracts"
+
+
+def _most_traded_heading(activity: OptionsActivity) -> str:
+    before, session = activity.before, activity.before_session
+    if isinstance(before, NoOpenInterest):
+        return f"Most traded (open interest unavailable: {_no_open_interest_text(before, session)})"
+    assert session is not None  # a session's rows name it
+    return f"Most traded (open interest of {_day(session)})"
+
+
+def _held_text(before: Mapping[str, int] | NoOpenInterest, contract: OptionContract) -> str:
+    """What the contract's line adds about the session before; nothing when the heading
+    says the whole of it is unavailable."""
+    if isinstance(before, NoOpenInterest):
+        return ""
+    held = before.get(contract.option_symbol)
+    return f" (open interest {'unavailable, not listed that morning' if held is None else f'{held:,}'})"
+
+
+def _priced_in_text(priced: PricedIn) -> str:
+    by = "" if priced.expiry is None else f" by {_day(priced.expiry)}"
+    match priced.move:
+        case NoPricedIn.NO_EXPIRY:
+            why = "no expiry at least 7 days out"
+        case NoPricedIn.NO_STOCK_PRICE:
+            why = "the chain has no stock price"
+        case NoPricedIn.NO_QUOTE:
+            why = "an at-the-money quote is missing"
+        case NoPricedIn.WIDE_QUOTE:
+            why = "the at-the-money quotes are too wide"
+        case move:
+            return f"Priced-in move: ±{move:.1%}{by}"
+    return f"Priced-in move{by}: n/a, {why}"
+
+
+def _contract_text(contract: OptionContract, session: date) -> str:
+    expiry = f"{contract.expiry:%b} {contract.expiry.day}"
+    if (contract.expiry - session).days >= 365:  # or it would read as this coming year's
+        expiry += f" {contract.expiry.year}"
+    strike = f"{contract.strike:,.2f}".removesuffix(".00")
+    side = "call" if contract.put_call == "C" else "put"
+    if contract.non_standard:  # or it would read as the standard contract at that strike
+        side += " (adjusted)"
+    return f"{expiry} ${strike} {side}   {contract.volume:,}"
+
+
+def past_hits_field(
+    hits: Sequence[PastHit], since: Mapping[str, datetime | None], as_of: datetime, *, is_benchmark: bool = False
 ) -> tuple[str, str]:
-    """The latest past surges as a table. `surges` is newest first and `since` is when
-    stored Popularity begins. The benchmark's surges have no moves to show."""
+    """The latest past hits of every Trigger as one table. `hits` is newest first and
+    `since` says when each Trigger's stored data begins, in the order the Triggers are
+    listed. The benchmark's hits have no moves to show."""
     if is_benchmark:
-        return "Past surges", f"{BENCHMARK}'s surges are not measured, because moves are measured against {BENCHMARK}."
-    month = None
-    if since is not None:
-        begins = eastern_day(since)
-        year = "" if begins.year == eastern_day(as_of).year else f" {begins.year}"
-        month = f"{begins:%B}{year}"
-    if not surges:
-        return "Past surges", "No past surge is stored." if month is None else f"No past surge since {month}."
-    total = f"{len(surges)}" if month is None else f"{len(surges)} since {month}"
+        return "Past hits", f"{BENCHMARK}'s hits are not measured, because moves are measured against {BENCHMARK}."
+    lines = [
+        _past_hits_total(trigger, sum(hit.trigger == trigger for hit in hits), begins, as_of)
+        for trigger, begins in since.items()
+    ]
+    shown = hits[:MAX_PAST_HITS]
+    if shown:
+        lines.append(_past_hits_table(shown))
+    if any(hit.posted for hit in shown):
+        lines.append("* posted as an Alert")
+    if any(hit.replied for hit in shown):
+        lines.append("+ posted as a reply to another Alert")
+    return f"Past hits (moves vs {BENCHMARK} after each)" if shown else "Past hits", "\n".join(lines)
+
+
+def _past_hits_total(trigger: str, total: int, since: datetime | None, as_of: datetime) -> str:
+    """One Trigger's letter, how many past hits it has and since when."""
+    head = f"{TRIGGER_LETTERS[trigger]} {TRIGGER_LABELS[trigger]}"
+    if since is None:
+        return f"{head}: {total or 'none stored'}"
+    begins = eastern_day(since)
+    year = "" if begins.year == eastern_day(as_of).year else f" {begins.year}"
+    return f"{head}: {total or 'none'} since {begins:%B}{year}"
+
+
+def _past_hits_table(hits: Sequence[PastHit]) -> str:
     rows = [("", [f"{horizon}d" for horizon in HORIZONS])]
-    for surge in surges[:MAX_SURGES]:
-        label = f"{surge.day:%b} {surge.day.day:>2}{' *' if surge.posted else ''}"
-        rows.append((label, [move.value if isinstance(move, NoMove) else _signed_percent(move) for move in surge.moves]))
+    for hit in hits:
+        # No space before the mark: with one, a row of three six-character moves wraps on a phone.
+        mark = "*" if hit.posted else "+" if hit.replied else ""
+        label = f"{TRIGGER_LETTERS[hit.trigger]} {hit.day:%b} {hit.day.day:>2}{mark}"
+        rows.append((label, [move.value if isinstance(move, NoMove) else _signed_percent(move) for move in hit.moves]))
     label_width = max(len(label) for label, _ in rows[1:])
     # One space between columns, as in the Track record.
     cell_width = max(len(cell) for _, cells in rows for cell in cells) + 1
     table = "\n".join(
         label.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells) for label, cells in rows
     )
-    lines = [f"```\n{table}\n```"]
-    if any(surge.posted for surge in surges[:MAX_SURGES]):
-        lines.append("* posted as an Alert")
-    return f"Past surges ({total}, moves vs {BENCHMARK} after each)", "\n".join(lines)
+    return f"```\n{table}\n```"
 
 
 def _signed_percent(move: float) -> str:
@@ -517,9 +843,12 @@ def _signed_percent(move: float) -> str:
     return f"{move * 100:+.0f}%" if abs(move) >= 0.9995 else f"{move * 100:+.1f}%"
 
 
-def track_record_field(trigger: str, records: Sequence[TrackRecord]) -> tuple[str, str]:
-    """One Trigger's Track record, as its Alert shows it."""
-    return f"Track record: {TRIGGER_LABELS[trigger]}", _clip(_track_record_text(records, False), MAX_VALUE)
+def track_record_field(trigger: str, records: Sequence[TrackRecord], kind: str = "") -> tuple[str, str]:
+    """The Track record of one Trigger, or of one kind of its hits, as its Alert shows it."""
+    name = f"Track record: {TRIGGER_LABELS[trigger]}"
+    if kind:
+        name += f" ({_KIND_LABELS[VolumeKind(kind)]})"
+    return name, _clip(_track_record_text(records, False), MAX_VALUE)
 
 
 def _percent(value: float | Gap | None) -> str:
@@ -546,6 +875,14 @@ def _why(gap: Gap) -> str:
             return _NO_NORMAL
         case Missing.NO_DEVIATION:
             return f"it had no typical move against {BENCHMARK}"
+        case Missing.NO_PREVIOUS_CLOSE:
+            return "the reading has no previous close"
+        case Missing.NO_BENCHMARK_READING:
+            return f"no {BENCHMARK} reading at that time"
+        case Missing.NO_VOLUME_CURVE:
+            return "there is no normal for this time of day yet"
+        case Missing.NO_SCALE_FACTOR:
+            return "its five-minute volume has no scale factor"
 
 
 def _day(day: date | None) -> str:

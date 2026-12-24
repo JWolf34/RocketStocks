@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from rs_domain import OptionContract
+from rs_domain import QuotedContract
 from rs_sources.schwab.client import translate_auth_errors
 from rs_sources.schwab.market_data import SchwabResponseError, response_payload
 from rs_sources.schwab.symbols import schwab_symbol
@@ -37,7 +37,7 @@ class OptionChain(BaseModel):
 
     underlying: str
     underlying_price: float | None
-    contracts: tuple[OptionContract, ...] = ()
+    contracts: tuple[QuotedContract, ...] = ()
     skipped: int = 0
     truncated: bool = False
 
@@ -82,7 +82,7 @@ def normalize_chain(underlying: str, payload: Mapping[str, Any]) -> OptionChain:
     price = _number(payload.get("underlyingPrice"))
     underlying_price = price if price is not None and price > 0 else None
 
-    contracts: list[OptionContract] = []
+    contracts: list[QuotedContract] = []
     seen: set[str] = set()
     skipped = 0
     for side in ("callExpDateMap", "putExpDateMap"):
@@ -113,12 +113,12 @@ def _contracts_of(strikes: Any) -> list[Any]:
     return [raw for group in strikes.values() for raw in (group if isinstance(group, list) else [None])]
 
 
-def _contract(underlying: str, expiry_key: str, raw: Any, underlying_price: float | None) -> OptionContract | None:
+def _contract(underlying: str, expiry_key: str, raw: Any, underlying_price: float | None) -> QuotedContract | None:
     if not isinstance(raw, Mapping):
         return None
     try:
         expiry = date.fromisoformat(str(expiry_key).split(":")[0])
-        return OptionContract(
+        return QuotedContract(
             underlying=underlying,
             option_symbol=raw["symbol"],
             expiry=expiry,

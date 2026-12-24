@@ -70,6 +70,16 @@ def calendar():
     return ExchangeCalendar()
 
 
+class FakeFiveMinuteClient:
+    def __init__(self, response) -> None:
+        self.response = response
+        self.call = None
+
+    async def get_price_history_every_five_minutes(self, symbol, **kwargs):
+        self.call = (symbol, kwargs)
+        return self.response
+
+
 def history_of(candles, symbol="SPY"):
     return FakeResponse({"symbol": symbol, "empty": not candles, "candles": candles})
 
@@ -127,6 +137,113 @@ class TestQuote:
         data, _ = market(OAuthError(error="invalid_grant"), calendar)
         with pytest.raises(SchwabAuthError):
             await data.quote("SPY")
+
+
+class TestQuoteBatch:
+    def entry(self, **overrides):
+        raw = {
+            "lastPrice": 10.5,
+            "closePrice": 10.0,
+            "quoteTime": int(datetime(2026, 7, 6, 15, 30, tzinfo=UTC).timestamp() * 1000),
+            "totalVolume": 500,
+        }
+        return {"quote": {**raw, **overrides}}
+
+    async def test_one_call_asks_schwabs_spelling_and_answers_under_the_symbol_given(self, calendar):
+        data, client = market(FakeResponse({"SPY": self.entry(), "BRK/B": self.entry()}), calendar)
+
+        batch = await data.quotes(["SPY", "BRK.B"])
+
+        assert client.quote_calls == [(["SPY", "BRK/B"], {})]
+        assert [quote.symbol for quote in batch.quotes] == ["SPY", "BRK.B"]
+        first = batch.quotes[0]
+        assert (first.last_price, first.previous_close, first.volume) == (10.5, 10.0, 500)
+        assert first.quote_time == datetime(2026, 7, 6, 15, 30, tzinfo=UTC)
+        assert batch.unusable == ()
+
+    async def test_unknown_symbols_are_left_out_and_bad_entries_named(self, calendar):
+        payload = {
+            "OK": self.entry(),
+            "NOQUOTE": {},
+            "NULLQUOTE": {"quote": None},
+            "TEXTQUOTE": {"quote": "n/a"},
+            "ZERO": self.entry(lastPrice=0),
+            "STAMPLESS": self.entry(quoteTime=0),
+            "errors": {"invalidSymbols": ["ZZZZ"]},
+        }
+        data, _ = market(FakeResponse(payload), calendar)
+
+        batch = await data.quotes(["OK", "NOQUOTE", "NULLQUOTE", "TEXTQUOTE", "ZERO", "STAMPLESS", "ZZZZ", "SILENT"])
+
+        assert [quote.symbol for quote in batch.quotes] == ["OK"]
+        assert batch.unusable == ("NOQUOTE", "NULLQUOTE", "TEXTQUOTE", "ZERO", "STAMPLESS", "SILENT")
+
+    @pytest.mark.parametrize("close", [0, None])
+    async def test_a_missing_previous_close_keeps_the_quote(self, calendar, close):
+        data, _ = market(FakeResponse({"SPY": self.entry(closePrice=close)}), calendar)
+
+        (quote,) = (await data.quotes(["SPY"])).quotes
+
+        assert quote.previous_close is None
+
+    async def test_non_ok_status_raises_with_status_code(self, calendar):
+        data, _ = market(FakeResponse({}, status_code=429), calendar)
+        with pytest.raises(SchwabResponseError) as info:
+            await data.quotes(["SPY"])
+        assert info.value.status_code == 429
+
+    async def test_dead_refresh_token_is_a_schwab_auth_error(self, calendar):
+        data, _ = market(OAuthError(error="invalid_grant"), calendar)
+        with pytest.raises(SchwabAuthError):
+            await data.quotes(["SPY"])
+
+
+class TestFiveMinuteHistory:
+    def bar(self, hour: int, minute: int = 0, **overrides) -> dict:
+        begins = millis(date(2026, 7, 6), hour) + minute * 60_000
+        return {"datetime": begins, "close": 20.0, "volume": 100, **overrides}
+
+    async def history(self, candles):
+        client = FakeFiveMinuteClient(FakeResponse({"candles": candles}))
+        source = SchwabMarketData(client, ExchangeCalendar())
+        history = await source.five_minute_history("brk.b", date(2026, 7, 6), date(2026, 7, 6))
+        return client, history
+
+    async def test_asks_schwabs_spelling_for_full_eastern_days_with_extended_hours(self):
+        client, _ = await self.history([])
+
+        symbol, kwargs = client.call
+        assert symbol == "BRK/B" and kwargs["need_extended_hours_data"] is True
+        assert kwargs["start_datetime"].isoformat() == "2026-07-06T00:00:00-04:00"
+        assert kwargs["end_datetime"].isoformat() == "2026-07-06T23:59:59-04:00"
+
+    async def test_keeps_the_usable_candles_in_time_order_and_names_broken_days(self):
+        outside = self.bar(10) | {"datetime": millis(date(2026, 7, 2), 10)}
+
+        _, history = await self.history([self.bar(11), self.bar(10), self.bar(10), outside, self.bar(0) | {"datetime": 0}])
+
+        assert [bar.start.hour for bar in history.bars] == [14, 15]  # UTC
+        assert history.broken_days == frozenset()
+
+        _, history = await self.history([self.bar(10), self.bar(11, volume=None), self.bar(12, close=0)])
+
+        assert len(history.bars) == 1
+        assert history.broken_days == {date(2026, 7, 6)}
+
+    async def test_of_a_repeated_start_the_last_candle_is_kept(self):
+        _, history = await self.history([self.bar(10), self.bar(10, volume=250)])
+
+        assert [bar.volume for bar in history.bars] == [250]
+
+    async def test_non_ok_status_raises_with_status_code(self):
+        client = FakeFiveMinuteClient(FakeResponse({}, status_code=429))
+
+        with pytest.raises(SchwabResponseError) as error:
+            await SchwabMarketData(client, ExchangeCalendar()).five_minute_history(
+                "SPY", date(2026, 7, 6), date(2026, 7, 6)
+            )
+
+        assert error.value.status_code == 429
 
 
 class TestDailyHistoryRequest:

@@ -4,10 +4,27 @@ Reads only; writes go through rs_persistence repositories. Every function takes
 an AsyncSession (the caller owns it) and returns frozen models, never ORM rows.
 """
 
-from rs_query.alerts import posted_alerts
-from rs_query.chains import Chain, SettledOpenInterest, chain, settled_open_interest
+from rs_query.alerts import announcements
+from rs_query.chains import (
+    Chain,
+    EveningSession,
+    SettledOpenInterest,
+    chain,
+    evening_sessions,
+    settled_open_interest,
+    settled_open_interest_as_of,
+)
 from rs_query.daily_bars import DailyBars, daily_bars, daily_bars_as_of
 from rs_query.earnings import TickerEarnings, ticker_earnings
+from rs_query.intraday import (
+    GapReason,
+    IntradayReadings,
+    ReadingGap,
+    intraday_readings,
+    latest_reading,
+    polled_on_day,
+    readings_begin,
+)
 from rs_query.popularity import (
     LatestPopularity,
     PopularityHistory,
@@ -20,6 +37,7 @@ from rs_query.popularity import (
 from rs_query.token_age import schwab_token_issued_at
 from rs_query.track_records import latest_track_records, stock_outcomes, track_records
 from rs_query.universe import (
+    optionable,
     search_universe,
     security_name,
     universe_header,
@@ -30,24 +48,35 @@ from rs_query.universe import (
 __all__ = [
     "Chain",
     "DailyBars",
+    "EveningSession",
+    "GapReason",
+    "IntradayReadings",
     "LatestPopularity",
     "PopularityHistory",
+    "ReadingGap",
     "SettledOpenInterest",
     "TickerEarnings",
+    "announcements",
     "chain",
     "daily_bars",
     "daily_bars_as_of",
     "daily_mentions",
+    "evening_sessions",
+    "intraday_readings",
     "latest_popularity",
+    "latest_reading",
     "latest_track_records",
+    "optionable",
+    "polled_on_day",
     "popularity_begins",
     "popularity_history",
     "popularity_window",
-    "posted_alerts",
+    "readings_begin",
     "schwab_token_issued_at",
     "search_universe",
     "security_name",
     "settled_open_interest",
+    "settled_open_interest_as_of",
     "stock_outcomes",
     "ticker_earnings",
     "track_records",

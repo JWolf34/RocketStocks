@@ -43,6 +43,7 @@ async def test_a_saved_snapshot_reads_back_as_the_latest_universe(session_factor
     ]
     async with session_factory() as s:
         assert await UniverseRepository(s).latest() is None
+        assert await UniverseRepository(s).latest_symbols() == []
         assert await UniverseRepository(s).save(_snapshot(date(2026, 10, 26), listings))
         await s.commit()
 
@@ -63,10 +64,12 @@ async def test_the_latest_universe_is_the_newest_date(session_factory):
         await s.commit()
 
         latest = await repo.latest()
+        symbols = await repo.latest_symbols()
         header = await repo.header(date(2026, 10, 26))
         missing = await repo.header(date(2026, 10, 25))
 
     assert latest is not None and [x.symbol for x in latest.listings] == ["NEW"]
+    assert symbols == ["NEW"]
     assert header is not None and header.snapshot_date == date(2026, 10, 26)
     assert missing is None
 

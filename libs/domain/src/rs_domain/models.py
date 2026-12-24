@@ -7,8 +7,16 @@ reserved for future accounting-grade tables, never this path.
 
 from datetime import date, timedelta
 from enum import StrEnum
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    model_validator,
+)
 
 from rs_domain._types import UtcDatetime
 
@@ -39,17 +47,28 @@ class Verdict(StrEnum):
     OVER_BUDGET = "over_budget"
     REPEAT = "repeat"
     STALE = "stale"
+    # The hit's Trigger is not set to post.
+    WITHHELD = "withheld"
 
 
 # The stock every excess move is measured against.
 BENCHMARK = "SPY"
 
-# The one Trigger so far, by the name stored on its Alerts, candidates and Outcomes.
+# The Triggers, by the name stored on their Alerts, candidates and Outcomes.
 POPULARITY_SURGE = "popularity_surge"
+VOLUME_SURGE = "volume_surge"
 
 # After an outage, an Alert or reply older than this (from its hit) is recorded as stale and
 # never posted. The bot enforces it; the Outcomes job reads it to know a row can no longer post.
 ALERT_STALE_AFTER = timedelta(hours=1)
+
+
+class VolumeKind(StrEnum):
+    """The kinds of Volume surge hit, each with its own Track record: volume alone, or
+    volume with a price move. Values are what is stored."""
+
+    VOLUME_ONLY = "volume_only"
+    PRICE_MOVE = "price_move"
 
 
 class Delivery(StrEnum):
@@ -65,8 +84,8 @@ class Delivery(StrEnum):
 
 
 class Candidate(BaseModel):
-    """One Trigger hit and what the selector made of it. `hit_at` is the Popularity
-    boundary the hit was judged on; `inputs` is what the Trigger decided on,
+    """One Trigger hit and what the selector made of it. `hit_at` is the poll the
+    hit was judged on; `inputs` is what the Trigger decided on,
     including the sub-rules that fired. `alert_id` is the Alert (or reply) the
     candidate produced, None when it produced none. `raw_score` is the hit's distance
     from the stock's own Baseline and `strength` its percentile among the Trigger's
@@ -132,6 +151,86 @@ class StoredDailyBar(BaseModel):
     adjusted: bool
 
 
+class ReadingOrigin(StrEnum):
+    """Where an intraday reading came from. Values are the DB enum values."""
+
+    LIVE = "live"
+    BACKFILLED = "backfilled"
+
+
+class IntradayReading(BaseModel):
+    """One stock's price and volume so far at one 15-minute mark of a session.
+    `polled_at` is the mark, `quote_time` when the price was true. `previous_close`
+    is the prior session's close, None when the source gave none. `suspected_split`
+    marks a backfilled reading whose price or volume may be on another split basis than
+    the stock's daily bars, so nothing is to fire on it.
+
+    `volume` is what the source said. A live quote counts what a daily bar counts;
+    five-minute bars hold less, so a backfilled reading carries `volume_scale`, that
+    day's daily bar volume over its five-minute total, None when it could not be
+    measured. Whatever sets a reading's volume beside daily bars takes `judged_volume`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    polled_at: UtcDatetime
+    symbol: str
+    price: float
+    previous_close: float | None = None
+    volume: NonNegativeInt
+    quote_time: UtcDatetime
+    origin: ReadingOrigin
+    suspected_split: bool = False
+    volume_scale: PositiveFloat | None = None
+
+    @model_validator(mode="after")
+    def _live_is_never_scaled(self) -> Self:
+        if self.origin is ReadingOrigin.LIVE and self.volume_scale is not None:
+            raise ValueError("a live reading carries no volume_scale")
+        return self
+
+    @property
+    def judged_volume(self) -> int | None:
+        """The volume so far as a daily bar counts it, to judge by: a live reading's own,
+        a backfilled one's scaled, and None for a backfilled one with no factor, which is
+        not to be judged."""
+        if self.origin is ReadingOrigin.LIVE:
+            return self.volume
+        return None if self.volume_scale is None else round(self.volume * self.volume_scale)
+
+
+class BackfillStatus(StrEnum):
+    """What the intraday backfill last made of a stock. Values are the DB enum values."""
+
+    FILLED = "filled"
+    EMPTY = "empty"
+
+
+class IntradayBackfill(BaseModel):
+    """The record of one stock's backfill: `through` is the last session it asked for,
+    `requested_as` the spelling it asked Schwab under. A stock that failed has none."""
+
+    model_config = ConfigDict(frozen=True)
+
+    symbol: str
+    status: BackfillStatus
+    through: date
+    requested_as: str
+    attempted_at: UtcDatetime
+
+
+class IntradayPoll(BaseModel):
+    """The record of one poll: how many stocks were asked, read and failed. A stock
+    asked and neither read nor failed is one the source does not know."""
+
+    model_config = ConfigDict(frozen=True)
+
+    polled_at: UtcDatetime
+    asked: NonNegativeInt
+    read: NonNegativeInt
+    failed: NonNegativeInt
+    completed_at: UtcDatetime
+
+
 class UnpricedSymbol(BaseModel):
     """A symbol the price vendor cannot price, kept so its cases are counted as
     unpriced and it is retried slowly instead of in a hot loop. `requested_as` is
@@ -155,7 +254,8 @@ class Outcome(BaseModel):
     percentage point) and excess is the stock's less SPY's. `move_multiple` is the
     absolute excess over the stock's typical move and is None, with the typical
     move, when its history was too short. `ordinary_share` is the share of the
-    stock's own windows that year that moved 2x typical or more."""
+    stock's own windows that year that moved 2x typical or more. `kind` is the kind of
+    the hit the case is timed by, "" for a Trigger with one Track record."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -175,11 +275,13 @@ class Outcome(BaseModel):
     typical_move: float | None = None
     move_multiple: float | None = None
     ordinary_share: float | None = None
+    kind: str = ""
 
 
-class PostedAlert(BaseModel):
-    """A stock's posted Alert (not a reply) of one Trigger: its Eastern day, the rule
-    version that fired, when it was triggered and when it posted."""
+class Announcement(BaseModel):
+    """A stock's posted Alert, or posted reply, of one Trigger: its Eastern day, the rule
+    version that fired, when it was triggered and when it posted. `fired` holds the
+    sub-rules its payload names (a reply may name none)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -187,6 +289,8 @@ class PostedAlert(BaseModel):
     rule_version: str | None = None
     triggered_at: UtcDatetime
     posted_at: UtcDatetime
+    reply: bool = False
+    fired: tuple[str, ...] = ()
 
 
 # A Track record says "too few cases" below this many Outcomes at a horizon.
@@ -200,7 +304,13 @@ class TrackRecord(BaseModel):
     the matured ones left out because unadjusted bars held what looks like a split,
     `no_move_size` the measured ones whose history was too short. The shares and
     medians are None when nothing backs them: `share_at_2x`, `ordinary_share` and
-    `median_multiple` over the Outcomes with a move size, `median_excess` over all."""
+    `median_multiple` over the Outcomes with a move size, `median_excess` over all.
+
+    `kind` is "" for a Trigger with one Track record; Volume surge has one per
+    `VolumeKind`. The rest-of-day values are the same on every horizon's row, and empty
+    for a Trigger that has none: how many cases were priced from the first reading after
+    the hit to that day's last, the median of their excess over SPY and the share that
+    beat it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -218,6 +328,10 @@ class TrackRecord(BaseModel):
     ordinary_share: float | None = None
     median_multiple: float | None = None
     median_excess: float | None = None
+    kind: str = ""
+    rest_of_day_cases: NonNegativeInt = 0
+    rest_of_day_median_excess: float | None = None
+    rest_of_day_share_beating: float | None = None
 
     @property
     def too_few_cases(self) -> bool:

@@ -9,14 +9,16 @@ from typing import Any
 from fastapi import Depends, FastAPI
 from fastapi.security import HTTPBearer
 
+from rs_domain import Clock
 from rs_observability import HealthTracker, install_excepthooks
 from rs_persistence import build_engine, build_session_factory
 from rs_serve import health
 from rs_serve.api import ErrorBody
 from rs_serve.auth import BearerKeyMiddleware
 from rs_serve.request_log import STATUS_CLASSES, RequestMiddleware
-from rs_serve.routes import bars, chains, earnings, popularity, universe
+from rs_serve.routes import bars, chains, earnings, intraday, popularity, universe
 from rs_serve.settings import ServeSettings
+from rs_sources.calendar import ExchangeCalendar
 
 # The middleware enforces the key; this only declares it in the OpenAPI schema.
 _V1: dict[str, Any] = {
@@ -26,7 +28,7 @@ _V1: dict[str, Any] = {
 }
 
 
-def create_app(settings: ServeSettings) -> FastAPI:
+def create_app(settings: ServeSettings, clock: Clock) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         install_excepthooks()  # the asyncio half - needs the server's running loop
@@ -38,6 +40,8 @@ def create_app(settings: ServeSettings) -> FastAPI:
     app.state.engine = build_engine(settings.rs_db_url, pool_pre_ping=True)
     app.state.session_factory = build_session_factory(app.state.engine)
     app.state.health = HealthTracker("serve")
+    app.state.clock = clock
+    app.state.calendar = ExchangeCalendar()
     app.state.probe = None  # the health check's database query while one is in flight
     app.state.counters = dict.fromkeys(STATUS_CLASSES, 0)
     # The last added runs first: the request middleware wraps the key check.
@@ -47,6 +51,7 @@ def create_app(settings: ServeSettings) -> FastAPI:
     app.include_router(bars.router, **_V1)
     app.include_router(chains.router, **_V1)
     app.include_router(earnings.router, **_V1)
+    app.include_router(intraday.router, **_V1)
     app.include_router(popularity.router, **_V1)
     app.include_router(universe.router, **_V1)
     return app

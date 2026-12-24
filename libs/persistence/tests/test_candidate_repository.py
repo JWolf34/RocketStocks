@@ -144,11 +144,30 @@ async def test_first_hits_by_day_takes_the_earliest_per_stock_and_eastern_day(se
     async with session_factory() as s:
         first = await CandidateRepository(s).first_hits_by_day("popularity_surge", "2")
 
+    fired = tuple(CANDIDATE.inputs["fired"])
     assert first == {
-        ("ABC", date(2026, 7, 6)): evening - timedelta(hours=1),
-        ("ABC", date(2026, 7, 7)): evening + timedelta(minutes=30),
-        ("XYZ", date(2026, 7, 6)): evening,
+        ("ABC", date(2026, 7, 6)): (evening - timedelta(hours=1), fired),
+        ("ABC", date(2026, 7, 7)): (evening + timedelta(minutes=30), fired),
+        ("XYZ", date(2026, 7, 6)): (evening, fired),
     }
+
+
+async def test_the_posted_hits_rules_and_the_stocks_hit(session_factory):
+    for symbol, minutes, verdict, fired in (
+        ("ABC", 0, Verdict.BELOW_BAR, ["quiet"]),
+        ("ABC", 15, Verdict.POSTED, ["loud"]),
+        ("XYZ", 0, Verdict.REPLY, ["loud"]),
+    ):
+        update = {"symbol": symbol, "hit_at": HIT + timedelta(minutes=minutes), "verdict": verdict}
+        await _insert(session_factory, CANDIDATE.model_copy(update=update | {"inputs": {"fired": fired}}))
+
+    async with session_factory() as s:
+        repo = CandidateRepository(s)
+        posted = await repo.posted_fired_by_day("popularity_surge", "2")
+        hit = await repo.hit_symbols("popularity_surge")
+
+    assert posted == {("ABC", date(2026, 7, 6)): ("loud",)}
+    assert hit == {"ABC", "XYZ"}
 
 
 async def test_a_candidate_keeps_its_raw_score_and_strength(session_factory):

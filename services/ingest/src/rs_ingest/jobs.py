@@ -7,7 +7,7 @@ never at registration, so a job picks up the client rebuilt after a re-login.
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time, timedelta
 
 import httpx
@@ -19,6 +19,7 @@ from rs_ingest.chains import sweep_evening_chains, sweep_morning_open_interest
 from rs_ingest.cron import CronTable, Daily, Every, Job
 from rs_ingest.daily_bars import DailyBarsError, sync_daily_bars
 from rs_ingest.earnings_snapshot import StoredEarningsCalendar
+from rs_ingest.intraday_poll import INTRADAY_POLL_MINUTES, poll_intraday
 from rs_ingest.monitored import (
     MonitoredFilings,
     MonitoredPopularitySource,
@@ -26,11 +27,11 @@ from rs_ingest.monitored import (
     TalliedHistory,
     finish_sweep,
 )
-from rs_ingest.popularity_poll import POLL_MINUTES, PopularityPoll
+from rs_ingest.popularity_poll import POLL_MINUTES, GathererFactory, PopularityPoll
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
 from rs_ingest.scoring import PopularityScorer
-from rs_ingest.selector import BAR_TARGET_PER_DAY
+from rs_ingest.selector import BAR_TARGET_PER_DAY, SHARED_BAR_TARGET, SHARED_BUDGET
 from rs_ingest.sessions import (
     BARS_STOP_AT,
     EVENING_STARTS_AT,
@@ -43,6 +44,7 @@ from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_ingest.sweep import run_sweep
 from rs_ingest.track_record import run_outcomes as run_outcomes_subprocess
 from rs_ingest.universe import MAX_WAIT, UniverseSnapshotter
+from rs_ingest.volume_surge import VolumeSurgeJob, VolumeSurgeSettings
 from rs_observability import (
     HealthTracker,
     QuietFailure,
@@ -79,6 +81,7 @@ class Dependencies:
     daily_bars_stop_at: time = BARS_STOP_AT
     # The Outcomes and Track record run, given the database URL; tests replace it.
     run_outcomes: Callable[[str], Awaitable[None]] = run_outcomes_subprocess
+    volume_surge: VolumeSurgeSettings = field(default_factory=VolumeSurgeSettings)
 
 
 def register_jobs(cron: CronTable, deps: Dependencies) -> None:
@@ -208,29 +211,80 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
         )
     )
 
-    poll = _popularity_poll(deps)
+    async def intraday_poll() -> None:
+        await poll_intraday(
+            session_factory=deps.session_factory,
+            source=SchwabMarketData(deps.schwab.client, deps.calendar),
+            limiter=deps.schwab_limiter,
+            calendar=deps.calendar,
+            clock=deps.clock,
+            health=deps.health,
+        )
+
+    cron.register(
+        Job(
+            "intraday_poll",
+            # Slots outside a session's marks find nothing due. No startup run, and a late run
+            # does nothing: a missed poll is not caught up.
+            Every(INTRADAY_POLL_MINUTES),
+            intraday_poll,
+            needs_schwab=True,
+            timeout=timedelta(minutes=10),
+        )
+    )
+
+    edgar = EdgarClient(deps.http, deps.edgar_user_agent, deps.clock)
+    earnings = EarningsLookup(
+        StoredEarningsCalendar(deps.session_factory, deps.calendar), MonitoredFilings(edgar, deps.health)
+    )
+
+    def gatherer() -> SurgeFactsGatherer:
+        return SurgeFactsGatherer(
+            # Read the client per lookup: a re-login rebuilds it.
+            quotes=lambda: MonitoredQuotes(SchwabMarketData(deps.schwab.client, deps.calendar), deps.health),
+            limiter=deps.schwab_limiter,
+            earnings=earnings,
+            on_token_dead=deps.trip_token_gate,
+        )
+
+    volume_surge = VolumeSurgeJob(
+        session_factory=deps.session_factory,
+        calendar=deps.calendar,
+        clock=deps.clock,
+        health=deps.health,
+        settings=deps.volume_surge,
+        gatherer=gatherer,
+    )
+    cron.register(
+        Job(
+            "volume_surge",
+            # Its own job, so judging never holds up the poll that fills the next mark: each
+            # minute finds the polls stored since the last run, or nothing to do.
+            Every(1),
+            volume_surge.run,
+            # The first run of a process reads the stored readings of the 30 days before.
+            timeout=timedelta(minutes=10),
+        )
+    )
+
+    poll = _popularity_poll(deps, gatherer)
     # Runs at startup too: a restart mid-boundary finishes that boundary's alerts.
     cron.register(
         Job("popularity_poll", Every(POLL_MINUTES), poll.run, run_on_start=True, timeout=timedelta(minutes=20))
     )
 
 
-def _popularity_poll(deps: Dependencies) -> PopularityPoll:
-    edgar = EdgarClient(deps.http, deps.edgar_user_agent, deps.clock)
-    earnings = EarningsLookup(
-        StoredEarningsCalendar(deps.session_factory, deps.calendar), MonitoredFilings(edgar, deps.health)
-    )
+def _popularity_poll(deps: Dependencies, gatherer: GathererFactory) -> PopularityPoll:
+    # Popularity shares the daily budget only while Volume surge posts.
+    shared = deps.volume_surge.posting
     return PopularityPoll(
         source=MonitoredPopularitySource(ApeWisdomClient(deps.http), deps.health),
         session_factory=deps.session_factory,
         clock=deps.clock,
         writer=AlertWriter(deps.session_factory),
-        gatherer=lambda: SurgeFactsGatherer(
-            # Read the client per lookup: a re-login rebuilds it.
-            quotes=lambda: MonitoredQuotes(SchwabMarketData(deps.schwab.client, deps.calendar), deps.health),
-            limiter=deps.schwab_limiter,
-            earnings=earnings,
-            on_token_dead=deps.trip_token_gate,
+        gatherer=gatherer,
+        scorer=PopularityScorer(
+            deps.session_factory, bar_target=SHARED_BAR_TARGET if shared else BAR_TARGET_PER_DAY
         ),
-        scorer=PopularityScorer(deps.session_factory, bar_target=BAR_TARGET_PER_DAY),
+        budget=SHARED_BUDGET if shared else None,
     )

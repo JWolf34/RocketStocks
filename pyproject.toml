@@ -122,16 +122,20 @@ type = "independence"
 modules = ["rs_bot", "rs_ingest", "rs_serve"]
 
 [[tool.importlinter.contracts]]
-name = "rs_bot never imports rs_sources"
+name = "rs_bot never imports rs_sources, the trading calendar apart"
 type = "forbidden"
 source_modules = ["rs_bot"]
 forbidden_modules = ["rs_sources"]
+# The exchange's session times, which call no vendor: they say when a Report's lines on today apply.
+ignore_imports = ["rs_bot.__main__ -> rs_sources.calendar"]
 
 [[tool.importlinter.contracts]]
-name = "rs_serve never imports rs_ingest, rs_bot or rs_sources"
+name = "rs_serve never imports rs_ingest, rs_bot or rs_sources, the trading calendar apart"
 type = "forbidden"
 source_modules = ["rs_serve"]
 forbidden_modules = ["rs_bot", "rs_ingest", "rs_sources"]
+# The exchange's session times, which call no vendor: they say which marks had a reading due.
+ignore_imports = ["rs_serve.app -> rs_sources.calendar"]
 
 [[tool.importlinter.contracts]]
 name = "rs_query reads through rs_domain and rs_persistence only"

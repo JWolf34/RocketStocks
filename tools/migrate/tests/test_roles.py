@@ -3,7 +3,7 @@
 
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import psycopg
 import pytest
@@ -14,8 +14,13 @@ from sqlalchemy.engine import make_url
 from rs_domain import (
     Alert,
     AuthRequestState,
+    BackfillStatus,
+    IntradayBackfill,
+    IntradayPoll,
+    IntradayReading,
     PopularityOrigin,
     PopularitySnapshot,
+    ReadingOrigin,
     StoredDailyBar,
     TrackRecord,
 )
@@ -37,9 +42,11 @@ from rs_persistence import (
     AuthRequestRepository,
     Base,
     DailyBarRepository,
+    IntradayRepository,
     PopularityRepository,
     ReportDeliveryRepository,
     ReportUseRepository,
+    SchwabBudget,
     SchwabTokenStore,
     TokenNoticeRepository,
     TrackRecordRepository,
@@ -50,12 +57,18 @@ from rs_persistence import (
 )
 from rs_persistence.testing import migrated_db_url  # noqa: F401
 from rs_query import (
+    announcements,
+    chain,
     daily_bars,
     daily_bars_as_of,
+    evening_sessions,
+    latest_reading,
     latest_track_records,
+    polled_on_day,
     popularity_begins,
-    posted_alerts,
+    readings_begin,
     search_universe,
+    settled_open_interest_as_of,
     stock_outcomes,
     universe_header,
 )
@@ -103,7 +116,8 @@ def _clear_data(r: Roles) -> None:
     with r.admin() as conn:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
-            " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use RESTART IDENTITY"
+            " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
+            " intraday_reading, intraday_poll, intraday_backfill, schwab_budget RESTART IDENTITY"
         )
 
 
@@ -278,6 +292,58 @@ def test_bot_reads_the_universe_but_writes_none_of_it(roles):
         _denied(conn, "SELECT * FROM schwab_tokens")
 
 
+async def test_bot_reads_the_chains_compressed_or_not_and_writes_none_of_them(roles):
+    day = date(2026, 7, 6)
+    read_at = NOW + timedelta(days=36500)  # after the rows' own now()
+    with roles.admin() as conn:
+        conn.execute("TRUNCATE chain_fetch, option_contract, option_open_interest")
+        conn.execute(
+            "INSERT INTO chain_fetch VALUES ('2026-07-06', 'evening', 'A', 'ok', 1, 1, now()),"
+            " ('2026-07-06', 'morning', 'A', 'ok', 1, 1, now())"
+        )
+        conn.execute(
+            "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call, bid,"
+            " ask, last, mark, bid_size, ask_size, last_size, volume)"
+            " VALUES ('2026-07-06', 'A', 'A1', '2026-07-17', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 3)"
+        )
+        conn.execute("INSERT INTO option_open_interest VALUES ('2026-07-06', 'A', 'A1', 5)")
+        for table in ("option_contract", "option_open_interest"):
+            conn.execute(f"SELECT compress_chunk(c) FROM show_chunks('{table}') c")
+
+    bot = _factory(roles, "bot")
+    async with bot() as s:
+        assert [c.volume for c in (await chain(s, "A", day)).contracts] == [3]
+        (fetched,) = await evening_sessions(s, "A", read_at, limit=2)
+        assert (fetched.session_date, fetched.contracts_traded) == (day, 3)
+        (settled,) = (await settled_open_interest_as_of(s, "A", day, read_at)).open_interest
+        assert settled.open_interest == 5
+
+    with roles.connect("bot") as conn:
+        for table in ("chain_fetch", "option_contract", "option_open_interest"):
+            _denied(conn, f"INSERT INTO {table} DEFAULT VALUES")
+            _denied(conn, f"DELETE FROM {table}")
+        _denied(conn, "SELECT * FROM schwab_tokens")
+
+
+def test_ingest_writes_the_intraday_readings_and_bot_and_serve_only_read_them(roles):
+    reading = (
+        "INSERT INTO intraday_reading (polled_at, symbol, price, volume, quote_time, origin)"
+        " VALUES (now(), 'A', 1, 1, now(), 'live')"
+    )
+    record = "INSERT INTO intraday_poll (polled_at, asked, read, failed, completed_at) VALUES (now(), 1, 1, 0, now())"
+    with roles.connect("ingest") as conn:
+        conn.execute(reading)
+        conn.execute(record)
+        _denied(conn, "UPDATE intraday_reading SET price = 2")
+        _denied(conn, "DELETE FROM intraday_reading")
+    for service in ("bot", "serve"):
+        with roles.connect(service) as conn:
+            for table, insert in (("intraday_reading", reading), ("intraday_poll", record)):
+                assert len(conn.execute(f"SELECT * FROM {table}").fetchall()) == 1
+                _denied(conn, insert)
+                _denied(conn, f"DELETE FROM {table}")
+
+
 def test_ingest_reads_and_writes_schwab_tokens(roles):
     with roles.connect("ingest") as conn:
         conn.execute("INSERT INTO schwab_tokens (id, token_data) VALUES (1, '{}')")
@@ -393,6 +459,8 @@ COLLECTED = (
     "option_contract",
     "option_open_interest",
     "earnings_snapshot",
+    "intraday_reading",
+    "intraday_poll",
 )
 
 
@@ -445,6 +513,28 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         await s.commit()
     async with bot() as s:
         assert await TokenNoticeRepository(s).sent_thresholds(NOW) == {24}
+
+    # ingest: a poll's readings and record, the readings into a fresh hypertable chunk.
+    reading = IntradayReading(
+        polled_at=NOW, symbol="AAA", price=1.0, volume=1, quote_time=NOW, origin=ReadingOrigin.LIVE
+    )
+    async with ingest() as s:
+        intraday = IntradayRepository(s)
+        assert await intraday.insert_readings([reading]) == 1
+        assert await intraday.insert_readings([reading]) == 0
+        await intraday.record_poll(IntradayPoll(polled_at=NOW, asked=1, read=1, failed=0, completed_at=NOW))
+        assert await intraday.has_poll(NOW)
+        record = IntradayBackfill(
+            symbol="AAA", status=BackfillStatus.FILLED, through=NOW.date(), requested_as="AAA", attempted_at=NOW
+        )
+        await intraday.record_backfill(record)
+        await intraday.record_backfill(record.model_copy(update={"status": BackfillStatus.EMPTY}))
+        assert (await intraday.backfills())["AAA"].status is BackfillStatus.EMPTY
+        await s.commit()
+
+    # ingest: the daemon's and the backfill's shares of the Schwab budget.
+    await SchwabBudget(ingest).reserve(0.01)
+    assert await SchwabBudget(ingest).try_take(0.01, 60.0) > 0
 
     # bot: the role mapping /setup roles writes.
     async with bot() as s:
@@ -515,8 +605,11 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         assert await daily_bars_as_of(s, "AAA", NOW) == ()
         assert [r.horizon for r in await latest_track_records(s, "surge")] == [5]
         assert await stock_outcomes(s, "surge", "1", "AAA") == []
-        assert await posted_alerts(s, "surge", "AAA") != []
+        assert await announcements(s, "surge", "AAA") != []
         assert await popularity_begins(s, NOW) == NOW
+        assert await latest_reading(s, "AAA", NOW) == reading
+        assert await polled_on_day(s, NOW)
+        assert await readings_begin(s, NOW) is None  # SPY has none here
 
     # serve: its read, over a hypertable chunk created after the grants.
     bar = StoredDailyBar(

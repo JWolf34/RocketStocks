@@ -49,6 +49,7 @@ async def test_the_schema_declares_the_bearer_key(client, auth_headers):
 
     assert schema["components"]["securitySchemes"] == {"HTTPBearer": {"type": "http", "scheme": "bearer"}}
     assert schema["paths"]["/v1/bars/{symbol}"]["get"]["security"] == [{"HTTPBearer": []}]
+    assert schema["paths"]["/v1/intraday-readings/{symbol}"]["get"]["security"] == [{"HTTPBearer": []}]
     assert "/health" not in schema["paths"]
     assert (await client.get("/docs", headers=auth_headers)).status_code == 200
 

@@ -24,6 +24,7 @@ from rs_domain import (
 )
 from rs_observability import HealthTracker
 from rs_persistence import AlertRepository, AlertRow, PendingAlert
+from rs_sources.calendar import ExchangeCalendar
 
 MARKETS_OPEN = datetime(2026, 7, 6, 14, 35, tzinfo=UTC)
 
@@ -35,7 +36,7 @@ def _worker(session_factory, fake: FakeDiscord, *, now: datetime = MARKETS_OPEN,
         "counters": new_counters(),
         "retry_gap_seconds": 0,
     } | overrides
-    return SweepWorker(session_factory, fake, clock=FixedClock(now), **options)
+    return SweepWorker(session_factory, fake, clock=FixedClock(now), calendar=ExchangeCalendar(), **options)
 
 
 def _reply(symbol: str, alert_id: int, minutes_after_hit: int = 20) -> Alert:

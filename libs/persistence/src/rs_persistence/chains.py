@@ -1,7 +1,8 @@
 """chain_fetch, option_contract and option_open_interest: one underlying's chain and the record
 of fetching it.
 
-The evening pass stores a chain's contracts and the morning pass only its open interest. Either
+The evening pass stores a chain's contracts, without their open interest, and the morning pass
+only its open interest. Either
 is stored together with its fetch record, so a record that says `ok` always has its rows and a
 stored row always has a record. Both are write-once: a rerun finds the underlying already
 recorded for the pass and stores nothing.
@@ -77,7 +78,11 @@ class ChainRepository:
         await insert_rows(
             self._session,
             OptionContractRow,
-            ({"session_date": record.session_date, **contract.model_dump()} for contract in contracts),
+            # A quoted contract also carries open interest, which has no column.
+            (
+                {"session_date": record.session_date, **contract.model_dump(exclude={"open_interest"})}
+                for contract in contracts
+            ),
         )
         return True
 

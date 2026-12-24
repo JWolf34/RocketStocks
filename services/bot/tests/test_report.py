@@ -28,14 +28,24 @@ from rs_bot.render import Report, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
-from rs_bot.testing import FixedClock
+from rs_bot.testing import FixedClock, volume_alert, volume_figures
 from rs_domain import (
     POPULARITY_SURGE,
+    VOLUME_SURGE,
     Alert,
+    ChainFetchRecord,
+    ChainPass,
+    EscalationPayload,
     FactUnavailable,
+    FetchStatus,
+    IntradayPoll,
+    IntradayReading,
+    OpenInterest,
     Outcome,
     PopularityOrigin,
     PopularitySnapshot,
+    QuotedContract,
+    ReadingOrigin,
     StoredDailyBar,
     SurgeFacts,
     TrackRecord,
@@ -46,7 +56,9 @@ from rs_domain import (
 )
 from rs_persistence import (
     AlertRepository,
+    ChainRepository,
     DailyBarRepository,
+    IntradayRepository,
     PendingAlert,
     PopularityRepository,
     ReportUseRepository,
@@ -55,10 +67,13 @@ from rs_persistence import (
     UniverseRepository,
 )
 from rs_query import latest_track_records
+from rs_sources.calendar import ExchangeCalendar
 
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)  # Monday, 10:00 Eastern
 LAST = date(2026, 12, 18)  # the Friday before
 FETCHED = datetime(2026, 12, 18, 23, 0, tzinfo=UTC)
+# NOW is in a session and most tests store no intraday reading, so Price and Volume end with this.
+NO_POLL = "\nToday (Mon Dec 21): no reading, no poll has run"
 
 
 def sessions(count: int, end: date = LAST) -> list[date]:
@@ -95,7 +110,9 @@ async def store_bars(session_factory, *rows) -> None:
         await session.commit()
 
 
-async def store_universe(session_factory, listings: dict[str, str], day: date = LAST) -> None:
+async def store_universe(
+    session_factory, listings: dict[str, str], day: date = LAST, *, unoptionable: tuple[str, ...] = ()
+) -> None:
     snapshot = UniverseSnapshot(
         snapshot_date=day,
         as_of=datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=22),
@@ -110,7 +127,7 @@ async def store_universe(session_factory, listings: dict[str, str], day: date = 
                 financial_status=None,
                 cqs_symbol=None,
                 nasdaq_symbol=None,
-                optionable=False,
+                optionable=symbol not in unoptionable,
             )
             for symbol, name in listings.items()
         ),
@@ -217,7 +234,7 @@ async def report(
 ) -> dict:
     """What `/report ticker` answered, having checked that only the caller sees it."""
     interaction = Interaction()
-    command = ReportCommand(session_factory, FixedClock(now), new_counters() if counters is None else counters)
+    command = ReportCommand(session_factory, FixedClock(now), new_counters() if counters is None else counters, calendar=ExchangeCalendar())
     await command.run(interaction, ticker)
     (first, deferred), (second, sent) = interaction.calls
     assert (first, deferred) == ("defer", {"ephemeral": True, "thinking": True})
@@ -257,16 +274,17 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
         "Popularity",
         f"Price (closed Fri Dec 18 at ${closes[-1]:,.2f})",
         "Volume (Fri Dec 18)",
-        "Past surges",
+        "Options",
+        "Past hits",
     ]
     price = section(sent, "Price")[1]
-    table = price.split("\n")
+    table = price.removesuffix(NO_POLL).split("\n")
     assert table[0] == table[-1] == "```"
     assert table[1].split() == ["move", "vs", "SPY", "x", "typical"]
     assert table[2].split() == ["1d", "+3.0%", "+2.0%", "1.3x"]
     assert [row.split()[0] for row in table[3:5]] == ["5d", "20d"]
     assert max(len(row) for row in table) <= 30  # a phone's code block
-    assert section(sent, "Volume")[1] == "18.4M shares, 3.1x its normal 5.9M"
+    assert section(sent, "Volume")[1] == "18.4M shares, 3.1x its normal 5.9M" + NO_POLL
     text = str(sent["embed"].to_dict())
     assert "Unusual" not in text
     assert sent["file"].fp.read().startswith(b"\x89PNG") and sent["embed"].image.url is None
@@ -294,9 +312,10 @@ async def test_a_stock_with_nothing_stored_says_so_in_every_section(universe):
     sent = await report(universe, "ABCD")
     assert fields(sent) == {
         "Popularity": "No Popularity is stored for this stock.",
-        "Price": "No daily bars are stored for this stock.",
-        "Volume": "No daily bars are stored for this stock.",
-        "Past surges": "No past surge is stored.",
+        "Price": "No daily bars are stored for this stock." + NO_POLL,
+        "Volume": "No daily bars are stored for this stock." + NO_POLL,
+        "Options": "No options chain is stored for this stock.",
+        "Past hits": "P Popularity surge: none stored\nV Volume surge: none stored",
     }
 
 
@@ -310,7 +329,7 @@ async def test_too_little_history_is_named_for_each_number(universe):
     assert price.split("\n")[3].split() == ["5d", "n/a", "n/a", "n/a"]
     assert "1d x typical n/a: under 120 earlier sessions to say what is typical" in price
     assert "5d, 20d move n/a: too few sessions stored" in price
-    assert section(sent, "Volume")[1] == "5.9M shares; too little history to say what's normal"
+    assert section(sent, "Volume")[1] == "5.9M shares; too little history to say what's normal" + NO_POLL
     assert "+0.0%" not in price
 
 
@@ -338,7 +357,7 @@ async def test_a_suspected_unadjusted_split_is_not_shown_as_a_move(universe):
 
     assert "1d, 5d, 20d move n/a: suspected unadjusted split" in section(sent, "Price")[1]
     assert "-50" not in section(sent, "Price")[1]
-    assert section(sent, "Volume")[1] == "5.9M shares; its normal is n/a: suspected unadjusted split"
+    assert section(sent, "Volume")[1] == "5.9M shares; its normal is n/a: suspected unadjusted split" + NO_POLL
 
 
 async def test_spys_own_report_shows_its_moves_and_no_benchmark(universe):
@@ -362,7 +381,7 @@ async def test_nothing_newer_than_the_as_of_time_is_read(universe):
     )
     await store_universe(universe, {"ABCD": "Renamed Later"}, day=NOW.date())
 
-    built = await rs_bot.report.build_report(universe, "ABCD", NOW, counters=new_counters())
+    built = await rs_bot.report.build_report(universe, "ABCD", NOW, counters=new_counters(), calendar=ExchangeCalendar())
     after = await report(universe, "ABCD", now=evening)
 
     assert built.embed.title == "ABCD · Example Corp"
@@ -391,7 +410,7 @@ async def test_the_ticker_is_not_logged_for_a_report_that_succeeds(universe, cap
 
     with caplog.at_level(logging.INFO):
         await report(universe, "abcd")
-        await ReportCommand(universe, FixedClock(NOW), new_counters()).suggest("abcd")
+        await ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).suggest("abcd")
 
     assert "abcd" not in caplog.text.lower()
 
@@ -419,7 +438,7 @@ async def test_suggestions_put_symbol_matches_before_company_names(session_facto
             "BRK.B": "Sample Holdings",
         },
     )
-    command = ReportCommand(session_factory, FixedClock(NOW), new_counters())
+    command = ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar())
 
     found = await command.suggest("cat")
 
@@ -434,7 +453,7 @@ async def test_suggestions_stop_at_25_and_come_from_the_latest_universe(session_
     await store_universe(session_factory, {"AOLD": "Gone"}, day=date(2026, 12, 17))
     await store_universe(session_factory, {f"A{n:02}": "N" * 200 for n in range(30)})
 
-    found = await ReportCommand(session_factory, FixedClock(NOW), new_counters()).suggest("a")
+    found = await ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).suggest("a")
 
     assert [c.value for c in found] == [f"A{n:02}" for n in range(25)]
     assert max(len(c.name) for c in found) == 100
@@ -446,7 +465,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         tree,
         flow=SchwabAuthFlow(universe),
         pings=PingRoles(universe),
-        reports=ReportCommand(universe, FixedClock(NOW), new_counters()),
+        reports=ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         admin_user_id=None,
     )
     command = tree.get_command("report")
@@ -587,7 +606,7 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatc
 
     assert "file" not in sent
     assert sent["embed"].description == "The chart is unavailable."
-    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Past surges"]
+    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
     assert "chart of the Report on ABCD" in caplog.text
 
 
@@ -658,12 +677,12 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
 
     interaction = Refusing()
 
-    await ReportCommand(universe, FixedClock(NOW), new_counters()).run(interaction, "ABCD")
+    await ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).run(interaction, "ABCD")
 
     _, (_, sent) = interaction.calls  # the defer and one answer
     assert "file" not in sent and sent["ephemeral"] is True
     assert sent["embed"].description == "The chart is unavailable."
-    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Past surges"]
+    assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
     assert "could not attach the chart of the Report on ABCD" in caplog.text
     assert await uses(universe) == [(7, NOW, False)]
 
@@ -721,7 +740,7 @@ async def test_a_double_tap_shares_once(universe):
 
 async def test_the_button_goes_away_before_discords_limit(universe):
     interaction = Interaction()
-    await ReportCommand(universe, FixedClock(NOW), new_counters()).run(interaction, "ABCD")
+    await ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).run(interaction, "ABCD")
     view = interaction.calls[1][1]["view"]
 
     await view.on_timeout()
@@ -744,7 +763,7 @@ async def test_the_untracked_and_no_universe_answers_have_no_button_and_are_no_u
 async def test_each_report_shown_is_one_row_and_sharing_marks_it(universe):
     later = NOW + timedelta(minutes=5)
     first = await report(universe, "ABCD")
-    command = ReportCommand(universe, FixedClock(later), new_counters())
+    command = ReportCommand(universe, FixedClock(later), new_counters(), calendar=ExchangeCalendar())
     other = Interaction(member=8)
     await command.run(other, "BRK.B")
 
@@ -809,7 +828,7 @@ async def test_a_share_discord_refuses_is_said_privately_and_logged_without_the_
     assert await uses(universe) == [(7, NOW, False)]
 
 
-# -- past surges and the Track record ----------------------------------------------------------
+# -- past hits and the Track records ----------------------------------------------------------
 
 
 def outcomes(day: date, *excess: float, symbol: str = "ABCD", version: str = "2") -> list[Outcome]:
@@ -827,18 +846,20 @@ def outcomes(day: date, *excess: float, symbol: str = "ABCD", version: str = "2"
 
 
 async def measured(session_factory, *cases: list[Outcome], at: datetime = FETCHED + timedelta(hours=1),
-                   version: str = "2", count: int = 40) -> None:
-    """What the nightly job of `version` stored: its Outcomes and Track record."""
+                   version: str = "2", count: int = 40, trigger: str = POPULARITY_SURGE,
+                   kinds: tuple[str, ...] = ("",), **figures) -> None:
+    """What the nightly job of `version` stored: its Outcomes and Track record of each kind."""
     async with session_factory() as session:
         repo = TrackRecordRepository(session)
-        await repo.replace_outcomes(POPULARITY_SURGE, version, [o for case in cases for o in case])
+        await repo.replace_outcomes(trigger, version, [o for case in cases for o in case])
         await repo.upsert(
             [
                 TrackRecord(
-                    trigger=POPULARITY_SURGE, rule_version=version, horizon=horizon, computed_at=at,
+                    trigger=trigger, rule_version=version, kind=kind, horizon=horizon, computed_at=at,
                     cases=count, live_cases=2, outcomes=count, share_at_2x=0.25, ordinary_share=0.1,
-                    median_multiple=1.4, median_excess=0.012,
+                    median_multiple=1.4, median_excess=0.012, **figures,
                 )
+                for kind in kinds
                 for horizon in (1, 5, 20)
             ]
         )
@@ -860,15 +881,19 @@ async def spy_bars(session_factory, end: date = LAST) -> None:
     await store_bars(session_factory, series("SPY", [100.0] * 80, end=end))
 
 
-def surge_rows(sent: dict) -> list[list[str]]:
-    lines = section(sent, "Past surges")[1].split("\n")
-    assert lines[0] == "```"
-    table = lines[1 : lines.index("```", 1)]
+def hit_rows(sent: dict) -> list[list[str]]:
+    lines = section(sent, "Past hits")[1].split("\n")
+    opens = lines.index("```")
+    table = lines[opens + 1 : lines.index("```", opens + 1)]
     assert max(len(row) for row in table) <= 30  # a phone's code block
     return [row.split() for row in table]
 
 
-async def test_the_latest_five_past_surges_are_listed_with_their_moves(universe):
+def totals(sent: dict) -> list[str]:
+    return section(sent, "Past hits")[1].split("\n")[:2]
+
+
+async def test_the_latest_five_past_hits_are_listed_with_their_moves(universe):
     await spy_bars(universe)
     await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
     days = [date(2026, 10, d) for d in (1, 5, 6, 7)] + [date(2026, 11, 12)]
@@ -884,16 +909,17 @@ async def test_the_latest_five_past_surges_are_listed_with_their_moves(universe)
 
     sent = await report(universe, "ABCD")
 
-    name, value = section(sent, "Past surges")
-    assert name == "Past surges (7 since March, moves vs SPY after each)"
-    assert surge_rows(sent) == [
+    name, value = section(sent, "Past hits")
+    assert name == "Past hits (moves vs SPY after each)"
+    assert hit_rows(sent) == [
         ["1d", "5d", "20d"],
-        ["Dec", "17", "*", "n/a", "due", "due"],
-        ["Nov", "12", "*", "-0.8%", "-3.2%", "+150%"],
-        ["Oct", "7", "+1.0%", "+2.0%", "+3.0%"],
-        ["Oct", "6", "+1.0%", "+2.0%", "+3.0%"],
-        ["Oct", "5", "+1.0%", "+2.0%", "+3.0%"],
+        ["P", "Dec", "17*", "n/a", "due", "due"],
+        ["P", "Nov", "12*", "-0.8%", "-3.2%", "+150%"],
+        ["P", "Oct", "7", "+1.0%", "+2.0%", "+3.0%"],
+        ["P", "Oct", "6", "+1.0%", "+2.0%", "+3.0%"],
+        ["P", "Oct", "5", "+1.0%", "+2.0%", "+3.0%"],
     ]
+    assert totals(sent) == ["P Popularity surge: 7 since March", "V Volume surge: none stored"]
     assert value.endswith("* posted as an Alert")
     assert "median" not in value and "average" not in value
 
@@ -904,8 +930,8 @@ async def test_a_posted_alert_is_listed_before_anything_is_measured(universe):
 
     sent = await report(universe, "ABCD")
 
-    assert section(sent, "Past surges")[0] == "Past surges (1, moves vs SPY after each)"
-    assert surge_rows(sent)[1] == ["Dec", "18", "*", "due", "due", "due"]
+    assert totals(sent)[0] == "P Popularity surge: 1"
+    assert hit_rows(sent)[1] == ["P", "Dec", "18*", "due", "due", "due"]
     assert fields(sent)["Track record: Popularity surge"] == "Not measured yet for this Trigger version."
 
 
@@ -917,18 +943,184 @@ async def test_only_the_rule_version_most_recently_measured_is_used(universe):
 
     sent = await report(universe, "ABCD")
 
-    assert [row[:2] for row in surge_rows(sent)[1:]] == [["Nov", "3"]]
+    assert [row[:3] for row in hit_rows(sent)[1:]] == [["P", "Nov", "3"]]
     assert fields(sent)["Track record: Popularity surge"].startswith("40 cases")
 
 
-async def test_a_stock_with_no_past_surge_says_so_and_has_no_track_record(universe):
+async def test_a_stock_with_no_past_hit_says_so_and_has_no_track_record(universe):
     await store_popularity(universe, listing("OTHER", polls(date(2025, 3, 3), 1), rank=1, mentions=9))
     await measured(universe, outcomes(date(2026, 11, 3), 0.02, symbol="NEWC"))
 
     sent = await report(universe, "ABCD")
 
-    assert fields(sent)["Past surges"] == "No past surge since March 2025."
+    assert fields(sent)["Past hits"] == "P Popularity surge: none since March 2025\nV Volume surge: none stored"
     assert not any(name.startswith("Track record") for name in fields(sent))
+
+
+def volume_hit(day: date, *excess: float, kind: str = "volume_only", symbol: str = "ABCD") -> list[Outcome]:
+    """A measured Volume surge case."""
+    update = {"trigger": VOLUME_SURGE, "rule_version": "1", "kind": kind}
+    return [o.model_copy(update=update) for o in outcomes(day, *excess, symbol=symbol)]
+
+
+async def volume_measured(session_factory, *cases: list[Outcome], count: int = 40) -> None:
+    await measured(
+        session_factory, *cases, trigger=VOLUME_SURGE, version="1", count=count, kinds=("volume_only", "price_move"),
+        no_move_size=1, unpriced=1, rest_of_day_cases=count, rest_of_day_median_excess=-0.003,
+        rest_of_day_share_beating=0.45,
+    )
+
+
+async def volume_message(
+    session_factory, day: date, *, price_move: bool = False, reply_to: int | None = None, symbol: str = "ABCD",
+    hour: int = 11,
+) -> None:
+    """A posted Volume surge Alert, or with `reply_to` a posted reply."""
+    hit = eastern_day_start(day) + timedelta(hours=hour)
+    figures = volume_figures(price_move=price_move, polled_at=hit)
+    payload = volume_alert(figures).payload
+    if reply_to is not None:
+        payload = EscalationPayload(polled_at=hit, first_of_trigger=True, figures=figures).model_dump(mode="json")
+    async with session_factory() as session:
+        repo = AlertRepository(session)
+        alert_id = await repo.insert(
+            Alert(
+                symbol=symbol, trigger=VOLUME_SURGE, triggered_at=hit, rule_version="1", payload=payload,
+                reply_to=reply_to,
+            )
+        )
+        await repo.mark_posted(alert_id, 2000 + alert_id, hit + timedelta(minutes=1))
+        await session.commit()
+
+
+def track_record_names(sent: dict) -> list[str]:
+    return [name for name in fields(sent) if name.startswith("Track record")]
+
+
+async def test_past_hits_of_both_triggers_are_one_list_newest_first(universe, figures):
+    await spy_bars(universe)
+    await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
+    await store_polls(universe, reading("SPY", eastern(date(2026, 6, 1), 11), 1.0, 1, 1.0))
+    both = date(2026, 11, 12)
+    await measured(universe, outcomes(date(2026, 9, 3), 0.01), outcomes(both, 0.02))
+    await volume_measured(
+        universe, volume_hit(date(2026, 10, 5), 0.03), volume_hit(both, -0.04), volume_hit(date(2026, 9, 4), 0.01)
+    )
+    await posted(universe, both)
+    await posted(universe, date(2026, 9, 3))
+    # A Volume surge hit that only replied, on a Popularity Alert the job has yet to measure.
+    await posted(universe, LAST)
+    async with universe() as session:
+        parent = await AlertRepository(session).alert_id_of(LAST, "ABCD")
+    await volume_message(universe, LAST, reply_to=parent)
+
+    sent = await report(universe, "ABCD")
+
+    assert totals(sent) == ["P Popularity surge: 3 since March", "V Volume surge: 4 since June"]
+    rows = hit_rows(sent)[1:]
+    assert len(rows) == 5
+    assert [row[:3] for row in rows[:2]] == [["V", "Dec", "18+"], ["P", "Dec", "18*"]]
+    assert sorted((row[0], row[2].endswith("*")) for row in rows[2:4]) == [("P", True), ("V", False)]
+    assert rows[4][:3] == ["V", "Oct", "5"]
+    assert section(sent, "Past hits")[1].split("\n")[-2:] == [
+        "* posted as an Alert", "+ posted as a reply to another Alert",
+    ]
+    [figure] = figures
+    marks = {
+        collection.get_label(): sorted(num2date(x).date() for x, _ in collection.get_offsets())
+        for collection in figure.axes[0].collections
+    }
+    assert both in marks["hit posted as an Alert"] and both in marks["hit without an Alert"]
+    assert date(2026, 10, 5) in marks["hit without an Alert"]
+
+
+@pytest.mark.parametrize(("kinds", "expected"), [
+    ((), []),
+    (("volume_only",), ["Track record: Volume surge (volume only)"]),
+    (("price_move",), ["Track record: Volume surge (volume with a price move)"]),
+    (
+        ("price_move", "volume_only"),
+        ["Track record: Volume surge (volume only)", "Track record: Volume surge (volume with a price move)"],
+    ),
+])
+async def test_report_shows_the_track_record_of_each_kind_that_has_fired(universe, kinds, expected):
+    await spy_bars(universe)
+    days = (date(2026, 11, 3), date(2026, 11, 4))
+    await volume_measured(
+        universe,
+        *[volume_hit(day, 0.01, kind=kind) for day, kind in zip(days, kinds, strict=False)],
+        volume_hit(date(2026, 11, 5), 0.01, kind="price_move", symbol="NEWC"),
+    )
+
+    sent = await report(universe, "ABCD")
+
+    assert track_record_names(sent) == expected
+    for name in expected:
+        lines = fields(sent)[name].split("\n")
+        assert lines[1] == "Rest of that day: median -0.3% vs SPY, 45% beat it (40 cases)"
+
+
+@pytest.mark.parametrize(("price_move", "label"), [(False, "volume only"), (True, "volume with a price move")])
+async def test_an_unmeasured_volume_alert_brings_its_own_kind(universe, price_move, label):
+    await spy_bars(universe)
+    await volume_message(universe, LAST, price_move=price_move)
+
+    sent = await report(universe, "ABCD")
+
+    assert hit_rows(sent)[1] == ["V", "Dec", "18*", "due", "due", "due"]
+    assert track_record_names(sent) == [f"Track record: Volume surge ({label})"]
+
+
+async def test_a_reply_brings_the_track_record_of_its_own_kind_beside_the_alerts(universe):
+    await spy_bars(universe)
+    await volume_message(universe, LAST)
+    async with universe() as session:
+        parent = await AlertRepository(session).alert_id_of(LAST, "ABCD")
+    await volume_message(universe, LAST, price_move=True, reply_to=parent, hour=13)
+
+    sent = await report(universe, "ABCD")
+
+    assert track_record_names(sent) == [
+        "Track record: Volume surge (volume only)", "Track record: Volume surge (volume with a price move)",
+    ]
+    # Still one Past hit for the Trigger and day.
+    assert hit_rows(sent)[1:] == [["V", "Dec", "18*", "due", "due", "due"]]
+
+
+async def test_the_report_with_both_triggers_and_every_section_fits_discord_and_a_phone(universe):
+    await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
+    before = baseline_polls()
+    await store_popularity(universe, listing("ABCD", [*before, NOW], rank=85, mentions=60))
+    await store_polls(universe, reading("ABCD", NOW, 1_234.5, 999_999_999, 1_000.0))
+    big = [
+        contract(far, strike, side, volume=999_999, open_interest=999_999, symbol="ABCD")
+        for far, strike in ((date(2028, 1, 21), 1_234.5), (date(2028, 1, 21), 1_240.0))
+        for side in ("C", "P")
+    ]
+    await store_chain(universe, LAST, big)
+    await store_morning(universe, big, day=sessions(2, LAST)[0])
+    days = sessions(8, date(2026, 11, 30))
+    await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in days], count=99_999)
+    await volume_measured(
+        universe,
+        *[volume_hit(day, 0.99, -0.99, 12.5, kind=("volume_only", "price_move")[n % 2]) for n, day in enumerate(days)],
+        count=99_999,
+    )
+    for day in days:
+        await posted(universe, day)
+
+    embed = (await report(universe, "ABCD"))["embed"]
+
+    assert [f.name if f.name.startswith("Track record") else f.name.split(" (")[0] for f in embed.fields] == [
+        "Popularity", "Price", "Volume", "Options", "Past hits", "Track record: Popularity surge",
+        "Track record: Volume surge (volume only)", "Track record: Volume surge (volume with a price move)",
+    ]
+    assert len(embed) <= 6000
+    assert all(len(f.name) <= 256 and len(f.value) <= 1024 for f in embed.fields)
+    for field in embed.fields:
+        assert not field.value.endswith("...")
+        for table in field.value.split("```")[1::2]:
+            assert max(len(row) for row in table.split("\n")) <= 30
 
 
 async def test_report_ends_with_the_track_record_the_alert_shows(universe):
@@ -952,7 +1144,7 @@ async def test_report_ends_with_the_track_record_the_alert_shows(universe):
     assert sent["embed"].fields[-1].value == next(f.value for f in shown.fields if f.name == "Track record")
 
 
-async def test_every_past_surge_in_the_charts_range_is_marked(universe, figures):
+async def test_every_past_hit_in_the_charts_range_is_marked(universe, figures):
     await spy_bars(universe)
     days = [date(2026, 11, d) for d in (2, 3, 4, 5, 6, 9)]
     await measured(universe, outcomes(date(2026, 8, 3), 0.01), *[outcomes(day, 0.01) for day in days])
@@ -969,8 +1161,8 @@ async def test_every_past_surge_in_the_charts_range_is_marked(universe, figures)
         for collection in figure.axes[0].collections
     }
     assert marks == {
-        "surge posted as an Alert": ([days[0]], True),
-        "surge not posted": (days[1:], False),
+        "hit posted as an Alert": ([days[0]], True),
+        "hit without an Alert": (days[1:], False),
     }
 
 
@@ -978,6 +1170,14 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
     before = baseline_polls()
     await store_popularity(universe, listing("ABCD", [*before, NOW], rank=85, mentions=60))
+    # The longest lines an options section has.
+    big = [
+        contract(far, strike, side, volume=999_999, open_interest=999_999, symbol="ABCD")
+        for far, strike in ((date(2028, 1, 21), 1_234.5), (date(2028, 1, 21), 1_240.0))
+        for side in ("C", "P")
+    ]
+    await store_chain(universe, LAST, big)
+    await store_morning(universe, big, day=sessions(2, LAST)[0])
     days = sessions(8, date(2026, 11, 30))
     await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in days])
     for day in days:
@@ -986,7 +1186,7 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     embed = (await report(universe, "ABCD"))["embed"]
 
     assert [f.name.split(" (")[0] for f in embed.fields] == [
-        "Popularity", "Price", "Volume", "Past surges", "Track record: Popularity surge",
+        "Popularity", "Price", "Volume", "Options", "Past hits", "Track record: Popularity surge",
     ]
     assert len(embed) <= 6000
     assert all(len(f.name) <= 256 and len(f.value) <= 1024 for f in embed.fields)
@@ -997,21 +1197,21 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
             assert "..." not in field.value
 
 
-async def test_past_surges_that_cannot_be_read_say_so(universe, monkeypatch, caplog):
+async def test_past_hits_that_cannot_be_read_say_so(universe, monkeypatch, caplog):
     def broken(*args, **kwargs):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.report, "past_surges", broken)
+    monkeypatch.setattr(rs_bot.report, "past_hits", broken)
 
     sent = await report(universe, "ABCD")
 
-    assert fields(sent)["Past surges"] == fields(sent)["Track record"] == "This section could not be read."
+    assert fields(sent)["Past hits"] == fields(sent)["Track record"] == "This section could not be read."
     assert "file" in sent
-    assert "Past surges section of the Report on ABCD" in caplog.text
+    assert "Past hits section of the Report on ABCD" in caplog.text
 
 
 @pytest.mark.parametrize("alerted", [True, False])
-async def test_spys_past_surges_say_they_are_not_measured(universe, figures, alerted):
+async def test_spys_past_hits_say_they_are_not_measured(universe, figures, alerted):
     await store_bars(universe, series("SPY", [100.0] * 80))
     await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
     await measured(universe, outcomes(date(2026, 11, 3), 0.02))
@@ -1021,14 +1221,14 @@ async def test_spys_past_surges_say_they_are_not_measured(universe, figures, ale
 
     sent = await report(universe, "SPY")
 
-    assert fields(sent)["Past surges"] == "SPY's surges are not measured, because moves are measured against SPY."
+    assert fields(sent)["Past hits"] == "SPY's hits are not measured, because moves are measured against SPY."
     assert ("Track record: Popularity surge" in fields(sent)) is alerted
     [figure] = figures
     marks = {
         collection.get_label(): [num2date(x).date() for x, _ in collection.get_offsets()]
         for collection in figure.axes[0].collections
     }
-    assert marks == ({"surge posted as an Alert": [date(2026, 11, 12)]} if alerted else {})
+    assert marks == ({"hit posted as an Alert": [date(2026, 11, 12)]} if alerted else {})
 
 
 async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_record(universe):
@@ -1038,12 +1238,12 @@ async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_re
 
     sent = await report(universe, "ABCD")
 
-    assert fields(sent)["Past surges"].startswith("No past surge")
+    assert totals(sent)[0].startswith("P Popularity surge: none")
     assert fields(sent)["Track record: Popularity surge"].startswith("40 cases")
 
 
 @pytest.mark.parametrize(("module", "broken"), [
-    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.report, "past_surges"),
+    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.report, "past_hits"),
     (rs_bot.render, "draw_chart"),
 ])
 async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, module, broken):
@@ -1124,4 +1324,630 @@ async def test_a_normal_volume_of_no_shares_has_no_multiple(universe):
 
     sent = await report(universe, "ABCD")
 
-    assert section(sent, "Volume")[1] == "1.0K shares; its normal is no shares at all, so there is no multiple"
+    assert section(sent, "Volume")[1] == "1.0K shares; its normal is no shares at all, so there is no multiple" + NO_POLL
+
+
+# -- options activity --------------------------------------------------------------------------
+
+SESSION = LAST  # Friday, Dec 18
+EVENING = datetime(2026, 12, 18, 23, 10, tzinfo=UTC)
+EXPIRY = date(2027, 1, 15)
+
+
+def contract(
+    expiry: date, strike: float, side: str, *, symbol: str = "ABCD", volume: int = 0, open_interest: int = 0,
+    bid: float = 1.0, ask: float = 1.1, price: float | None = 25.0, **overrides,
+) -> QuotedContract:
+    values = {
+        "underlying": symbol, "option_symbol": f"{symbol:<6}{expiry:%y%m%d}{side}{int(strike * 1000):08}",
+        "expiry": expiry, "strike": strike, "put_call": side, "bid": bid, "ask": ask, "last": 0.0,
+        "mark": 0.0, "bid_size": 1, "ask_size": 1, "last_size": 0, "volume": volume,
+        "open_interest": open_interest, "quote_time": None, "trade_time": None, "iv": None, "delta": None,
+        "gamma": None, "theta": None, "vega": None, "rho": None, "underlying_price": price,
+        "multiplier": 100, "expiration_type": "S", "non_standard": False,
+    } | overrides
+    return QuotedContract(**values)
+
+
+async def store_chain(
+    session_factory, day: date, contracts: list[QuotedContract] | None = None, *, symbol: str = "ABCD",
+    status: FetchStatus | None = None, fetched_at: datetime | None = None,
+    chain_pass: ChainPass = ChainPass.EVENING,
+) -> None:
+    contracts = contracts or []
+    record = ChainFetchRecord(
+        session_date=day, chain_pass=chain_pass, underlying=symbol,
+        status=status or (FetchStatus.OK if contracts else FetchStatus.EMPTY), attempts=1,
+        contract_count=len(contracts),
+        fetched_at=fetched_at or datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=23),
+    )
+    async with session_factory() as session:
+        repository = ChainRepository(session)
+        if chain_pass is ChainPass.EVENING:
+            await repository.store(record, contracts)
+        else:
+            await repository.store_open_interest(record, [OpenInterest.of(c) for c in contracts])
+        await session.commit()
+
+
+def chain_of_the_session() -> list[QuotedContract]:
+    return [
+        contract(EXPIRY, 25.0, "C", volume=4_200, open_interest=610, bid=0.80, ask=0.90),
+        contract(EXPIRY, 25.0, "P", volume=2_000, open_interest=300, bid=0.70, ask=0.75),
+        contract(EXPIRY, 30.0, "C", volume=8_200, open_interest=83_000, bid=0.05, ask=0.10),
+        contract(EXPIRY, 20.0, "P", volume=1_100, open_interest=40_000, bid=0.05, ask=0.10),
+        # Expires within 7 days, so its quotes are not the priced-in move's.
+        contract(date(2026, 12, 24), 25.0, "C", volume=0, open_interest=90, bid=9.0, ask=9.1),
+    ]
+
+
+async def store_history(session_factory, totals: list[int | None]) -> None:
+    """One evening chain per earlier session; None is a Tombstone."""
+    for day, total in zip(sessions(len(totals), date(2026, 12, 17)), totals, strict=True):
+        if total is None:
+            await store_chain(session_factory, day, status=FetchStatus.FAILED)
+        else:
+            await store_chain(session_factory, day, [contract(EXPIRY, 25.0, "C", volume=total)] if total else [])
+
+
+PREVIOUS = date(2026, 12, 17)
+# The morning after each session, when its pass has run.
+MORNING_AFTER_PREVIOUS = datetime(2026, 12, 18, 12, 30, tzinfo=UTC)
+MORNING_AFTER_SESSION = datetime(2026, 12, 21, 12, 30, tzinfo=UTC)
+
+
+async def store_morning(
+    session_factory, contracts: list[QuotedContract] | None = None, *, day: date = PREVIOUS,
+    status: FetchStatus | None = None, fetched_at: datetime = MORNING_AFTER_PREVIOUS,
+) -> None:
+    await store_chain(
+        session_factory, day, contracts, status=status, fetched_at=fetched_at, chain_pass=ChainPass.MORNING
+    )
+
+
+def zeroed(contracts: list[QuotedContract]) -> list[QuotedContract]:
+    """The evening chain as Schwab answers it after its reset."""
+    return [c.model_copy(update={"open_interest": 0}) for c in contracts]
+
+
+async def options(session_factory, ticker: str = "ABCD", now: datetime = NOW) -> tuple[str, str]:
+    return section(await report(session_factory, ticker, now=now), "Options")
+
+
+async def test_the_options_section_shows_the_latest_evening_chain(universe):
+    await spy_bars(universe)
+    # The oldest session is past the 60 the normal is taken over.
+    await store_history(universe, [10**9] + [5_500] * 60)
+    await store_chain(universe, SESSION, zeroed(chain_of_the_session()))
+    await store_morning(universe, chain_of_the_session())
+
+    sent = await report(universe, "ABCD")
+
+    names = [f.name for f in sent["embed"].fields]
+    assert names[names.index("Options (session of Fri Dec 18)") - 1].startswith("Volume")
+    assert fields(sent)["Options (session of Fri Dec 18)"].split("\n") == [
+        "Calls 12,400 · Puts 3,100 (80% calls)",
+        "15,500 contracts, 2.8x its normal 5,500",
+        "Open interest (Thu Dec 17): 83,700 calls, 40,300 puts",
+        "Priced-in move: ±6.3% by Fri Jan 15",
+        "Most traded (open interest of Thu Dec 17)",
+        "Jan 15 $30 call   8,200 (open interest 83,000)",
+        "Jan 15 $25 call   4,200 (open interest 610)",
+        "Jan 15 $25 put   2,000 (open interest 300)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("totals", "line"),
+    [
+        ([100] * 19, "300 contracts; too little history to say what's normal"),
+        ([100] * 19 + [None] * 30, "300 contracts; too little history to say what's normal"),
+        # Tombstones counted as zero would make the normal 0.
+        ([100] * 20 + [None] * 30, "300 contracts, 3.0x its normal 100"),
+        # An observed empty chain is a session with no contracts traded.
+        ([100] * 10 + [0] * 11, "300 contracts; its normal is no contracts at all, so there is no multiple"),
+    ],
+)
+async def test_normal_contracts_come_from_the_observed_sessions_before(universe, totals, line):
+    await store_history(universe, totals)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)])
+
+    assert (await options(universe))[1].split("\n")[1] == line
+
+
+async def test_the_settled_open_interest_replaces_the_total_once_the_morning_has_it(universe):
+    chain = chain_of_the_session()
+    await spy_bars(universe)
+    # The stock's own stored chains stop well before: the session named is the market's.
+    await store_chain(universe, date(2026, 11, 3), status=FetchStatus.EMPTY)
+    await store_chain(universe, SESSION, zeroed(chain))
+    await store_morning(universe, chain)
+    settled = [c.model_copy(update={"open_interest": 1_000}) for c in chain[:4]]
+    listed_overnight = contract(EXPIRY, 35.0, "C", open_interest=0)
+    await store_morning(universe, [*settled, listed_overnight], day=SESSION, fetched_at=MORNING_AFTER_SESSION)
+
+    before = (await options(universe, now=MORNING_AFTER_SESSION - timedelta(minutes=1)))[1].split("\n")
+    after = (await options(universe))[1].split("\n")
+
+    assert before[2] == "Open interest (Thu Dec 17): 83,700 calls, 40,300 puts"
+    assert after[2] == "Open interest (Fri Dec 18): 2,000 calls, 2,000 puts"
+    # Each contract is still compared with the session before's.
+    assert after[4:6] == ["Most traded (open interest of Thu Dec 17)", "Jan 15 $30 call   8,200 (open interest 83,000)"]
+
+
+async def test_a_contract_the_morning_did_not_list_is_not_zero(universe):
+    listed, new = contract(EXPIRY, 25.0, "C", volume=3), contract(EXPIRY, 30.0, "C", volume=2)
+    await spy_bars(universe)
+    await store_chain(universe, SESSION, [listed, new])
+    await store_morning(universe, [contract(EXPIRY, 25.0, "C", open_interest=0)])
+
+    lines = (await options(universe))[1].split("\n")
+
+    # A settled 0 is an observation and is shown as one.
+    assert lines[-2:] == [
+        "Jan 15 $25 call   3 (open interest 0)",
+        "Jan 15 $30 call   2 (open interest unavailable, not listed that morning)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "fetched_at", "why"),
+    [
+        (None, None, "no morning pass record for Thu Dec 17"),
+        # Run only after the Report's as-of time.
+        (FetchStatus.EMPTY, NOW + timedelta(hours=1), "no morning pass record for Thu Dec 17"),
+        (FetchStatus.FAILED, MORNING_AFTER_PREVIOUS, "the morning pass for Thu Dec 17 could not fetch it"),
+        (FetchStatus.REJECTED, MORNING_AFTER_PREVIOUS, "the morning pass for Thu Dec 17 could not fetch it"),
+        (FetchStatus.EMPTY, MORNING_AFTER_PREVIOUS, "the morning pass for Thu Dec 17 found no contracts"),
+    ],
+    ids=["no record", "not yet", "failed", "rejected", "empty"],
+)
+async def test_open_interest_with_no_settled_morning_is_unavailable_and_says_why(universe, status, fetched_at, why):
+    await spy_bars(universe)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=3, open_interest=9)])
+    if status is not None:
+        await store_morning(universe, status=status, fetched_at=fetched_at)
+    # A failed pass for the chain's own session changes nothing: it has not settled.
+    await store_morning(universe, day=SESSION, status=FetchStatus.FAILED, fetched_at=MORNING_AFTER_SESSION)
+
+    lines = (await options(universe))[1].split("\n")
+
+    assert lines[2] == f"Open interest: unavailable, {why}"
+    assert lines[4:] == [f"Most traded (open interest unavailable: {why})", "Jan 15 $25 call   3"]
+
+
+async def test_the_chains_own_total_is_shown_when_only_the_session_before_is_missing(universe):
+    chain = chain_of_the_session()
+    await spy_bars(universe)
+    await store_chain(universe, SESSION, chain)
+    await store_morning(universe, chain, day=SESSION, fetched_at=MORNING_AFTER_SESSION)
+
+    lines = (await options(universe))[1].split("\n")
+
+    assert lines[2] == "Open interest (Fri Dec 18): 83,700 calls, 40,300 puts"
+    assert lines[4] == "Most traded (open interest unavailable: no morning pass record for Thu Dec 17)"
+    assert lines[5] == "Jan 15 $30 call   8,200"
+
+
+async def test_with_no_spy_bars_the_session_before_is_not_known(universe):
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", open_interest=5)])
+
+    lines = (await options(universe))[1].split("\n")
+
+    assert lines[0] == "Calls 0 · Puts 0"
+    assert lines[2] == "Open interest: unavailable, the session before is not known"
+    assert not any(line.startswith("Most traded") for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("contracts", "line"),
+    [
+        (
+            [contract(EXPIRY, 25.0, "C", bid=0.0), contract(EXPIRY, 25.0, "P")],
+            "Priced-in move by Fri Jan 15: n/a, an at-the-money quote is missing",
+        ),
+        (
+            [contract(EXPIRY, 25.0, "C", bid=0.1, ask=1.0), contract(EXPIRY, 25.0, "P", bid=0.1, ask=1.0)],
+            "Priced-in move by Fri Jan 15: n/a, the at-the-money quotes are too wide",
+        ),
+        (
+            [contract(date(2026, 12, 24), 25.0, "C"), contract(date(2026, 12, 24), 25.0, "P")],
+            "Priced-in move: n/a, no expiry at least 7 days out",
+        ),
+    ],
+)
+async def test_a_priced_in_move_that_cannot_be_read_says_why(universe, contracts, line):
+    await store_chain(universe, SESSION, contracts)
+
+    assert (await options(universe))[1].split("\n")[3] == line
+
+
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [
+        (FetchStatus.FAILED, "The options chain could not be fetched."),
+        (FetchStatus.REJECTED, "The options chain could not be fetched."),
+        (FetchStatus.EMPTY, "The options chain had no contracts."),
+    ],
+)
+async def test_a_latest_chain_with_nothing_in_it_says_so_and_shows_no_zero(universe, status, text):
+    # An earlier good chain is not shown in place of the latest session's.
+    await store_history(universe, [100])
+    await store_chain(universe, SESSION, status=status)
+
+    name, value = await options(universe)
+
+    assert (name, value) == ("Options (session of Fri Dec 18)", text)
+
+
+async def test_a_stock_with_no_listed_options_says_that(universe):
+    await store_universe(universe, {"ABCD": "Example Corp"}, day=date(2026, 12, 19), unoptionable=("ABCD",))
+    await store_chain(universe, SESSION, chain_of_the_session())
+
+    assert await options(universe) == ("Options", "No listed options.")
+
+
+async def test_no_chain_fetched_after_the_as_of_time_is_read(universe):
+    await store_history(universe, [100] * 20)
+    later = NOW + timedelta(hours=8)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)], fetched_at=later)
+
+    before = await options(universe)
+    after = await options(universe, now=later)
+
+    assert before[0] == "Options (session of Thu Dec 17)"
+    assert after[0] == "Options (session of Fri Dec 18)"
+    assert "3.0x its normal 100" in after[1]
+
+
+async def test_a_session_fetched_after_the_as_of_time_does_not_count_towards_normal(universe):
+    await store_history(universe, [100] * 19)
+    late = sessions(20, date(2026, 12, 17))[0]
+    await store_chain(universe, late, [contract(EXPIRY, 25.0, "C", volume=100)], fetched_at=NOW + timedelta(hours=1))
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)])
+
+    assert "too little history" in (await options(universe))[1]
+
+
+@pytest.mark.parametrize(("totals", "line"), [([0, 1] * 10, "600.0x its normal 0.5"), ([99, 100] * 10, "3.0x its normal 99.5")])
+async def test_a_normal_of_half_a_contract_is_shown_as_it_is(universe, totals, line):
+    await store_history(universe, totals)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=300)])
+
+    assert (await options(universe))[1].split("\n")[1] == f"300 contracts, {line}"
+
+
+async def test_an_adjusted_contract_is_marked_among_the_most_traded(universe):
+    await store_chain(universe, SESSION, [
+        contract(EXPIRY, 25.0, "C", volume=3),
+        contract(EXPIRY, 25.0, "C", volume=2, non_standard=True, option_symbol="ABCD1 270115C00025000"),
+    ])
+
+    assert (await options(universe))[1].split("\n")[-2:] == [
+        "Jan 15 $25 call   3",
+        "Jan 15 $25 call (adjusted)   2",
+    ]
+
+
+async def test_a_thread_report_has_the_options_section(universe):
+    await store_chain(universe, SESSION, chain_of_the_session())
+
+    built = await rs_bot.report.build_report(
+        universe, "ABCD", NOW, counters=new_counters(), at_alert=("Price at the Alert", "$25.00"),
+        calendar=ExchangeCalendar(),
+    )
+
+    assert [f.name.split(" (")[0] for f in built.embed.fields] == [
+        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past hits",
+    ]
+
+
+async def test_an_options_section_that_fails_says_so(universe, monkeypatch, caplog):
+    await store_chain(universe, SESSION, chain_of_the_session())
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.report, "options_activity", broken)
+
+    assert await options(universe) == ("Options", "This section could not be read.")
+    assert "Options section of the Report on ABCD" in caplog.text
+
+
+# -- the lines on the session under way -----------------------------------------------------
+
+CALENDAR = ExchangeCalendar()
+# Made up for the arithmetic; not a measurement of any market.
+SYNTHETIC_CURVE = ((0.5, 0.6), (1.0, 1.0))
+HALF_DAY = date(2026, 12, 24)  # closes at 13:00 Eastern
+
+
+def eastern(day: date, hour: int, minute: int = 0) -> datetime:
+    """A December time of day in New York."""
+    return datetime(day.year, day.month, day.day, hour + 5, minute, tzinfo=UTC)
+
+
+def clock_time(at: datetime) -> str:
+    return f"<t:{int(at.timestamp())}:t>"
+
+
+def reading(symbol: str, at: datetime, price: float, volume: int, previous_close: float | None) -> IntradayReading:
+    return IntradayReading(
+        polled_at=at,
+        symbol=symbol,
+        price=price,
+        previous_close=previous_close,
+        volume=volume,
+        quote_time=at,
+        origin=ReadingOrigin.LIVE,
+    )
+
+
+async def store_polls(session_factory, *found: IntradayReading, also: tuple[datetime, ...] = ()) -> None:
+    """Readings, each mark's poll record, and the records of the marks in `also`."""
+    async with session_factory() as session:
+        repository = IntradayRepository(session)
+        await repository.insert_readings(found)
+        for mark in {*(item.polled_at for item in found), *also}:
+            await repository.record_poll(IntradayPoll(polled_at=mark, asked=2, read=2, failed=0, completed_at=mark))
+        await session.commit()
+
+
+async def store_day_history(session_factory, *, end: date = LAST) -> None:
+    """A normal full day of 2.0M shares, and SPY."""
+    await store_bars(
+        session_factory,
+        series("ABCD", [20.0] * 30, end=end, volumes=[2_000_000] * 30),
+        series("SPY", [600.0] * 30, end=end),
+    )
+
+
+def both(at: datetime, *, volume: int = 7_440_000) -> tuple[IntradayReading, ...]:
+    return reading("ABCD", at, 20.14, volume, 20.06), reading("SPY", at, 601.2, 1, 600.0)
+
+
+async def day_answer(session_factory, now: datetime, ticker: str = "ABCD") -> dict:
+    """What `/report` answered at `now`, with the trading calendar in place."""
+    command = ReportCommand(session_factory, FixedClock(now), new_counters(), calendar=CALENDAR)
+    interaction = Interaction()
+    await command.run(interaction, ticker)
+    return interaction.calls[1][1]
+
+
+async def day_report(session_factory, now: datetime, ticker: str = "ABCD") -> dict[str, str]:
+    """The Price and Volume fields' `Today` lines of that answer."""
+    sent = await day_answer(session_factory, now, ticker)
+    return {
+        title: line
+        for title in ("Price", "Volume")
+        for line in section(sent, title)[1].split("\n")
+        if line.startswith("Today")
+    }
+
+
+@pytest.fixture
+def synthetic_curve(monkeypatch):
+    monkeypatch.setattr(rs_bot.report, "VOLUME_CURVE", SYNTHETIC_CURVE)
+
+
+async def test_mid_session_price_and_volume_each_gain_a_line(universe, synthetic_curve):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 12, 45)  # half the session
+    await store_polls(universe, *both(mark))
+
+    sent = await day_answer(universe, mark + timedelta(minutes=5))
+
+    price, volume = section(sent, "Price")[1].split("\n"), section(sent, "Volume")[1].split("\n")
+    assert price[-1] == f"Today (Mon Dec 21): $20.14, +0.4% (SPY +0.2%), as of {clock_time(mark)}"
+    assert volume == [
+        "2.0M shares, 1.0x its normal 2.0M",
+        f"Today (Mon Dec 21): 7.4M shares by {clock_time(mark)}, 6.2x its normal 1.2M by then",
+    ]
+    # The daily table is as it was.
+    assert section(sent, "Price")[0] == "Price (closed Fri Dec 18 at $20.00)"
+    assert [row.split()[0] for row in price[2:5]] == ["1d", "5d", "20d"]
+    assert "Unusual" not in str(sent["embed"].to_dict())
+
+
+@pytest.mark.parametrize(
+    ("scale", "said"),
+    [
+        (1.25, "9.3M shares by {at}, 7.8x its normal 1.2M by then"),
+        (None, "7.4M shares by {at}; its normal is n/a: its five-minute volume has no scale factor"),
+    ],
+)
+async def test_a_backfilled_reading_is_shown_scaled_or_without_a_multiple(universe, synthetic_curve, scale, said):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 12, 45)
+    found = tuple(
+        item.model_copy(update={"origin": ReadingOrigin.BACKFILLED, "volume_scale": scale}) for item in both(mark)
+    )
+    await store_polls(universe, *found)
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"] == f"Today (Mon Dec 21): {said.format(at=clock_time(mark))}"
+
+
+@pytest.mark.parametrize(
+    ("volume", "said"),
+    [
+        # At $20.00 a normal of 50,000 shares is $1M a day. Half a session in, the small
+        # stock's synthetic curve has traded 80% of a day and the shared one 60%.
+        (49_000, "7.4M shares by {at}, 189.8x its normal 39.2K by then"),
+        (50_000, "7.4M shares by {at}, 248.0x its normal 30.0K by then"),
+        (51_000, "7.4M shares by {at}, 243.1x its normal 30.6K by then"),
+    ],
+)
+async def test_a_stock_under_a_million_dollars_a_day_is_shown_against_its_own_curve(
+    universe, synthetic_curve, monkeypatch, volume, said
+):
+    monkeypatch.setattr(rs_bot.report, "SMALL_STOCK_VOLUME_CURVE", ((0.5, 0.8), (1.0, 1.0)))
+    await store_bars(
+        universe,
+        series("ABCD", [20.0] * 30, end=LAST, volumes=[volume] * 30),
+        series("SPY", [600.0] * 30, end=LAST),
+    )
+    mark = eastern(NOW.date(), 12, 45)
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"] == f"Today (Mon Dec 21): {said.format(at=clock_time(mark))}"
+
+
+async def test_without_a_measured_curve_the_volume_line_has_no_multiple(universe, monkeypatch):
+    monkeypatch.setattr(rs_bot.report, "VOLUME_CURVE", ())
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 12, 45)
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"].endswith(f"shares by {clock_time(mark)}; there is no normal for this time of day yet")
+    assert "x its normal" not in lines["Volume"]
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        eastern(NOW.date(), 8),  # before the open
+        eastern(NOW.date(), 9, 44),  # before the first mark
+        eastern(NOW.date(), 9, 50),  # the first poll may still be running
+        eastern(date(2026, 12, 20), 12),  # a Sunday
+        eastern(date(2026, 12, 22), 1),  # overnight
+    ],
+)
+async def test_there_are_no_lines_outside_a_session_or_before_its_first_reading(universe, now):
+    await store_day_history(universe)
+    await store_polls(universe, *both(eastern(NOW.date(), 16)))
+
+    assert await day_report(universe, now) == {}
+
+
+async def test_the_lines_stay_after_the_close_until_the_daily_bar_is_stored(universe, synthetic_curve):
+    await store_day_history(universe)
+    close = eastern(NOW.date(), 16)
+    await store_polls(universe, *both(close, volume=4_000_000))
+    stored = eastern(NOW.date(), 18)
+    await store_bars(universe, [bar("ABCD", NOW.date(), 20.5, 4_100_000, fetched_at=stored)])
+
+    before = await day_report(universe, eastern(NOW.date(), 17))
+
+    # Hours old, but the market is shut, so it is not labelled so.
+    assert before["Volume"].endswith(f"4.0M shares by {clock_time(close)}, 2.0x its normal 2.0M by then")
+    assert before["Price"].endswith(f"as of {clock_time(close)}")
+    assert await day_report(universe, stored) == {}
+
+
+async def test_on_a_half_day_the_curve_is_read_at_the_share_of_the_shorter_session(universe, synthetic_curve):
+    await store_day_history(universe, end=date(2026, 12, 23))
+    await store_universe(universe, {"ABCD": "Example Corp", "SPY": "Index Fund"}, day=date(2026, 12, 23))
+    mark = eastern(HALF_DAY, 11, 15)  # half of 9:30 to 13:00
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"].endswith("6.2x its normal 1.2M by then")
+    after = await day_report(universe, eastern(HALF_DAY, 14))
+    assert "over 30 minutes old" not in after["Volume"]
+
+
+@pytest.mark.parametrize(("minutes", "old"), [(30, False), (31, True)])
+async def test_a_reading_over_30_minutes_old_in_market_hours_is_labelled(universe, minutes, old):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark + timedelta(minutes=minutes))
+
+    assert [("over 30 minutes old" in line) for line in lines.values()] == [old, old]
+
+
+async def test_the_latest_reading_by_the_as_of_time_is_shown(universe):
+    await store_day_history(universe)
+    first, later = eastern(NOW.date(), 11), eastern(NOW.date(), 11, 15)
+    await store_polls(universe, *both(first, volume=1_000), *both(later, volume=9_000))
+
+    lines = await day_report(universe, later - timedelta(minutes=1))
+
+    assert f"1.0K shares by {clock_time(first)}" in lines["Volume"]
+
+
+async def test_a_stock_no_poll_read_says_so(universe):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, reading("SPY", mark, 601.2, 1, 600.0))
+
+    lines = await day_report(universe, mark)
+
+    assert lines == {
+        "Price": "Today (Mon Dec 21): no reading, this stock was not read",
+        "Volume": "Today (Mon Dec 21): no reading, this stock was not read",
+    }
+
+
+async def test_a_session_with_no_poll_at_all_says_so(universe):
+    await store_day_history(universe)
+
+    lines = await day_report(universe, eastern(NOW.date(), 11))
+
+    assert lines["Price"] == "Today (Mon Dec 21): no reading, no poll has run"
+
+
+async def test_a_missing_spy_reading_short_history_and_a_suspected_split_are_named(universe, synthetic_curve):
+    await store_bars(universe, series("NEWC", [10.0, 10.0]), series("SPY", [600.0] * 30))
+    mark = eastern(NOW.date(), 11)
+    split = reading("NEWC", mark, 5.0, 100, 10.0).model_copy(update={"suspected_split": True})
+    await store_polls(universe, split)
+
+    lines = await day_report(universe, mark, "NEWC")
+
+    assert lines == {
+        "Price": "Today (Mon Dec 21): $5.00, change n/a: suspected unadjusted split "
+        f"(SPY n/a: no SPY reading at that time), as of {clock_time(mark)}",
+        "Volume": f"Today (Mon Dec 21): 100 shares by {clock_time(mark)}; its normal is n/a: suspected unadjusted split",
+    }
+
+
+async def test_too_little_history_and_no_previous_close_are_named(universe, synthetic_curve):
+    await store_bars(universe, series("NEWC", [10.0, 10.0]), series("SPY", [600.0] * 30))
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, reading("NEWC", mark, 11.0, 100, None), reading("SPY", mark, 601.2, 1, 600.0))
+
+    lines = await day_report(universe, mark, "NEWC")
+
+    assert "change n/a: the reading has no previous close (SPY +0.2%)" in lines["Price"]
+    assert lines["Volume"].endswith("; too little history to say what's normal")
+
+
+async def test_a_reading_without_a_previous_close_has_no_volume_normal(universe, synthetic_curve):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, reading("ABCD", mark, 20.0, 100, None), reading("SPY", mark, 601.2, 1, 600.0))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Volume"] == (
+        f"Today (Mon Dec 21): 100 shares by {clock_time(mark)}; its normal is n/a: the reading has no previous close"
+    )
+
+
+async def test_a_quote_from_an_earlier_day_carries_its_date(universe):
+    await store_day_history(universe)
+    mark, quoted = eastern(NOW.date(), 11), eastern(LAST, 16)
+    await store_polls(universe, reading("ABCD", mark, 20.0, 0, 20.0).model_copy(update={"quote_time": quoted}))
+
+    lines = await day_report(universe, mark)
+
+    assert lines["Price"].endswith(f"as of {stamp(quoted)}")
+
+
+async def test_spys_own_line_has_no_benchmark(universe):
+    await store_day_history(universe)
+    mark = eastern(NOW.date(), 11)
+    await store_polls(universe, *both(mark))
+
+    lines = await day_report(universe, mark, "SPY")
+
+    assert lines["Price"] == f"Today (Mon Dec 21): $601.20, +0.2%, as of {clock_time(mark)}"

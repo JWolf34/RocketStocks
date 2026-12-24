@@ -296,7 +296,7 @@ def test_candidates_are_indexed_for_a_triggers_window_and_a_stocks_day(sync_engi
     assert indexes["ix_candidate_symbol_day"] == (["symbol", "day"], False)
     with sync_engine.connect() as conn:
         verdicts = conn.execute(text("SELECT unnest(enum_range(NULL::candidate_verdict))::text")).scalars().all()
-    assert verdicts == ["posted", "reply", "below_bar", "over_budget", "repeat", "stale"]
+    assert verdicts == ["posted", "reply", "below_bar", "over_budget", "repeat", "stale", "withheld"]
 
 
 SURGE_PAYLOAD = (
@@ -622,15 +622,15 @@ def _seed_compressed_bars(conn, *, adjusted: bool) -> set[str]:
             " FROM show_chunks('daily_bar', older_than => DATE '2024-01-01') c"
         )
     )
-    return _compressed_bar_chunks(conn)
+    return _compressed_chunks(conn, "daily_bar")
 
 
-def _compressed_bar_chunks(conn) -> set[str]:
+def _compressed_chunks(conn, table: str) -> set[str]:
     return set(
         conn.execute(
             text(
                 "SELECT chunk_name FROM timescaledb_information.chunks"
-                " WHERE hypertable_name = 'daily_bar' AND is_compressed"
+                f" WHERE hypertable_name = '{table}' AND is_compressed"
             )
         ).scalars()
     )
@@ -670,7 +670,7 @@ def test_0020_flags_more_compressed_bars_than_one_transaction_may_decompress(
                 text("SELECT count(*) FROM daily_bar WHERE adjusted = :a"), {"a": adjusted}
             ).scalar_one()
             assert flagged == total
-            assert _compressed_bar_chunks(conn) == compressed
+            assert _compressed_chunks(conn, "daily_bar") == compressed
             assert _partially_compressed_bar_chunks(conn) == 0
     finally:
         engine.dispose()
@@ -930,6 +930,194 @@ def test_0029_adds_report_delivery_with_no_rows_for_posted_alerts_and_downgrade_
 
         command.downgrade(config, "0028")
         assert "report_delivery" not in inspect(engine).get_table_names()
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_intraday_reading_layout_chunks_by_four_weeks_and_compresses_by_symbol(sync_engine):
+    with sync_engine.connect() as conn:
+        dimension = conn.execute(
+            text(
+                "SELECT column_name, time_interval FROM timescaledb_information.dimensions"
+                " WHERE hypertable_name = 'intraday_reading'"
+            )
+        ).one()
+        segmentby, orderby = conn.execute(
+            text(
+                "SELECT segmentby, orderby FROM timescaledb_information.hypertable_compression_settings"
+                " WHERE hypertable::text = 'intraday_reading'"
+            )
+        ).one()
+        policies = conn.execute(
+            text(
+                "SELECT proc_name, config->>'compress_after' FROM timescaledb_information.jobs"
+                " WHERE hypertable_name = 'intraday_reading'"
+            )
+        ).all()
+    assert dimension.column_name == "polled_at" and dimension.time_interval.days == 28
+    assert segmentby == "symbol"
+    assert orderby == "polled_at DESC"
+    assert policies == [("policy_compression", "3 days")]  # compressed, and never dropped
+
+
+def test_0030_adds_the_intraday_tables_and_downgrade_drops_them(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    try:
+        command.upgrade(config, "0029")
+        assert not {"intraday_reading", "intraday_poll"} & set(inspect(engine).get_table_names())
+
+        command.upgrade(config, "0030")
+        insp = inspect(engine)
+        assert insp.get_pk_constraint("intraday_reading")["constrained_columns"] == ["polled_at", "symbol"]
+        assert insp.get_pk_constraint("intraday_poll")["constrained_columns"] == ["polled_at"]
+
+        command.downgrade(config, "0029")
+        assert not {"intraday_reading", "intraday_poll"} & set(inspect(engine).get_table_names())
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0031_adds_the_backfill_tables_and_the_split_label_and_downgrade_drops_them(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+
+    def shape():
+        insp = inspect(engine)
+        columns = {column["name"] for column in insp.get_columns("intraday_reading")}
+        return {"intraday_backfill", "schwab_budget"} & set(insp.get_table_names()), "suspected_split" in columns
+
+    try:
+        command.upgrade(config, "0030")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO intraday_reading (polled_at, symbol, price, volume, quote_time, origin)"
+                    " VALUES ('2026-10-19 14:00+00', 'AAA', 1, 1, '2026-10-19 14:00+00', 'live')"
+                )
+            )
+            conn.execute(text("SELECT compress_chunk(c) FROM show_chunks('intraday_reading') c"))
+        assert shape() == (set(), False)
+
+        command.upgrade(config, "0031")
+        assert shape() == ({"intraday_backfill", "schwab_budget"}, True)
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT suspected_split FROM intraday_reading")).scalars().all() == [False]
+
+        command.downgrade(config, "0030")
+        assert shape() == (set(), False)
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0032_drops_open_interest_from_compressed_chains_and_downgrade_brings_it_back_empty(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+
+    def open_interest_column():
+        columns = {column["name"]: column for column in inspect(engine).get_columns("option_contract")}
+        return columns.get("open_interest")
+
+    def rows(*columns):
+        with engine.connect() as conn:
+            return conn.execute(text(f"SELECT {', '.join(columns)} FROM option_contract")).all()
+
+    def compressed_chunks():
+        with engine.connect() as conn:
+            return len(_compressed_chunks(conn, "option_contract"))
+
+    try:
+        command.upgrade(config, "0031")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call,"
+                    " bid, ask, last, mark, bid_size, ask_size, last_size, volume, open_interest)"
+                    " VALUES ('2026-10-19', 'AAA', 'A1', '2026-11-20', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 3, 4)"
+                )
+            )
+            conn.execute(text("SELECT compress_chunk(c) FROM show_chunks('option_contract') c"))
+        assert compressed_chunks() == 1
+
+        command.upgrade(config, "0032")
+        assert open_interest_column() is None
+        assert rows("option_symbol", "volume") == [("A1", 3)]
+        assert compressed_chunks() == 1
+        # The evening pass still writes, to the compressed chunk too.
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO option_contract (session_date, underlying, option_symbol, expiry, strike, put_call,"
+                    " bid, ask, last, mark, bid_size, ask_size, last_size, volume)"
+                    " VALUES ('2026-10-19', 'BBB', 'B1', '2026-11-20', 1, 'C', 1, 1, 1, 1, 1, 1, 1, 5)"
+                )
+            )
+
+        command.downgrade(config, "0031")
+        assert open_interest_column()["nullable"]
+        assert sorted(rows("option_symbol", "open_interest")) == [("A1", None), ("B1", None)]
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0033_adds_the_withheld_verdict_and_its_downgrade_drops_those_candidates(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    try:
+        command.upgrade(config, "head")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO candidate (trigger, rule_version, symbol, hit_at, inputs, verdict, decided_at)"
+                    " VALUES ('volume_surge', '1', 'AAA', '2026-10-19 14:00+00', '{}', 'withheld', now()),"
+                    "        ('popularity_surge', '2', 'BBB', '2026-10-19 14:00+00', '{}', 'posted', now())"
+                )
+            )
+
+        command.downgrade(config, "0032")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT symbol, verdict::text FROM candidate")).all() == [("BBB", "posted")]
+        assert "ix_candidate_announced_day" in {i["name"] for i in inspect(engine).get_indexes("candidate")}
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0034_keys_track_records_by_kind_and_its_downgrade_drops_the_kinds(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    record = (
+        "INSERT INTO track_record (trigger, rule_version, horizon, computed_at, cases, live_cases,"
+        " outcomes, unpriced, split_excluded, no_move_size) VALUES ('{}', '1', 5, now(), 1, 0, 1, 0, 0, 0)"
+    )
+    try:
+        command.upgrade(config, "0033")
+        with engine.begin() as conn:
+            conn.execute(text(record.format("popularity_surge")))
+
+        command.upgrade(config, "head")
+        with engine.begin() as conn:
+            assert conn.execute(text("SELECT kind, rest_of_day_cases FROM track_record")).all() == [("", 0)]
+            for kind in ("volume_only", "price_move"):
+                conn.execute(text(record.format("volume_surge")))
+                conn.execute(text(f"UPDATE track_record SET kind = '{kind}' WHERE trigger = 'volume_surge' AND kind = ''"))
+
+        command.downgrade(config, "0033")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT trigger FROM track_record")).all() == [("popularity_surge",)]
+        assert "kind" not in {c["name"] for c in inspect(engine).get_columns("outcome")}
+        assert inspect(engine).get_pk_constraint("track_record")["constrained_columns"] == [
+            "trigger", "rule_version", "horizon",
+        ]
 
         command.upgrade(config, "head")
     finally:

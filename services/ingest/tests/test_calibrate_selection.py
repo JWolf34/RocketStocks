@@ -84,12 +84,15 @@ def shipped_counts(hits, bar, margin, budget, max_replies) -> dict[str, int]:
         )
         stock = stocks.get(symbol)
         verdict = selector.select(
-            event, strength=strength, bar=bar, day=selector.DayState(alerts_posted=alerts, stock=stock), decided_at=polled_at
+            event, trigger="popularity_surge", strength=strength, bar=bar,
+            day=selector.DayState(alerts_posted=alerts, stock=stock), decided_at=polled_at
         )
         if verdict is Verdict.POSTED:
             alerts += 1
         if verdict in (Verdict.POSTED, Verdict.REPLY):
-            stocks[symbol] = selector.announce(stock, fired, strength, reply=verdict is Verdict.REPLY)
+            stocks[symbol] = selector.announce(
+                stock, "popularity_surge", fired, strength, reply=verdict is Verdict.REPLY
+            )
         counts[verdict.value] = counts.get(verdict.value, 0) + 1
     return counts
 
