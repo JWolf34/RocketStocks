@@ -1,4 +1,5 @@
-"""`/trade`: a member buys or sells with pretend money, and only they see the answer.
+"""`/trade`: a member buys or sells with pretend money, or looks at their positions, and only
+they see the answer.
 
 The bot never fills a trade: it stores a request, which wakes ingest, and reports what
 ingest made of it. It never calls Schwab. A request ingest has not settled within a minute
@@ -10,13 +11,14 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR
 
 import discord
 from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.render import dollars, when
+from rs_bot.positions import PositionsCommand
+from rs_bot.render import cents, dollars, share_count, when
 from rs_bot.tickers import NOT_TRACKED, normalise_ticker, suggest_tickers
 from rs_domain import (
     EASTERN,
@@ -53,17 +55,6 @@ def _eastern_time(moment: datetime) -> str:
     return f"{moment.astimezone(EASTERN):%I:%M %p} ET".lstrip("0")
 
 
-def _cents(amount: Decimal | None, rounding: str) -> str:
-    """A sum of money to the cent. A cost is rounded up and cash down, so a refusal for
-    cash never reads as though the cash would have covered it."""
-    assert amount is not None
-    return f"${amount.quantize(Decimal('0.01'), rounding=rounding):,.2f}"
-
-
-def _shares(count: int) -> str:
-    return f"{count:,} share" if count == 1 else f"{count:,} shares"
-
-
 def filled_text(fill: PaperFill) -> str:
     verb = "Bought" if fill.side is TradeSide.BUY else "Sold"
     return (
@@ -81,12 +72,14 @@ def refused_text(request: PaperTradeRequest) -> str:
         case TradeRefusal.UNKNOWN_STOCK:
             return NOT_TRACKED
         case TradeRefusal.NOT_ENOUGH_CASH:
-            cost, cash = _cents(facts.cost, ROUND_CEILING), _cents(facts.cash, ROUND_FLOOR)
+            assert facts.cost is not None and facts.cash is not None
+            # A cost rounds up and cash down, so it never reads as though the cash would have covered it.
+            cost, cash = cents(facts.cost, ROUND_CEILING), cents(facts.cash, ROUND_FLOOR)
             return f"Not enough cash: that costs {cost} and you have {cash}."
         case TradeRefusal.NOT_ENOUGH_SHARES:
             if not facts.shares_held:
                 return f"You hold no {symbol}."
-            return f"Not enough shares: you have {_shares(facts.shares_held)} of {symbol}."
+            return f"Not enough shares: you have {share_count(facts.shares_held)} of {symbol}."
         case TradeRefusal.NO_QUOTE:
             return f"Schwab has no quote for {symbol}, so it cannot be traded."
         case TradeRefusal.STALE_PRICE:
@@ -104,7 +97,7 @@ def refused_text(request: PaperTradeRequest) -> str:
 
 
 class TradeCommand:
-    """A trade without the command tree, from what a member typed to the reply."""
+    """`/trade` without the command tree, from what a member typed to the reply."""
 
     def __init__(
         self,
@@ -118,6 +111,7 @@ class TradeCommand:
         self._clock = clock
         self._poll = poll_seconds
         self._sleep = sleep
+        self.positions = PositionsCommand(session_factory, clock)
 
     async def suggest(self, typed: str) -> list[app_commands.Choice[str]]:
         return await suggest_tickers(self._session_factory, typed)
@@ -202,5 +196,9 @@ def add_trade_commands(tree: app_commands.CommandTree, trades: TradeCommand) -> 
     @app_commands.autocomplete(ticker=suggest)
     async def sell(interaction: discord.Interaction, ticker: str, shares: str) -> None:
         await trades.run(interaction, TradeSide.SELL, ticker, shares)
+
+    @trade.command(name="positions", description="See your account, just for you")
+    async def positions(interaction: discord.Interaction) -> None:
+        await trades.positions.run(interaction)
 
     tree.add_command(trade)

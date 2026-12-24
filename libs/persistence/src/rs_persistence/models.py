@@ -44,6 +44,7 @@ from rs_domain import (
     EarningsOrigin,
     EarningsTime,
     FetchStatus,
+    PaperView,
     PopularityOrigin,
     ReadingOrigin,
     TradeSide,
@@ -502,6 +503,19 @@ class PaperTradeRequestRow(Base):
     refusal: Mapped[str | None] = mapped_column(Text)
     facts: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     settled_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class PaperViewRow(Base):
+    """paper_view: one time a member opened their positions or the Leaderboard."""
+
+    __tablename__ = "paper_view"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    discord_user_id: Mapped[int] = mapped_column(BigInteger)
+    viewed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    view: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in PaperView), name="paper_view_kind", create_type=False)
+    )
 
 
 class PaperFillRow(Base):

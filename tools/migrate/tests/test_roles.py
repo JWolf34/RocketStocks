@@ -286,6 +286,17 @@ def test_bot_records_report_uses_and_can_change_only_whether_they_were_shared(ro
             _denied(conn, "INSERT INTO report_use (discord_user_id, used_at) VALUES (1, now())")
 
 
+def test_bot_records_paper_views_and_cannot_change_them(roles):
+    with roles.connect("bot") as conn:
+        conn.execute("INSERT INTO paper_view (discord_user_id, viewed_at, view) VALUES (1, now(), 'positions')")
+        assert conn.execute("SELECT discord_user_id FROM paper_view").fetchall() == [(1,)]
+        _denied(conn, "UPDATE paper_view SET discord_user_id = 2")
+        _denied(conn, "DELETE FROM paper_view")
+    for service in ("ingest", "serve"):
+        with roles.connect(service) as conn:
+            _denied(conn, "SELECT * FROM paper_view")
+
+
 def test_bot_asks_for_paper_trades_but_cannot_write_a_fill(roles):
     with roles.connect("bot") as conn:
         conn.execute(
