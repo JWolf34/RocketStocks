@@ -172,7 +172,8 @@ Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketS
 Do not upgrade from 18:05 ET until the evening's daily bars finish (a `daily_bars through` line in ingest's log), or from 07:00 to 09:30 ET: a restart then can lose the night's chains.
 Read the new release's notes, and those of every release you skip, for a schema change.
 
-1. Back up while the services still run, even without a schema change: migrations change stored rows.
+1. Fetch the new image first, so that a slow pull comes before the backup and the stop is short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
+   Then back up while the services still run, even without a schema change: migrations change stored rows.
    Count the rows just before and just after the dump (define the shell functions of "Conventions" first):
    ```
    counts > counts-before.txt
@@ -180,7 +181,6 @@ Read the new release's notes, and those of every release you skip, for a schema 
    counts > counts-after.txt
    ```
    Check the dump as in "How to back up", and keep it with both count files.
-   Then fetch the new image, to keep the stop short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
 2. Stop ingest, the bot and serve, so that none uses a schema it does not know:
    ```
    docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
@@ -1122,27 +1122,40 @@ On a new host, first make the stack as in "First deploy" with the release the du
 ### Verify a restore
 
 Compare per-table row counts against counts recorded when the backup was taken, with the `counts` function of "Conventions".
-Restore and run the migrate gate first, and count before ingest and the bot start (they write new rows).
+Restore first and run the migrate gate, except when rolling back ("Roll back" says not to run it).
+Count before ingest and the bot start (they write new rows).
 
 For a backup taken with ingest and the bot stopped, record the counts once, at backup time:
 ```
 counts > counts-backup.txt
 ```
-After the restore, the two must be equal:
+After the restore, each count must be the same:
 ```
 counts > counts-restored.txt
 diff counts-backup.txt counts-restored.txt
 ```
 An empty diff passes.
+So does one with `>` lines and no `<` line: each is a table that a newer release's migrations added.
 
 For a backup taken while they run, as in "Upgrade to a new version", record the counts just before and just after it, as `counts-before.txt` and `counts-after.txt`.
 After the restore, each count must fall between those two:
 ```
 counts > counts-restored.txt
-paste -d'|' counts-before.txt counts-restored.txt counts-after.txt | awk -F'|' '$1 != $3 || $1 != $5 || ($4 < $2 && $4 < $6) || ($4 > $2 && $4 > $6)'
+awk -F'|' '
+  FILENAME ~ /before/   { b[$1] = $2; t[$1] }
+  FILENAME ~ /restored/ { r[$1] = $2 }
+  FILENAME ~ /after/    { a[$1] = $2; t[$1] }
+  END { for (x in t)
+    if (!(x in b) || !(x in r) || !(x in a) || (r[x] < b[x] && r[x] < a[x]) || (r[x] > b[x] && r[x] > a[x]))
+      print x "|" b[x] "|" r[x] "|" a[x] }
+' counts-before.txt counts-restored.txt counts-after.txt
 ```
 No output passes.
-A line it prints reads `table|before|table|restored|table|after`.
+A line it prints reads `table|before|restored|after`, with a count left empty where that file lacks the table.
+The tables are matched by name.
+One that only `counts-restored.txt` has was added by a newer release's migrations; it is no fault of the restore and is not printed.
+One that `counts-restored.txt` lacks is printed: the restore lost it, unless the newer release's notes say that its migrations drop or rename it.
+One that only one of `counts-before.txt` and `counts-after.txt` has was created or dropped while the backup ran, and is printed too.
 
 Also check the newest data is where it should be:
 ```
