@@ -147,6 +147,7 @@ def test_daemon_without_a_token_stays_up_gated_and_exits_zero_on_sigterm(daemon)
     assert daemon.terminate() == 0
     output = daemon.process.stdout.read()
     assert "no Schwab token stored" in output
+    assert "python -m rs_ingest.tools.login --manual" in output  # works in the container, which has no browser
     assert "rs_ingest daemon stopped" in output
 
 
