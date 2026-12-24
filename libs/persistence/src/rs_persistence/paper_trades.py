@@ -7,7 +7,7 @@ repeated call is a no-op returning False. Ingest and the bot can both move a req
 row's lock decides which of them settles it.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from heapq import merge
 from typing import Any
@@ -59,6 +59,8 @@ def _to_request(row: PaperTradeRequestRow) -> PaperTradeRequest:
         settled_at=_utc(row.settled_at),
         opens_at=_utc(row.opens_at),
         set_aside=row.set_aside,
+        price_day=row.price_day,
+        price_at=_utc(row.price_at),
     )
 
 
@@ -173,10 +175,18 @@ class PaperTradeRepository:
         )
 
     async def accept_waiting(
-        self, request_id: int, opens_at: datetime, shares: int, set_aside: Decimal | None
+        self,
+        request_id: int,
+        opens_at: datetime,
+        shares: int,
+        set_aside: Decimal | None,
+        *,
+        price_day: date | None = None,
+        price_at: datetime | None = None,
     ) -> bool:
         """Let an open request wait for the open at `opens_at`, holding `shares` for a sell or
-        `set_aside` for a buy; False when it is no longer open."""
+        `set_aside` for a buy, at a price of `price_day` true at `price_at`; False when it is no
+        longer open."""
         return await self._move(
             request_id,
             (TradeState.REQUESTED,),
@@ -184,6 +194,8 @@ class PaperTradeRepository:
             opens_at=opens_at,
             shares=shares,
             set_aside=set_aside,
+            price_day=price_day,
+            price_at=price_at,
         )
 
     async def cancel(self, request_id: int, settled_at: datetime) -> bool:

@@ -48,6 +48,7 @@ class Account:
 def rebuild_account(record: Iterable[AccountEvent]) -> Account:
     """The account after `record`, its events in the order they were made; with none, the
     starting cash and nothing held."""
+    record = list(record)
     cash = STARTING_CASH
     holdings: dict[str, Holding] = {}
     spy_start = None
@@ -56,7 +57,7 @@ def rebuild_account(record: Iterable[AccountEvent]) -> Account:
         if isinstance(event, PaperSplit):
             if event.symbol == BENCHMARK and spy_start is not None:
                 spy_start = event.restate(spy_start)
-            if (before := holdings.pop(event.symbol, None)) is not None:
+            if not paid_before_split(record, event) and (before := holdings.pop(event.symbol, None)) is not None:
                 shares, part_share_cash = event.convert(before.shares)
                 cash += part_share_cash
                 if shares:
@@ -64,9 +65,11 @@ def rebuild_account(record: Iterable[AccountEvent]) -> Account:
             continue
         held = holdings.get(event.symbol, Holding(0, Decimal(0)))
         if isinstance(event, ClosedPosition):
-            # It pays out as a sale would, and nothing of the position is left.
-            cash += event.price * event.shares
-            holdings.pop(event.symbol, None)
+            # It pays out as a sale would, and nothing of the position is left. It pays for the
+            # shares the record now gives: a split recorded since, at whose new price the
+            # position was closed, has changed their number.
+            if (closed := holdings.pop(event.symbol, None)) is not None:
+                cash += event.price * closed.shares
             continue
         # Only the fill that opens the account is compared with SPY.
         if not opened:
@@ -89,6 +92,18 @@ def rebuild_account(record: Iterable[AccountEvent]) -> Account:
     return Account(cash, holdings, spy_start)
 
 
+def paid_before_split(record: Iterable[AccountEvent], split: PaperSplit) -> bool:
+    """Whether the position of `split`'s stock that it would correct was closed before the split
+    was recorded, at a price from before it: the close paid for the shares as they were, so the
+    split leaves them alone."""
+    if split.recorded_at is None:
+        return False
+    for event in record:
+        if isinstance(event, ClosedPosition) and event.symbol == split.symbol and event.closed_at >= split.at:
+            return event.closed_at < split.recorded_at and event.price_day < split.day
+    return False
+
+
 def latest_fills(record: Iterable[AccountEvent]) -> dict[str, PaperFill]:
     """The last fill of each stock in `record`, its price restated for any split since."""
     latest: dict[str, PaperFill] = {}
@@ -109,13 +124,6 @@ def shares_set_aside(waiting: Iterable[PaperTradeRequest], symbol: str) -> int:
     """The shares of `symbol` held for the waiting sells among `waiting`."""
     return sum(
         trade.shares or 0 for trade in waiting if trade.side is TradeSide.SELL and trade.symbol == symbol
-    )
-
-
-def account_value(account: Account, prices: Mapping[str, Decimal]) -> Decimal:
-    """Cash plus every holding at its price; `prices` has one for each stock held."""
-    return account.cash + sum(
-        (prices[symbol] * holding.shares for symbol, holding in account.holdings.items()), Decimal(0)
     )
 
 
@@ -187,9 +195,14 @@ def _priced(
     market_day: date | None,
     holds: Mapping[str, SplitHold],
 ) -> HeldPrice:
-    """The price of `fill`'s stock: while it is on hold, the last good one."""
+    """The price of `fill`'s stock: while it is on hold, the last good one, which for what was
+    bought on the day the hold was raised, or since, is the fill's own, already at the new price."""
     if (hold := holds.get(fill.symbol)) is not None:
-        return good_price(hold, market_day)
+        if eastern_day(fill.filled_at) < hold.day:
+            return good_price(hold, market_day)
+        day = eastern_day(fill.traded_at)
+        old = market_day is not None and day < market_day
+        return HeldPrice(fill.price, PriceSource.FILL, day, fill.traded_at, old=old, on_hold=True)
     return held_price(fill, readings.get(fill.symbol), closes.get(fill.symbol), market_day)
 
 
@@ -198,25 +211,42 @@ def price_age(price: HeldPrice) -> tuple[date, time]:
     return price.day, time.max if price.at is None else price.at.astimezone(EASTERN).time()
 
 
+def _bought_since(record: Iterable[AccountEvent], symbol: str, day: date) -> int:
+    """The shares of `symbol` bought from `day` on, less those sold from then on."""
+    return sum(
+        event.shares if event.side is TradeSide.BUY else -event.shares
+        for event in record
+        if isinstance(event, PaperFill) and event.symbol == symbol and eastern_day(event.filled_at) >= day
+    )
+
+
 @dataclass(frozen=True)
 class ValuedHolding:
+    """A holding of a stock on hold can have shares from both sides of the day the hold was
+    raised: `newer_shares` of them are at `newer_price`, and the rest at `price`."""
+
     symbol: str
     shares: int
     average_price: Decimal
     price: HeldPrice
+    newer_shares: int = 0
+    newer_price: HeldPrice | None = None
 
     @property
     def value(self) -> Decimal:
-        return self.price.amount * self.shares
+        value = self.price.amount * (self.shares - self.newer_shares)
+        if self.newer_price is not None:
+            value += self.newer_price.amount * self.newer_shares
+        return value
 
     @property
     def gain(self) -> Decimal:
-        return (self.price.amount - self.average_price) * self.shares
+        return self.value - self.average_price * self.shares
 
     @property
     def gain_share(self) -> Decimal:
         """The gain as a fraction of what the shares cost."""
-        return self.price.amount / self.average_price - 1
+        return self.value / (self.average_price * self.shares) - 1
 
 
 @dataclass(frozen=True)
@@ -242,17 +272,24 @@ def value_account(
     holds: Mapping[str, SplitHold],
 ) -> ValuedAccount:
     """The account after `record`, its events in the order they were made, with each holding at
-    the price `held_price` picks for it, or a stock in `holds` at its last good price."""
+    the price `held_price` picks for it, or a stock in `holds` at its last good price, which for
+    shares bought since the hold was raised is that of the player's latest fill."""
     account = rebuild_account(record)
     latest = latest_fills(record)
-    prices = {
-        symbol: _priced(latest[symbol], readings, closes, market_day, holds) for symbol in account.holdings
-    }
-    holdings = [
-        ValuedHolding(symbol, holding.shares, holding.average_price, prices[symbol])
-        for symbol, holding in account.holdings.items()
-    ]
-    value = account_value(account, {symbol: price.amount for symbol, price in prices.items()})
+    holdings = []
+    for symbol, holding in account.holdings.items():
+        price = _priced(latest[symbol], readings, closes, market_day, holds)
+        newer_shares, newer_price = 0, None
+        if (hold := holds.get(symbol)) is not None:
+            bought = min(max(_bought_since(record, symbol, hold.day), 0), holding.shares)
+            if bought < holding.shares:
+                if bought:
+                    newer_shares, newer_price = bought, price
+                price = good_price(hold, market_day)
+        holdings.append(
+            ValuedHolding(symbol, holding.shares, holding.average_price, price, newer_shares, newer_price)
+        )
+    value = account.cash + sum((holding.value for holding in holdings), Decimal(0))
     ordered = tuple(sorted(holdings, key=lambda h: (-h.value, h.symbol)))
     return ValuedAccount(account.cash, value, ordered, account.spy_start)
 

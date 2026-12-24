@@ -17,6 +17,7 @@ from rs_domain import (
     EASTERN,
     VOLUME_SURGE,
     Candidate,
+    ClosedPosition,
     IntradayReading,
     NoticeKind,
     PaperFill,
@@ -41,7 +42,7 @@ from rs_ingest.daily_bars import (
     triggered_tickers,
 )
 from rs_ingest.rate_limit import RateLimiter
-from rs_ingest.sessions import bars_stop_time
+from rs_ingest.sessions import BARS_STOP_AT, bars_stop_time
 from rs_ingest.splits import ping_unsettled_holds
 from rs_persistence import (
     CandidateRepository,
@@ -1372,6 +1373,32 @@ async def test_a_split_of_spy_restates_the_starting_price_of_every_account(sessi
     assert await _notices(session_factory) == []  # they hold no SPY
 
 
+async def test_a_split_recorded_after_a_position_was_closed_leaves_it_as_it_was_paid(session_factory):
+    schwab, clock, _ = await _stored_then_next_session(session_factory)
+    await _filled(session_factory, "AAA", 15, _at(TUESDAY, 10))
+    await _filled(session_factory, "AAA", 15, _at(TUESDAY, 10), player=SAM)
+    # Alex's is closed on the split day, at Tuesday's price, before the bars pass finds the split.
+    async with session_factory() as s:
+        await PaperTradeRepository(s).close_position(
+            ClosedPosition(
+                player_id=ALEX, symbol="AAA", shares=15, price=Decimal(30), price_day=TUESDAY,
+                closed_at=_at(WEDNESDAY, 17),
+            )
+        )
+        await s.commit()
+    schwab.scale["AAA"] = 10.0  # 1-for-10
+
+    await _run(session_factory, schwab, clock)
+
+    for _ in range(2):  # the same from the same record
+        alex = await _account(session_factory)
+        assert (dict(alex.holdings), alex.cash) == ({}, STARTING_CASH - 300 + 450)
+    assert await _notices(session_factory) == []
+    assert (await _account(session_factory, SAM)).shares_of("AAA") == 1
+    [notice] = await _notices(session_factory, SAM)
+    assert (notice.facts.shares, notice.facts.shares_after) == (15, 1)
+
+
 async def test_held_stocks_are_fetched_right_after_spy(session_factory):
     schwab, clock, _ = await _stored_then_next_session(session_factory)
     await _filled(session_factory, "ZZZ", 1, _at(TUESDAY, 10))
@@ -1387,12 +1414,22 @@ async def test_a_hold_two_evenings_did_not_settle_pings_once(session_factory, no
     await _hold(session_factory, "AAA")
     schwab.broken["AAA"] = 500
 
-    for evening, pinged in ((WEDNESDAY, 0), (THURSDAY, 1), (date(2026, 10, 23), 1)):
+    for evening in (WEDNESDAY, THURSDAY):
         clock.current = _at(evening, 19)
         with pytest.raises(DailyBarsError):
             await _run(session_factory, schwab, clock)
-        await ping_unsettled_holds(session_factory, CALENDAR, clock.now())
+
+    # The hold was raised on Wednesday, so Thursday's is the second evening. Its bars pass has
+    # until 3 a.m. Central, which is 4 a.m. Eastern.
+    for now, pinged in (
+        (_at(THURSDAY, 19), 0),
+        (_at(date(2026, 10, 23), 4) - timedelta(minutes=1), 0),
+        (_at(date(2026, 10, 23), 4), 1),
+        (_at(date(2026, 10, 26), 19), 1),
+    ):
+        await ping_unsettled_holds(session_factory, CALENDAR, now, BARS_STOP_AT)
         assert len(notices) == pinged
 
     assert "AAA" in notices[0]
+    assert "Splits and holds" in notices[0]
     assert await _held(session_factory) == {"AAA"}

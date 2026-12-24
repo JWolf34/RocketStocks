@@ -5,7 +5,7 @@ request rows each time the command sleeps between looks.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -188,6 +188,17 @@ async def test_a_filled_sell(session_factory, typed, stored, sold):
             {"cost": Decimal("5"), "cash": Decimal("0")},
             "Not enough cash: that costs $5.00 and you have $0.00.",
         ),
+        (
+            TradeRefusal.NOT_ENOUGH_CASH,
+            {"cost": Decimal("5"), "cash": Decimal("1"), "price_day": date(2026, 7, 2)},
+            "Not enough cash: that costs $5.00 (close of Thu Jul 2) and you have $1.00.",
+        ),
+        (
+            TradeRefusal.NOT_ENOUGH_CASH,
+            {"cost": Decimal("5"), "cash": Decimal("1"), "price_day": date(2026, 7, 6), "traded_at": NOW},
+            f"Not enough cash: that costs $5.00 (as of <t:{int(NOW.timestamp())}:f> "
+            f"(<t:{int(NOW.timestamp())}:R>)) and you have $1.00.",
+        ),
         (TradeRefusal.NOT_ENOUGH_SHARES, {"shares_held": 1}, "Not enough shares: you have 1 share of NVDA."),
         (TradeRefusal.NOT_ENOUGH_SHARES, {"shares_held": 0}, "You hold no NVDA."),
         (TradeRefusal.NO_QUOTE, {}, "Schwab has no quote for NVDA"),
@@ -224,14 +235,21 @@ def test_a_share_count_is_read_as_typed():
 
 
 @pytest.mark.parametrize(
-    ("side", "set_aside", "held"),
+    ("side", "set_aside", "price_day", "held"),
     [
-        (TradeSide.BUY, Decimal("1824"), "$1,824.00 set aside at the last stored price, $182.40 a share."),
-        (TradeSide.SELL, None, "10 shares set aside, and you can spend the proceeds once it fills."),
+        # A trade stored without its price's time.
+        (TradeSide.BUY, Decimal("1824"), None, "$1,824.00 set aside at the last stored price, $182.40 a share."),
+        (
+            TradeSide.BUY,
+            Decimal("1824"),
+            date(2026, 7, 6),
+            "$1,824.00 set aside at the last stored price, $182.40 a share (close of Mon Jul 6).",
+        ),
+        (TradeSide.SELL, None, None, "10 shares set aside, and you can spend the proceeds once it fills."),
     ],
 )
 async def test_a_trade_that_waits_says_when_it_fills_and_what_is_set_aside(
-    session_factory, side, set_aside, held
+    session_factory, side, set_aside, price_day, held
 ):
     opens = datetime(2026, 7, 7, 13, 30, tzinfo=UTC)
 
@@ -239,7 +257,7 @@ async def test_a_trade_that_waits_says_when_it_fills_and_what_is_set_aside(
         async with session_factory() as session:
             repo = PaperTradeRepository(session)
             for request in await repo.open_requests():
-                await repo.accept_waiting(request.id, opens, 10, set_aside)
+                await repo.accept_waiting(request.id, opens, 10, set_aside, price_day=price_day)
             await session.commit()
 
     interaction = Interaction()

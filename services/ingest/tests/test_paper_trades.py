@@ -589,7 +589,12 @@ async def test_a_waiting_buy_is_judged_at_the_newest_stored_price(desk):
         await session.commit()
     desk.clock.current = eastern(MONDAY, 8, 30)
 
-    assert (await desk.buy("AAA", 2)).set_aside == Decimal("51")
+    request = await desk.buy("AAA", 2)
+    assert request.set_aside == Decimal("51")
+    assert (request.price_day, request.price_at) == (date(2026, 10, 19), moment)  # the reading's own
+
+    facts = refused(await desk.buy("AAA", 1000), TradeRefusal.NOT_ENOUGH_CASH)
+    assert (facts.price_day, facts.traded_at) == (date(2026, 10, 19), moment)
 
 
 async def test_a_waiting_buy_without_a_stored_price_or_the_cash_is_refused(desk):

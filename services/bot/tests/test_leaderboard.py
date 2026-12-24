@@ -53,6 +53,7 @@ from rs_sources.calendar import ExchangeCalendar
 NOW = datetime(2026, 7, 6, 18, 20, tzinfo=UTC)  # 14:20 Eastern
 MARK = datetime(2026, 7, 6, 18, 15, tzinfo=UTC)  # 14:15 Eastern
 FILLED_AT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)
+BEFORE_THE_HOLD = datetime(2026, 7, 2, 14, 30, tzinfo=UTC)
 THURSDAY = date(2026, 7, 2)
 MONDAY = date(2026, 7, 6)
 SAM, ALEX, KIM = 1, 2, 3
@@ -134,10 +135,10 @@ async def closed(session_factory, day: date, **prices: float) -> None:
         await session.commit()
 
 
-async def two_players(session_factory) -> None:
+async def two_players(session_factory, *, at: datetime = FILLED_AT) -> None:
     """Alex joined the Wednesday before Sam; Sam is ahead."""
     await filled(session_factory, ALEX, "AAPL", 10, "100", spy=ALEX_SPY, at=datetime(2026, 7, 1, 14, 30, tzinfo=UTC))
-    await filled(session_factory, SAM, "NVDA", 10, "100", spy=SAM_SPY)
+    await filled(session_factory, SAM, "NVDA", 10, "100", spy=SAM_SPY, at=at)
     await polled(session_factory, MARK, NVDA=284.0, AAPL=220.0, SPY=SPY_NOW)
 
 
@@ -489,8 +490,24 @@ async def test_a_player_whose_only_holding_was_closed_is_ranked_with_the_cash_as
     assert "$11,500.00" in interaction.calls[1][1]["embed"].description
 
 
+async def test_spy_on_hold_counts_as_unmoved_for_an_account_opened_since(session_factory):
+    await two_players(session_factory)  # Sam's account opened on the Monday
+    async with session_factory() as session:
+        hold = SplitHold(symbol="SPY", day=MONDAY, price=Decimal(600), price_day=THURSDAY)
+        await PaperSplitRepository(session).hold(
+            hold, held_at=FILLED_AT, quoted=Decimal(300), previous_close=None, signs="price_ratio"
+        )
+        await session.commit()
+
+    lines = await board(session_factory)
+
+    assert lines[1].startswith("SPY is on hold, it may have split: vs SPY uses the close of Thu Jul 2, and for ")
+    [sam] = [line for line in lines if "Sam" in line]
+    assert sam.endswith("vs SPY +18.4")  # Sam's whole return, as SPY has not moved for Sam
+
+
 async def test_a_stock_on_hold_is_ranked_at_its_last_good_price(session_factory):
-    await two_players(session_factory)
+    await two_players(session_factory, at=BEFORE_THE_HOLD)
     async with session_factory() as session:
         hold = SplitHold(symbol="NVDA", day=MONDAY, price=Decimal(100), price_day=THURSDAY)
         await PaperSplitRepository(session).hold(

@@ -300,7 +300,8 @@ Otherwise it releases the hold unchanged, once Schwab's history reaches the day 
 Both log `<stock> is no longer on hold`.
 
 A hold that two evenings have not settled sends one Ops ping, `Paper trading: <stock> has been on hold since <day> ...`.
-The pass could not get that stock's history up to that day: find out why with `docker logs rocketstocks-v2-ingest-1 2>&1 | grep <stock>` (a halted stock has no new bar; Schwab may be failing or refusing the symbol).
+It comes within half an hour of the time the second evening's bars pass has to stop (3 a.m. Central by default), with the Popularity poll, whether or not the pass ran and whether or not Schwab is signed in.
+No pass has got that stock's history up to that day: find out why with `docker logs rocketstocks-v2-ingest-1 2>&1 | grep <stock>` (a halted stock has no new bar; Schwab may be failing or refusing the symbol).
 It is released by the first evening that gets the history.
 If it cannot wait, and you have checked that the stock did not split, release it by hand; a trade that was waiting on it is then cancelled for want of a price:
 ```

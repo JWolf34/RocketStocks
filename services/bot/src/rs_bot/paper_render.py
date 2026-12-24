@@ -7,8 +7,8 @@ same). Commands, menus, views and delivery workers only send what is composed he
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from datetime import date, datetime, timedelta
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from itertools import batched
 
 import discord
@@ -56,6 +56,36 @@ BIDI_CONTROLS = dict.fromkeys(map(ord, "\u202a\u202b\u202c\u202d\u202e\u2066\u20
 FAILED = "The trade could not be placed. Try again later."
 
 
+def signed_points(share: Decimal) -> str:
+    """A difference of two fractions in percentage points, never "-0.0"."""
+    return f"{share * 100:+z.1f}"
+
+
+def signed_percent(share: Decimal) -> str:
+    return f"{signed_points(share)}%"
+
+
+def signed_money(amount: Decimal) -> str:
+    """A gain or a loss to the cent; what rounds to nothing is never a loss."""
+    rounded = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return f"{'-' if rounded < 0 else '+'}{cents(abs(rounded))}"
+
+
+def _price_moment(day: date | None, at: datetime | None) -> str:
+    """When a price was true: a moment as Discord shows it, a daily close as its date."""
+    return f"close of {day_text(day)}" if at is None else f"as of {when(at)}"
+
+
+def _as_of(price: HeldPrice) -> str:
+    """As `_price_moment`, without the "as of" where the line has said as much."""
+    return _price_moment(price.day, price.at).removeprefix("as of ")
+
+
+def _priced_at(day: date | None, at: datetime | None) -> str:
+    """The As-of time after a price, in brackets; nothing for a row stored without one."""
+    return "" if day is None and at is None else f" ({_price_moment(day, at)})"
+
+
 def trade_name(side: TradeSide, shares: int, symbol: str) -> str:
     return f"{side.value} of {shares:,} {symbol}"
 
@@ -67,7 +97,7 @@ def _waiting_trade(facts: NoticeFacts, symbol: str) -> str:
 
 def _closed_position(facts: NoticeFacts, symbol: str) -> str:
     assert facts.shares is not None and facts.price is not None and facts.price_day is not None
-    as_of = f"close of {day_text(facts.price_day)}" if facts.price_at is None else f"as of {when(facts.price_at)}"
+    as_of = _price_moment(facts.price_day, facts.price_at)
     text = (
         f"{symbol} is no longer listed, so your {share_count(facts.shares)} "
         f"{'was' if facts.shares == 1 else 'were'} closed at {dollars(facts.price)}, its last stored price ({as_of}). "
@@ -108,7 +138,8 @@ def notice_text(notice: PaperNotice) -> str:
         case NoticeKind.WAITING_NOT_ENOUGH_CASH:
             assert facts.shares is not None and facts.price is not None and facts.short_by is not None
             return (
-                f"{_waiting_trade(facts, symbol)} was cancelled: at {dollars(facts.price)} it costs "
+                f"{_waiting_trade(facts, symbol)} was cancelled: at {dollars(facts.price)}"
+                f"{_priced_at(None, facts.traded_at)} it costs "
                 f"{cents(facts.price * facts.shares, ROUND_CEILING)}, "
                 f"{cents(facts.short_by, ROUND_CEILING)} more than you had for it."
             )
@@ -151,6 +182,7 @@ def refused_text(request: PaperTradeRequest) -> str:
             assert facts.cost is not None and facts.cash is not None
             # A cost rounds up and cash down, so it never reads as though the cash would have covered it.
             cost, cash = cents(facts.cost, ROUND_CEILING), cents(facts.cash, ROUND_FLOOR)
+            cost += _priced_at(facts.price_day, facts.traded_at)
             if facts.set_aside:
                 aside = cents(facts.set_aside, ROUND_CEILING)
                 return (
@@ -215,6 +247,7 @@ def waiting_answer(trade: PaperTradeRequest) -> str:
         assert trade.set_aside is not None
         held = (
             f"{set_aside_text(trade)} at the last stored price, {dollars(trade.set_aside / trade.shares)} a share"
+            f"{_priced_at(trade.price_day, trade.price_at)}"
         )
     else:
         held = f"{set_aside_text(trade)}, and you can spend the proceeds once it fills"
@@ -233,7 +266,8 @@ def cancel_answer(trade: PaperTradeRequest, cancelled: bool, fill: PaperFill | N
         return f"Cancelled your waiting {name}. It will not fill."
     # It waited when it was offered, so what did not fill it cancelled it.
     if fill is not None:
-        return f"Too late: your waiting {name} had already filled at {dollars(fill.price)}."
+        at = _priced_at(None, fill.traded_at)
+        return f"Too late: your waiting {name} had already filled at {dollars(fill.price)}{at}."
     return f"Your waiting {name} was already cancelled."
 
 
@@ -245,26 +279,29 @@ class Positions:
     on_hold: frozenset[str] = frozenset()  # the stocks that may have split
 
 
-def _signed_cents(amount: Decimal) -> str:
-    sign = "-" if amount < 0 else "+"
-    return f"{sign}{cents(abs(amount))}"
+def _kept_at(price: HeldPrice) -> str:
+    """What a stock on hold keeps its value at: its close, or the player's fill price."""
+    moment = _price_moment(price.day, price.at)
+    return f"the {moment}" if price.source is PriceSource.CLOSE else f"your fill price, {moment}"
 
 
-def _percent(share: Decimal) -> str:
-    return f"{share * 100:+.1f}%"
-
-
-def _as_of(price: HeldPrice) -> str:
-    """When a price was true: a moment as Discord shows it, a daily close as its date."""
-    return f"close of {day_text(price.day)}" if price.at is None else when(price.at)
+def _hold_line(holding: ValuedHolding) -> str:
+    """The As-of line of a holding on hold with shares from both sides of the day that raised it."""
+    newer, count = holding.newer_price, holding.newer_shares
+    assert newer is not None
+    return (
+        f"On hold, it may have split: it cannot be traded. {share_count(count)} bought after the "
+        f"{_price_moment(holding.price.day, None)} {'keeps its' if count == 1 else 'keep their'} value at your "
+        f"fill price of {dollars(newer.amount)} ({_price_moment(newer.day, newer.at)}), the rest at that close"
+    )
 
 
 def _price_time(price: HeldPrice) -> str:
     """A holding's As-of line, saying when the price is the player's own, old or the only one,
     or why the stock is on hold."""
     if price.on_hold:
-        return f"On hold, it may have split: it cannot be traded and keeps its value at the {_as_of(price)}"
-    text = _as_of(price) if price.at is None else f"as of {_as_of(price)}"
+        return f"On hold, it may have split: it cannot be traded and keeps its value at {_kept_at(price)}"
+    text = _price_moment(price.day, price.at)
     if price.source is PriceSource.FILL:
         text = f"your fill price, {text}"
         if price.unstored:
@@ -277,9 +314,9 @@ def _price_time(price: HeldPrice) -> str:
 def _holding_field(holding: ValuedHolding) -> tuple[str, str]:
     lines = [
         f"Value {cents(holding.value)}",
-        f"Gain {_signed_cents(holding.gain)} ({_percent(holding.gain_share)})",
+        f"Gain {signed_money(holding.gain)} ({signed_percent(holding.gain_share)})",
         f"Average {dollars(holding.average_price)}, price {dollars(holding.price.amount)}",
-        _price_time(holding.price),
+        _price_time(holding.price) if holding.newer_price is None else _hold_line(holding),
     ]
     return f"{holding.symbol} · {share_count(holding.shares)}", "\n".join(lines)
 
@@ -287,7 +324,7 @@ def _holding_field(holding: ValuedHolding) -> tuple[str, str]:
 def _summary(account: ValuedAccount, set_aside: Decimal) -> str:
     # Both rounded down: cash never reads as more than there is to spend, nor as more than the value.
     lines = [
-        f"Account value **{cents(account.value, ROUND_FLOOR)}** ({_percent(account_return(account.value))})",
+        f"Account value **{cents(account.value, ROUND_FLOOR)}** ({signed_percent(account_return(account.value))})",
         f"Cash {cents(account.cash, ROUND_FLOOR)}",
     ]
     if set_aside:
@@ -368,12 +405,12 @@ def leaderboard_pages(standings: Sequence[Standing], today: date) -> list[str]:
     names = [_shown_name(row.name) for row in standings]
     # Rounded down, so a value never reads as more than it is.
     values = [f"${row.account.value.quantize(Decimal(1), ROUND_FLOOR):,}" for row in standings]
-    returns = [f"{account_return(row.account.value) * 100:+z.1f}%" for row in standings]
+    returns = [signed_percent(account_return(row.account.value)) for row in standings]
     ranks = len(str(len(standings)))
     name_width, value_width, return_width = (max(map(len, column)) for column in (names, values, returns))
     lines = []
     for rank, (row, name, value, change) in enumerate(zip(standings, names, values, returns, strict=True), 1):
-        versus = "no price" if row.spy is None else f"{row.spy.excess * 100:+z.1f}"  # never "-0.0"
+        versus = "no price" if row.spy is None else signed_points(row.spy.excess)
         line = (
             f"{rank:<{ranks}}  {name:<{name_width}}  {value:>{value_width}}  "
             f"{change:>{return_width}}  vs SPY {versus}"
@@ -390,8 +427,15 @@ def leaderboard_pages(standings: Sequence[Standing], today: date) -> list[str]:
     # SPY is one stock for every row, so it is said once.
     spy = [row.spy.price for row in standings if row.spy]
     old_spy = [price for price in spy if price.old]
-    if held_spy := next((price for price in spy if price.on_hold), None):
-        title += f"\nSPY is on hold, it may have split: vs SPY uses the {_moment(held_spy, today)}"
+    if held_spy := [price for price in spy if price.on_hold]:
+        # An account opened since the hold was raised is measured from its own SPY price.
+        since = any(price.source is PriceSource.FILL for price in held_spy)
+        uses = []
+        if close := next((price for price in held_spy if price.source is PriceSource.CLOSE), None):
+            uses.append(f"the {_moment(close, today)}")
+        if since:
+            uses.append("for anyone who started since, SPY's price as they started")
+        title += f"\nSPY is on hold, it may have split: vs SPY uses {', and '.join(uses)}"
     elif old_spy:
         title += f"\nSPY's price is old: {_moment(min(old_spy, key=price_age), today)}"
     pages = ["```\n" + "\n".join(page) + "\n```" for page in batched(lines, PLAYERS_PER_MESSAGE, strict=False)]

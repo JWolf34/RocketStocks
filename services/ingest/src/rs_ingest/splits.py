@@ -9,13 +9,13 @@ corrects the accounts that held the stock and the trades that were waiting on it
 import logging
 import math
 from collections.abc import Iterable, Mapping
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_analysis.paper import rebuild_account
+from rs_analysis.paper import paid_before_split, rebuild_account
 from rs_analysis.splits import CLOSE_TOLERANCE, split_ratio, split_signs
 from rs_domain import (
     BENCHMARK,
@@ -33,7 +33,9 @@ from rs_domain import (
     previous_session,
 )
 from rs_ingest.sessions import (
-    last_settled_session,
+    bars_stop_time,
+    evening_start,
+    last_evening_session,
     next_open,
     next_session,
 )
@@ -176,6 +178,7 @@ async def settle_split(
     if split is not None:
         records = await trades.records_by_player()
         if await splits.record(split, now):
+            split = split.model_copy(update={"recorded_at": now})
             await _correct(session, calendar, split, records, now)
             logger.info(
                 "%s split %d-for-%d from %s: the accounts that held it are corrected",
@@ -198,9 +201,11 @@ async def _correct(
     one message. The split itself corrects their account, which is worked out from it;
     `records` are the accounts without it."""
     waiting = await _correct_waiting(session, split, calendar.session_open(split.day), now)
+    # A position closed before the split was known was paid for as it stood: nothing changes.
     held = {
         player_id: rebuild_account(e for e in record if happened_at(e) < split.at).shares_of(split.symbol)
         for player_id, record in records.items()
+        if not paid_before_split(record, split)
     }
     players = {player_id for player_id, shares in held.items() if shares} | waiting.keys()
     notices = PaperNoticeRepository(session)
@@ -246,16 +251,23 @@ async def _correct_waiting(
 
 
 async def ping_unsettled_holds(
-    session_factory: async_sessionmaker[AsyncSession], calendar: TradingCalendar, now: datetime
+    session_factory: async_sessionmaker[AsyncSession],
+    calendar: TradingCalendar,
+    now: datetime,
+    bars_stop_at: time,
 ) -> None:
     """Send one Ops ping for each stock still on hold after two evenings: that of the session
-    that raised the hold, and the next."""
+    that raised the hold, and the next. An evening is over when its bars pass has to stop, at
+    `bars_stop_at` Central, whether or not the pass ran."""
+    over = last_evening_session(calendar, now)
+    if now < bars_stop_time(evening_start(over), bars_stop_at):
+        over = previous_session(calendar, over)
     async with session_factory() as session:
-        held = await PaperSplitRepository(session).mark_pinged(last_settled_session(calendar, now), now)
+        held = await PaperSplitRepository(session).mark_pinged(over, now)
         await session.commit()
     for symbol, day in held:
         who = "SPY, which vs SPY is measured against," if symbol == BENCHMARK else symbol
         await notify_ops(
             f"Paper trading: {who} has been on hold since {day.isoformat()} and two evenings have not "
-            "settled it. See the paper trading channel section of docs/operations.md."
+            "settled it. See the Splits and holds section of docs/operations.md."
         )

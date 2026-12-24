@@ -375,7 +375,8 @@ class PaperTradeHandler:
             raise _Refused(TradeRefusal.NOT_TRADED_TODAY)
         price = _exact(quote.last_price)
         record = await repo.record(request.player_id)
-        shares = await self._check_account(repo, request, record, price)
+        quoted = HeldPrice(price, PriceSource.READING, eastern_day(traded_at), traded_at)
+        shares = await self._check_account(repo, request, record, quoted)
         spy_price = None
         if not record:
             # vs SPY is measured from here and cannot be filled in later, so no SPY, no account.
@@ -400,7 +401,7 @@ class PaperTradeHandler:
         repo: PaperTradeRepository,
         request: PaperTradeRequest,
         record: list[AccountEvent],
-        price: Decimal | None,
+        price: HeldPrice | None,
     ) -> int:
         """The shares `request` trades, out of what no waiting trade has set aside; refuses what
         that does not cover. A buy needs a `price`."""
@@ -417,13 +418,15 @@ class PaperTradeHandler:
         if price is None:
             raise _Refused(TradeRefusal.NO_STORED_PRICE)
         cash_aside = cash_set_aside(waiting)
-        cost = price * request.shares
+        cost = price.amount * request.shares
         if cost > account.cash - cash_aside:
             raise _Refused(
                 TradeRefusal.NOT_ENOUGH_CASH,
                 cost=cost,
                 cash=account.cash - cash_aside,
                 set_aside=cash_aside or None,
+                traded_at=price.at,
+                price_day=price.day,
             )
         return request.shares
 
@@ -439,11 +442,16 @@ class PaperTradeHandler:
         price = None
         if request.side is TradeSide.BUY:
             prices = await latest_prices(session, [request.symbol])
-            stored = market_price(prices.readings.get(request.symbol), prices.closes.get(request.symbol))
-            price = None if stored is None else stored.amount
+            price = market_price(prices.readings.get(request.symbol), prices.closes.get(request.symbol))
         shares = await self._check_account(repo, request, await repo.record(request.player_id), price)
-        set_aside = None if price is None else price * shares
-        await repo.accept_waiting(request.id, opens_at, shares, set_aside)
+        await repo.accept_waiting(
+            request.id,
+            opens_at,
+            shares,
+            None if price is None else price.amount * shares,
+            price_day=None if price is None else price.day,
+            price_at=None if price is None else price.at,
+        )
 
     # --- waiting trades ------------------------------------------------------
 

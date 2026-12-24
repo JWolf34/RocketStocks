@@ -59,6 +59,7 @@ EVENING = datetime(2026, 7, 7, 0, 30, tzinfo=UTC)  # Monday 20:30 Eastern, after
 THURSDAY = date(2026, 7, 2)
 MONDAY = date(2026, 7, 6)
 FILLED_AT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)  # 10:30 Eastern
+BEFORE_THE_HOLD = datetime(2026, 7, 2, 14, 30, tzinfo=UTC)  # Thursday, the session before
 MARK = datetime(2026, 7, 6, 15, 15, tzinfo=UTC)
 PLAYER = 7
 
@@ -552,7 +553,9 @@ async def test_a_cancel_that_arrives_after_the_fill_says_it_filled(session_facto
         )
         await session.commit()
 
-    assert await choose(view, buy) == "Too late: your waiting buy of 10 NVDA had already filled at $183.00."
+    assert await choose(view, buy) == (
+        f"Too late: your waiting buy of 10 NVDA had already filled at $183.00 (as of {stamp(OPENS)})."
+    )
     assert await state(session_factory, buy) is TradeState.FILLED
 
 
@@ -576,6 +579,7 @@ async def test_the_last_7_days_of_changes_are_listed_newest_first(session_factor
         "NVDA",
         NOW - timedelta(days=2),
         price=Decimal("1100"),
+        traded_at=NOW - timedelta(days=2),
         short_by=Decimal("1000"),
         **buy,
     )
@@ -599,7 +603,7 @@ async def test_the_last_7_days_of_changes_are_listed_newest_first(session_factor
     assert changes["embed"].description.split("\n") == [
         f"{stamp(NOW)}: Your waiting sell of 1 AMD was cancelled: you no longer hold enough AMD.",
         f"{stamp(day)}: Your waiting buy of 10 AAPL filled at $200.00, $2,000.00 total (last trade {stamp(day)}).",
-        f"{stamp(two)}: Your waiting buy of 10 NVDA was cancelled: at $1,100.00 it costs $11,000.00, "
+        f"{stamp(two)}: Your waiting buy of 10 NVDA was cancelled: at $1,100.00 (as of {stamp(two)}) it costs $11,000.00, "
         "$1,000.00 more than you had for it.",
         f"{stamp(NOW - timedelta(days=7))}: Your waiting buy of 10 NVDA was cancelled: "
         "there was no price for NVDA before the market closed.",
@@ -662,7 +666,7 @@ async def on_hold(session_factory, symbol: str, price: str) -> None:
 
 
 async def test_a_holding_on_hold_keeps_its_last_good_value_and_says_why(session_factory):
-    await filled(session_factory, "AAA", 10, "20")
+    await filled(session_factory, "AAA", 10, "20", at=BEFORE_THE_HOLD)
     await polled(session_factory, MARK, AAA=10.0)
     await on_hold(session_factory, "AAA", "22")
     await waits(session_factory, "AAA", 4, side=TradeSide.SELL)
@@ -673,6 +677,34 @@ async def test_a_holding_on_hold_keeps_its_last_good_value_and_says_why(session_
     assert "Value $220.00" in holding[0]
     assert holding[-1].startswith("On hold, it may have split: it cannot be traded")
     assert "on hold, AAA may have split" in waiting["embed"].description
+
+
+async def test_shares_bought_the_day_a_stock_went_on_hold_keep_their_fill_price(session_factory):
+    await filled(session_factory, "AAA", 10, "20", at=BEFORE_THE_HOLD)
+    await filled(session_factory, "AAA", 100, "11")  # the morning of the hold, at the new price
+    await on_hold(session_factory, "AAA", "22")
+
+    [summary, *_] = await positions(session_factory)
+
+    [holding] = fields(summary).values()
+    assert holding[0] == "Value $1,320.00"
+    assert holding[-1] == (
+        "On hold, it may have split: it cannot be traded. 100 shares bought after the close of Thu Jul 2 keep "
+        f"their value at your fill price of $11.00 (as of {stamp(FILLED_AT)}), the rest at that close"
+    )
+
+
+async def test_a_loss_that_rounds_to_nothing_shows_no_minus(session_factory):
+    await filled(session_factory, "AAA", 1, "1000.50")
+    await polled(session_factory, MARK, AAA=1000.00)  # the account is 0.005% down
+    await filled(session_factory, "BBB", 1, "2.004")
+    await polled(session_factory, MARK + timedelta(seconds=1), BBB=2.00)  # a loss under half a cent
+
+    [summary, *_] = await positions(session_factory)
+
+    assert "(+0.0%)" in summary["embed"].description
+    assert "Gain +$0.00 (" in str(fields(summary))
+    assert "-0.0%)" not in summary["embed"].description and "-$0.00" not in str(fields(summary))
 
 
 async def test_a_split_is_listed_among_the_changes_as_one_message(session_factory):

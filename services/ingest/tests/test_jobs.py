@@ -194,20 +194,22 @@ async def test_a_symbol_schwab_refuses_is_not_a_failure_and_does_not_fail_the_ba
     assert notices == []
 
 
-async def test_the_evening_pings_a_hold_it_did_not_settle_even_when_the_bars_fail(session_factory, notices):
-    # Raised Friday, two sessions before this evening's.
+async def test_the_popularity_poll_pings_a_hold_two_evenings_did_not_settle(session_factory, notices):
+    # Raised Friday. No evening job runs here, as when Schwab is signed out or the daemon starts
+    # after the bars have to stop.
     hold = SplitHold(symbol="AAA", day=date(2026, 10, 16), price=Decimal(40), price_day=date(2026, 10, 15))
     async with session_factory() as session:
         await PaperSplitRepository(session).hold(
             hold, held_at=EVE.now(), quoted=Decimal(20), previous_close=None, signs="price_ratio"
         )
         await session.commit()
-    job = _job(session_factory, "evening_sweep", clock=EVE)  # the recording client fails SPY
+    job = _job(session_factory, "popularity_poll", handler=lambda request: httpx.Response(400), clock=EVE)
 
-    with pytest.raises(QuietFailure):
-        await job.run()
+    for _ in range(2):
+        with pytest.raises(Exception):  # noqa: B017 - ApeWisdom refuses, which the ping comes before
+            await job.run()
 
-    assert any("AAA has been on hold since" in notice for notice in notices)
+    assert len([notice for notice in notices if "AAA has been on hold since" in notice]) == 1
 
 
 class FakeClock:
