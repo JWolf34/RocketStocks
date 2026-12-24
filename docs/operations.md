@@ -701,8 +701,8 @@ Each reading it writes has `origin` `backfilled`, and none of them leads to an A
 Before the first run:
 
 - Ingest runs this version, so the migrations are applied and its calls go through the shared budget.
-- The Schwab sign-in is current, a Universe is stored, and the daily bars are filled: the previous close and the volume scale factor of a backfilled reading come from `daily_bar`, and a stock filled without them keeps both empty.
-- No evening's daily bars pass is under way or still to come for a session that has closed: a session filled before its daily bar is stored gets no factor, and a rerun does not add it.
+- The Schwab sign-in is current, a Universe is stored, and the daily bars are filled: the previous close and the volume scale factor of a backfilled reading come from `daily_bar`, and a stock filled without them has neither.
+- No evening's daily bars pass is under way or still to come for a session that has closed: a session filled before its daily bar is stored gets no factor, and a rerun does not add it (the statement below does).
 
 1. Start it detached, on a day the token has more than a few hours left:
    ```
@@ -747,7 +747,50 @@ psql -c "SELECT date_trunc('month', day) AS month, count(*) FILTER (WHERE unscal
 ```
 
 A rerun never changes a stored reading, so it does not add or correct a factor.
-To rebuild the factor (after daily bars were filled or corrected, or for readings backfilled by a build that stored no factor, which are not judged), or after a change to how volume is summed, delete the backfilled readings and the records and run it again, within the 260 days Schwab still holds (older readings are gone for good):
+
+#### Recompute the factor from the stored readings
+
+The reading at the close holds the day's five-minute total as its `volume`, so the factor can be recomputed at any time from `intraday_reading` and `daily_bar`, with no call to Schwab.
+Do this after daily bars were filled or corrected, or for a session that was filled before its daily bar was stored.
+It changes `volume_scale` of backfilled readings only, never `volume`, a live reading or a session labelled suspected split.
+A session with no daily bar or a total of zero gets no factor, and so does one whose daily close and price at the close are more than 20% apart, since the two are then on different bases.
+A stock's day with no backfilled reading at the close is left as it is: no earlier mark stands in for the total.
+
+The statement may have to decompress every compressed chunk, so check the free disk first, and run it outside the nightly sweep.
+```
+psql -c "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 0;
+WITH closes AS (
+    SELECT max(polled_at) AS closed_at FROM intraday_reading WHERE origin = 'backfilled'
+    GROUP BY (polled_at AT TIME ZONE 'America/New_York')::date
+    HAVING (max(polled_at) AT TIME ZONE 'America/New_York')::time IN ('13:00', '16:00')
+), factors AS (
+    SELECT r.symbol, (r.polled_at AT TIME ZONE 'America/New_York')::date AS day,
+        CASE WHEN greatest(d.close / r.price, r.price / d.close) <= 1.2
+            THEN NULLIF(d.volume, 0)::double precision / NULLIF(r.volume, 0) END AS volume_scale
+    FROM closes AS c
+    JOIN intraday_reading AS r ON r.polled_at = c.closed_at AND r.origin = 'backfilled' AND NOT r.suspected_split
+    LEFT JOIN daily_bar AS d
+        ON d.symbol = r.symbol AND d.session_date = (r.polled_at AT TIME ZONE 'America/New_York')::date
+)
+UPDATE intraday_reading AS t SET volume_scale = f.volume_scale FROM factors AS f
+WHERE t.symbol = f.symbol AND (t.polled_at AT TIME ZONE 'America/New_York')::date = f.day
+    AND t.origin = 'backfilled' AND NOT t.suspected_split AND t.volume_scale IS DISTINCT FROM f.volume_scale"
+```
+Then restart ingest, which keeps the days it has replayed for the Track records in memory:
+```
+$COMPOSE restart ingest
+```
+
+#### Delete and fill again
+
+The statement is not enough in these cases:
+
+- the choice of bars that are summed changed;
+- the readings were stored by a build without `volume_scale` (before migration `0035`), whose reading at the close lacks the bar that starts there: do not run the statement on those;
+- a previous close left empty has to be filled, or a suspected split labelled again.
+
+For these, delete the backfilled readings and the records and run the backfill again.
+Schwab holds only about 260 days, so older sessions are gone for good:
 ```
 psql -c "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 0; DELETE FROM intraday_reading WHERE origin = 'backfilled'"
 psql -c "TRUNCATE intraday_backfill"
