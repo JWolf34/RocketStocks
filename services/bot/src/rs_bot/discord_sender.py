@@ -10,7 +10,7 @@ history reads do not reliably carry it. A Report's nonce is text, so it never eq
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timedelta
 
 import aiohttp
@@ -53,6 +53,17 @@ async def report_discord_health(health: HealthTracker, exc: Exception) -> None:
         await health.report_ok(Source.DISCORD)
     elif reachable is False:
         await health.report_failed(Source.DISCORD, type(exc).__name__)
+
+
+async def find_own_text(
+    channel: discord.abc.Messageable, bot_user_id: int, text: str, since: datetime, recorded: Collection[int]
+) -> int | None:
+    """The bot's own message reading `text`, sent at or after `since` and not among
+    `recorded`: how a message of plain text, with no footer to name its row, is found."""
+    async for message in channel.history(limit=None, after=since - HISTORY_MARGIN):
+        if message.author.id == bot_user_id and message.content == text and message.id not in recorded:
+            return message.id
+    return None
 
 
 class ChannelSender:

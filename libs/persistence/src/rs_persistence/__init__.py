@@ -44,6 +44,7 @@ from rs_persistence.models import (
     OptionOpenInterestRow,
     OutcomeRow,
     PaperFillRow,
+    PaperNoticeRow,
     PaperTradeRequestRow,
     PaperViewRow,
     PopularitySnapshotRow,
@@ -58,6 +59,11 @@ from rs_persistence.models import (
     UniverseListingRow,
     UniverseSnapshotRow,
     UnpricedSymbolRow,
+)
+from rs_persistence.paper_notices import (
+    NOTICE_NOTIFY_CHANNEL,
+    PaperNoticeRepository,
+    PendingNotice,
 )
 from rs_persistence.paper_trades import (
     FILL_NOTIFY_CHANNEL,
@@ -91,6 +97,7 @@ def migration_config(db_url: str) -> Config:
 
 
 __all__ = [
+    "NOTICE_NOTIFY_CHANNEL",
     "AUTH_NOTIFY_CHANNEL",
     "AUTH_REQUEST_WINDOW",
     "NOTIFY_CHANNEL",
@@ -112,6 +119,7 @@ __all__ = [
     "FillDeliveryRepository",
     "PAPER_TRADING_CHANNEL",
     "PendingFill",
+    "PendingNotice",
     "TrackRecordRepository",
     "TrackRecordRow",
     "DailyBarRepository",
@@ -126,6 +134,8 @@ __all__ = [
     "OptionOpenInterestRow",
     "OutcomeRow",
     "PaperFillRow",
+    "PaperNoticeRepository",
+    "PaperNoticeRow",
     "PaperTradeRepository",
     "PaperTradeRequestRow",
     "PaperViewRepository",

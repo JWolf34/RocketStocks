@@ -2,8 +2,8 @@
 Leaderboard, and only they see the answer.
 
 The bot never fills a trade: it stores a request, which wakes ingest, and reports what
-ingest made of it. It never calls Schwab. A request ingest has not settled within a minute
-is cancelled here, so the answer is final and the trade cannot fill later.
+ingest made of it, waiting for the open included. It never calls Schwab. A request ingest has
+not settled within a minute is cancelled here, so it cannot fill later by surprise.
 """
 
 import asyncio
@@ -21,6 +21,7 @@ from rs_bot.leaderboard import LeaderboardCommand
 from rs_bot.positions import PositionsCommand
 from rs_bot.render import cents, dollars, eastern_time, share_count, when
 from rs_bot.tickers import NOT_TRACKED, normalise_ticker, suggest_tickers
+from rs_bot.waiting import waiting_answer
 from rs_domain import (
     MAX_TRADE_AGE,
     Clock,
@@ -37,9 +38,11 @@ logger = logging.getLogger(__name__)
 BAD_SHARES = "The number of shares must be a whole number above zero."
 BAD_SELL_SHARES = "The number of shares must be a whole number above zero, or `all`."
 CANCELLED = "The trade was not settled within a minute, so it was cancelled. It will not fill."
+WAITING_CANCELLED = "The trade was cancelled. It will not fill. See /trade positions."
 FAILED = "The trade could not be placed. Try again later."
 UNKNOWN_OUTCOME = (
-    "I could not check on your trade. It is filled within a minute of when you placed it, or not at all."
+    "I could not check on your trade. See /trade positions before you place it again: "
+    "while the market is closed it may be waiting for the open."
 )
 # Far beyond any account, and well within what the database holds.
 _SHARE_COUNT = re.compile(r"[0-9]{1,12}")
@@ -72,20 +75,31 @@ def posted_text(name: str, fill: PaperFill) -> str:
 def refused_text(request: PaperTradeRequest) -> str:
     symbol, facts = request.symbol, request.facts
     match request.refusal:
-        case TradeRefusal.MARKET_CLOSED:
-            assert facts.opens_at is not None
-            return f"The market is closed, so nothing was traded. It opens {when(facts.opens_at)}."
         case TradeRefusal.UNKNOWN_STOCK:
             return NOT_TRACKED
         case TradeRefusal.NOT_ENOUGH_CASH:
             assert facts.cost is not None and facts.cash is not None
             # A cost rounds up and cash down, so it never reads as though the cash would have covered it.
             cost, cash = cents(facts.cost, ROUND_CEILING), cents(facts.cash, ROUND_FLOOR)
+            if facts.set_aside:
+                aside = cents(facts.set_aside, ROUND_CEILING)
+                return (
+                    f"Not enough cash: that costs {cost} and you have {cash} free "
+                    f"({aside} is set aside for waiting trades)."
+                )
             return f"Not enough cash: that costs {cost} and you have {cash}."
         case TradeRefusal.NOT_ENOUGH_SHARES:
             if not facts.shares_held:
                 return f"You hold no {symbol}."
-            return f"Not enough shares: you have {share_count(facts.shares_held)} of {symbol}."
+            held = f"Not enough shares: you have {share_count(facts.shares_held)} of {symbol}"
+            if facts.shares_set_aside:
+                return f"{held}, {facts.shares_set_aside:,} of them set aside for a waiting sell."
+            return f"{held}."
+        case TradeRefusal.NO_STORED_PRICE:
+            return (
+                f"There is no stored price for {symbol} yet, so a buy cannot wait for the open. "
+                "Try again while the market is open."
+            )
         case TradeRefusal.NO_QUOTE:
             return f"Schwab has no quote for {symbol}, so it cannot be traded."
         case TradeRefusal.STALE_PRICE:
@@ -176,8 +190,11 @@ class TradeCommand:
             match request.state:
                 case TradeState.REQUESTED:
                     return None
+                case TradeState.WAITING:
+                    return waiting_answer(request)
                 case TradeState.CANCELLED:
-                    return CANCELLED
+                    # One that had begun to wait was cancelled at the open, or by the player.
+                    return CANCELLED if request.opens_at is None else WAITING_CANCELLED
                 case TradeState.REFUSED:
                     return refused_text(request)
                 case TradeState.FILLED:

@@ -481,7 +481,8 @@ class ReportUseRow(Base):
 
 class PaperTradeRequestRow(Base):
     """paper_trade_request: a trade the bot asked ingest for. `shares` is null for a sell of
-    everything held; `refusal` and `facts` say why a refused one was refused."""
+    everything held, until it waits; `refusal` and `facts` say why a refused one was refused;
+    `opens_at` is the open a waiting one waits for and `set_aside` the cash held for it."""
 
     __tablename__ = "paper_trade_request"
     __table_args__ = (
@@ -503,6 +504,35 @@ class PaperTradeRequestRow(Base):
     refusal: Mapped[str | None] = mapped_column(Text)
     facts: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     settled_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    opens_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    set_aside: Mapped[Decimal | None] = mapped_column(Numeric)
+
+
+class PaperNoticeRow(Base):
+    """paper_notice: one change to an account its player did not ask for, with the delivery
+    cursor of the direct message telling them."""
+
+    __tablename__ = "paper_notice"
+    __table_args__ = (
+        Index("ix_paper_notice_player_id", "player_id", "happened_at"),
+        Index("ix_paper_notice_undelivered", "id", postgresql_where=text("delivery IN ('pending', 'sending')")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    player_id: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(Text)
+    symbol: Mapped[str] = mapped_column(Text)
+    happened_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    facts: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    delivery: Mapped[str] = mapped_column(
+        ENUM(*(m.value for m in Delivery), name="alert_delivery", create_type=False),
+        server_default=text("'pending'"),
+    )
+    sending_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    post_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class PaperViewRow(Base):

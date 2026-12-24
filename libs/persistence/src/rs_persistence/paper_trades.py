@@ -1,11 +1,12 @@
 """paper_trade_request and paper_fill: the bot's requests to trade and what ingest made of them.
 
-A request is settled once: every transition is guarded by its still being requested, so a
-stale or repeated call is a no-op returning False. Ingest and the bot can both move a request,
-and the row's lock decides which of them settles it.
+A request is settled once: every transition names the states it may leave, so a stale or
+repeated call is a no-op returning False. Ingest and the bot can both move a request, and the
+row's lock decides which of them settles it.
 """
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -48,6 +49,8 @@ def _to_request(row: PaperTradeRequestRow) -> PaperTradeRequest:
         refusal=None if row.refusal is None else TradeRefusal(row.refusal),
         facts=RefusalFacts.model_validate(row.facts or {}),
         settled_at=_utc(row.settled_at),
+        opens_at=_utc(row.opens_at),
+        set_aside=row.set_aside,
     )
 
 
@@ -100,15 +103,23 @@ class PaperTradeRepository:
         )
         return [_to_request(row) for row in rows]
 
-    async def lock_open(self, request_id: int) -> bool:
+    async def waiting_trades(self, player_id: int | None = None) -> list[PaperTradeRequest]:
+        """The waiting trades, a player's or everyone's, in the order they were placed."""
+        query = select(PaperTradeRequestRow).where(PaperTradeRequestRow.state == TradeState.WAITING.value)
+        if player_id is not None:
+            query = query.where(PaperTradeRequestRow.player_id == player_id)
+        rows = await self._session.scalars(query.order_by(PaperTradeRequestRow.id))
+        return [_to_request(row) for row in rows]
+
+    async def lock_open(self, request_id: int, state: TradeState = TradeState.REQUESTED) -> bool:
         """Take the one-trade-at-a-time lock, then the request's row, both until the transaction
-        ends; False when the request is no longer open. Read the account after this."""
+        ends; False when the request is no longer in `state`. Read the account after this."""
         await self._session.execute(select(func.pg_advisory_xact_lock(func.hashtext(_SETTLE_LOCK))))
         found = await self._session.scalar(
             select(PaperTradeRequestRow.id)
             .where(
                 PaperTradeRequestRow.id == request_id,
-                PaperTradeRequestRow.state == TradeState.REQUESTED.value,
+                PaperTradeRequestRow.state == state.value,
             )
             .with_for_update()
         )
@@ -116,8 +127,9 @@ class PaperTradeRepository:
 
     async def fill(self, fill: PaperFill) -> bool:
         """Store the fill and mark its request filled; False, storing nothing, when the
-        request is no longer open."""
-        if not await self._settle(fill.request_id, TradeState.FILLED, fill.filled_at):
+        request is neither open nor waiting."""
+        open_or_waiting = (TradeState.REQUESTED, TradeState.WAITING)
+        if not await self._settle(fill.request_id, TradeState.FILLED, fill.filled_at, leaving=open_or_waiting):
             return False
         self._session.add(PaperFillRow(**fill.model_dump()))
         await self._session.flush()
@@ -135,8 +147,26 @@ class PaperTradeRepository:
             facts=facts.model_dump(mode="json", exclude_none=True),
         )
 
+    async def accept_waiting(
+        self, request_id: int, opens_at: datetime, shares: int, set_aside: Decimal | None
+    ) -> bool:
+        """Let an open request wait for the open at `opens_at`, holding `shares` for a sell or
+        `set_aside` for a buy; False when it is no longer open."""
+        return await self._move(
+            request_id,
+            (TradeState.REQUESTED,),
+            state=TradeState.WAITING.value,
+            opens_at=opens_at,
+            shares=shares,
+            set_aside=set_aside,
+        )
+
     async def cancel(self, request_id: int, settled_at: datetime) -> bool:
+        """Cancel an open request; a waiting one is left to `cancel_waiting`."""
         return await self._settle(request_id, TradeState.CANCELLED, settled_at)
+
+    async def cancel_waiting(self, request_id: int, settled_at: datetime) -> bool:
+        return await self._settle(request_id, TradeState.CANCELLED, settled_at, leaving=(TradeState.WAITING,))
 
     async def fills(self, player_id: int) -> list[PaperFill]:
         """A player's fills in the order they were made."""
@@ -158,15 +188,24 @@ class PaperTradeRepository:
         return None if row is None else fill_from_row(row)
 
     async def _settle(
-        self, request_id: int, state: TradeState, settled_at: datetime, **values: Any
+        self,
+        request_id: int,
+        state: TradeState,
+        settled_at: datetime,
+        *,
+        leaving: tuple[TradeState, ...] = (TradeState.REQUESTED,),
+        **values: Any,
     ) -> bool:
-        settled = await self._session.scalar(
+        return await self._move(request_id, leaving, state=state.value, settled_at=settled_at, **values)
+
+    async def _move(self, request_id: int, leaving: tuple[TradeState, ...], **values: Any) -> bool:
+        moved = await self._session.scalar(
             update(PaperTradeRequestRow)
             .where(
                 PaperTradeRequestRow.id == request_id,
-                PaperTradeRequestRow.state == TradeState.REQUESTED.value,
+                PaperTradeRequestRow.state.in_([state.value for state in leaving]),
             )
-            .values(state=state.value, settled_at=settled_at, **values)
+            .values(**values)
             .returning(PaperTradeRequestRow.id)
         )
-        return settled is not None
+        return moved is not None

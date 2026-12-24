@@ -1,9 +1,11 @@
-"""`/trade positions`: a member's account at the latest prices, private until they share it."""
+"""`/trade positions`: a member's account at the latest prices, their waiting trades and what
+changed without their asking, private until they share it."""
 
 import logging
 from collections.abc import Sequence
-from datetime import datetime
-from decimal import ROUND_FLOOR, Decimal
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from itertools import batched
 
 import discord
@@ -16,13 +18,26 @@ from rs_analysis.paper import (
     ValuedAccount,
     ValuedHolding,
     account_return,
+    cash_set_aside,
     rebuild_account,
     value_account,
 )
+from rs_bot.notices import notice_text
 from rs_bot.render import cents, day_text, dollars, share_count, when
 from rs_bot.report_share import ShareButton, post_shared
-from rs_domain import Clock, PaperView
-from rs_persistence import PaperTradeRepository, PaperViewRepository
+from rs_bot.waiting import (
+    CANCEL_PROMPT,
+    CANCEL_PROMPT_FIRST,
+    CANCELLABLE,
+    CancelView,
+    waiting_line,
+)
+from rs_domain import Clock, PaperNotice, PaperTradeRequest, PaperView
+from rs_persistence import (
+    PaperNoticeRepository,
+    PaperTradeRepository,
+    PaperViewRepository,
+)
 from rs_query import latest_prices
 
 logger = logging.getLogger(__name__)
@@ -37,6 +52,17 @@ SHARE_FAILED = "I could not share your positions here. Run /trade positions agai
 SHARED_IN_PART = "Only part of your positions could be shared here."
 # A message takes 25 fields and 6,000 characters; this many holdings stay well inside both.
 HOLDINGS_PER_MESSAGE = 20
+# A description takes 4,096 characters; this many lines stay inside it.
+LINES_PER_MESSAGE = 20
+# How long `/trade positions` shows a change the player did not ask for.
+CHANGES_SHOWN_FOR = timedelta(days=7)
+
+
+@dataclass(frozen=True)
+class Positions:
+    account: ValuedAccount
+    waiting: list[PaperTradeRequest]  # in the order placed
+    changes: list[PaperNotice]  # the newest first
 
 
 async def record_view(
@@ -87,12 +113,17 @@ def _holding_field(holding: ValuedHolding) -> tuple[str, str]:
     return f"{holding.symbol} · {share_count(holding.shares)}", "\n".join(lines)
 
 
-def _summary(account: ValuedAccount) -> str:
+def _summary(account: ValuedAccount, set_aside: Decimal) -> str:
     # Both rounded down: cash never reads as more than there is to spend, nor as more than the value.
     lines = [
         f"Account value **{cents(account.value, ROUND_FLOOR)}** ({_percent(account_return(account.value))})",
         f"Cash {cents(account.cash, ROUND_FLOOR)}",
     ]
+    if set_aside:
+        lines.append(
+            f"Set aside for waiting buys {cents(set_aside, ROUND_CEILING)}, "
+            f"leaving {cents(account.cash - set_aside, ROUND_FLOOR)} free"
+        )
     oldest = account.oldest_price
     if oldest:
         lines.append(f"Oldest price used: {_as_of(oldest)}")
@@ -101,15 +132,27 @@ def _summary(account: ValuedAccount) -> str:
     return "\n".join(lines)
 
 
-def positions_embeds(account: ValuedAccount) -> list[discord.Embed]:
-    """The account as the messages that show it, one field per holding."""
-    embeds = [discord.Embed(title="Positions", description=_summary(account))]
+def _listed(title: str, lines: Sequence[str]) -> list[discord.Embed]:
+    return [
+        discord.Embed(title=f"{title} (continued)" if number else title, description="\n".join(page))
+        for number, page in enumerate(batched(lines, LINES_PER_MESSAGE, strict=False))
+    ]
+
+
+def positions_embeds(positions: Positions) -> list[discord.Embed]:
+    """The positions as the messages that show them: the account with one field per holding,
+    then the waiting trades and the recent changes, where there are any."""
+    account = positions.account
+    embeds = [discord.Embed(title="Positions", description=_summary(account, cash_set_aside(positions.waiting)))]
     for number, page in enumerate(batched(account.holdings, HOLDINGS_PER_MESSAGE, strict=False)):
         if number:
             embeds.append(discord.Embed(title="Positions (continued)"))
         for holding in page:
             name, value = _holding_field(holding)
             embeds[-1].add_field(name=name, value=value, inline=False)
+    embeds += _listed("Waiting trades", [waiting_line(trade) for trade in positions.waiting])
+    changes = [f"{when(change.happened_at)}: {notice_text(change)}" for change in positions.changes]
+    embeds += _listed("Last 7 days", changes)
     return embeds
 
 
@@ -138,29 +181,45 @@ class PositionsCommand:
         await interaction.response.defer(ephemeral=True, thinking=True)
         player_id = interaction.user.id
         try:
-            account = await self._account(player_id)
+            positions = await self._positions(player_id)
         except Exception:
             logger.exception("could not read a player's positions")
             await interaction.followup.send(READ_FAILED, ephemeral=True)
             return
         try:
-            if account is None:
+            if positions is None:
                 await interaction.followup.send(NO_ACCOUNT, ephemeral=True)
             else:
-                await self._show(interaction, positions_embeds(account))
+                await self._show(interaction, positions_embeds(positions))
+                if positions.waiting:
+                    await self._offer_cancel(interaction, positions.waiting)
         except Exception:
             logger.exception("could not show a player's positions")
             await interaction.followup.send(SHOW_FAILED, ephemeral=True)
         await record_view(self._session_factory, player_id, PaperView.POSITIONS, self._clock.now())
 
-    async def _account(self, player_id: int) -> ValuedAccount | None:
-        """The player's account at the latest prices, or None before their first fill."""
+    async def _positions(self, player_id: int) -> Positions | None:
+        """The player's positions at the latest prices, or None when there is nothing to show."""
         async with self._session_factory() as session:
-            fills = await PaperTradeRepository(session).fills(player_id)
-            if not fills:
+            trades = PaperTradeRepository(session)
+            # Waiting first, then dropping those the fills show as filled since: a trade that fills
+            # between the reads is neither lost nor counted twice.
+            waiting = await trades.waiting_trades(player_id)
+            fills = await trades.fills(player_id)
+            filled = {fill.request_id for fill in fills}
+            waiting = [trade for trade in waiting if trade.id not in filled]
+            changes = await PaperNoticeRepository(session).since(player_id, self._clock.now() - CHANGES_SHOWN_FOR)
+            if not (fills or waiting or changes):
                 return None
             prices = await latest_prices(session, rebuild_account(fills).holdings.keys())
-        return value_account(fills, prices.readings, prices.closes, prices.market_day)
+        account = value_account(fills, prices.readings, prices.closes, prices.market_day)
+        return Positions(account, waiting, changes)
+
+    async def _offer_cancel(self, interaction: discord.Interaction, waiting: list[PaperTradeRequest]) -> None:
+        """Sends the cancel menus on a message of their own, which sharing leaves in place."""
+        view = CancelView(self._session_factory, self._clock, waiting)
+        prompt = CANCEL_PROMPT if len(waiting) <= CANCELLABLE else CANCEL_PROMPT_FIRST
+        view.message = await interaction.followup.send(prompt, view=view, ephemeral=True, wait=True)
 
     async def _show(self, interaction: discord.Interaction, embeds: list[discord.Embed]) -> None:
         """Sends the private answer, the Share button under its last message."""

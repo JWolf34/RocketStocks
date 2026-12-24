@@ -20,6 +20,7 @@ dependencies = [
     "rs-domain",
     "rs-observability",
     "rs-persistence",
+    "rs-query",
     "rs-sources",
 ]
 
@@ -32,4 +33,5 @@ rs-analysis = { workspace = true }
 rs-domain = { workspace = true }
 rs-observability = { workspace = true }
 rs-persistence = { workspace = true }
+rs-query = { workspace = true }
 rs-sources = { workspace = true }

@@ -28,17 +28,22 @@ from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FixedClock
 from rs_bot.trade import TradeCommand
+from rs_bot.waiting import CANCEL_FAILED, CANCEL_PROMPT
 from rs_domain import (
     IntradayPoll,
     IntradayReading,
+    NoticeFacts,
+    NoticeKind,
     PaperFill,
     ReadingOrigin,
     StoredDailyBar,
     TradeSide,
+    TradeState,
 )
 from rs_persistence import (
     DailyBarRepository,
     IntradayRepository,
+    PaperNoticeRepository,
     PaperTradeRepository,
     PaperViewRow,
 )
@@ -440,3 +445,169 @@ async def test_positions_is_a_trade_subcommand_for_every_member(session_factory)
     await command.callback(interaction)
 
     assert interaction.calls[-1][1]["embed"].title == "Positions"
+
+
+# --- waiting trades and changes ----------------------------------------------
+
+OPENS = datetime(2026, 7, 7, 13, 30, tzinfo=UTC)
+
+
+async def waits(
+    session_factory,
+    symbol: str,
+    shares: int,
+    set_aside: str | None = None,
+    *,
+    side: TradeSide = TradeSide.BUY,
+    player: int = PLAYER,
+) -> int:
+    async with session_factory() as session:
+        repo = PaperTradeRepository(session)
+        request_id = await repo.request(player, symbol, side, shares, NOW)
+        cash = None if set_aside is None else Decimal(set_aside)
+        assert await repo.accept_waiting(request_id, OPENS, shares, cash)
+        await session.commit()
+    return request_id
+
+
+async def noticed(session_factory, kind: NoticeKind, symbol: str, at: datetime, **facts) -> None:
+    async with session_factory() as session:
+        await PaperNoticeRepository(session).add(PLAYER, kind, symbol, at, NoticeFacts(**facts))
+        await session.commit()
+
+
+async def state(session_factory, request_id: int) -> TradeState:
+    async with session_factory() as session:
+        return (await PaperTradeRepository(session).get(request_id)).state
+
+
+async def choose(view: discord.ui.View, request_id: int, user: int = PLAYER) -> str:
+    """Pick a trade in the cancel menu and return the private answer."""
+    (menu,) = view.children
+    menu._values = [str(request_id)]
+    interaction = Interaction(user)
+    await menu.callback(interaction)
+    assert interaction.calls[0] == ("defer", {})
+    ((kind, sent),) = interaction.calls[1:]
+    assert kind == "send" and sent["ephemeral"] is True
+    return sent["content"]
+
+
+async def test_waiting_trades_are_listed_with_the_cash_set_aside_and_a_menu_to_cancel(session_factory):
+    buy = await waits(session_factory, "NVDA", 10, "1824")
+    await waits(session_factory, "AAPL", 2, side=TradeSide.SELL)
+    await waits(session_factory, "OTHER", 1, "1", player=8)
+
+    account, waiting, menu = await positions(session_factory)
+
+    assert account["embed"].description.split("\n") == [
+        "Account value **$10,000.00** (+0.0%)",
+        "Cash $10,000.00",
+        "Set aside for waiting buys $1,824.00, leaving $8,176.00 free",
+        "You hold no stocks.",
+    ]
+    assert waiting["embed"].title == "Waiting trades"
+    assert waiting["embed"].description.split("\n") == [
+        f"Buy of 10 NVDA · $1,824.00 set aside · for the open {stamp(OPENS)}",
+        f"Sell of 2 AAPL · 2 shares set aside · for the open {stamp(OPENS)}",
+    ]
+    assert menu["content"] == CANCEL_PROMPT
+    (select_,) = menu["view"].children
+    assert [o.label for o in select_.options] == ["Cancel buy of 10 NVDA", "Cancel sell of 2 AAPL"]
+    assert select_.options[0].value == str(buy)
+
+
+async def test_cancelling_a_waiting_trade_has_one_clear_result(session_factory):
+    buy = await waits(session_factory, "NVDA", 10, "1824")
+    sent = await positions(session_factory)
+    view = sent[-1]["view"]
+
+    assert await choose(view, buy, user=8) == CANCEL_FAILED  # another member's
+    assert await state(session_factory, buy) is TradeState.WAITING
+    assert await choose(view, buy) == "Cancelled your waiting buy of 10 NVDA. It will not fill."
+    assert await state(session_factory, buy) is TradeState.CANCELLED
+    assert await choose(view, buy) == "Your waiting buy of 10 NVDA was already cancelled."
+
+
+async def test_a_cancel_that_arrives_after_the_fill_says_it_filled(session_factory):
+    buy = await waits(session_factory, "NVDA", 10, "1824")
+    view = (await positions(session_factory))[-1]["view"]
+    async with session_factory() as session:
+        assert await PaperTradeRepository(session).fill(
+            PaperFill(
+                request_id=buy,
+                player_id=PLAYER,
+                symbol="NVDA",
+                side=TradeSide.BUY,
+                shares=10,
+                price=Decimal("183"),
+                traded_at=OPENS,
+                filled_at=OPENS,
+            )
+        )
+        await session.commit()
+
+    assert await choose(view, buy) == "Too late: your waiting buy of 10 NVDA had already filled at $183.00."
+    assert await state(session_factory, buy) is TradeState.FILLED
+
+
+async def test_more_waiting_trades_than_a_menu_takes_get_more_menus(session_factory):
+    for _ in range(26):
+        await waits(session_factory, "NVDA", 1, "1")
+
+    sent = await positions(session_factory)
+
+    assert [len(menu.options) for menu in sent[-1]["view"].children] == [25, 1]
+    assert [len(m["embed"].description.split("\n")) for m in sent[1:-1]] == [20, 6]
+
+
+async def test_the_last_7_days_of_changes_are_listed_newest_first(session_factory):
+    buy = {"side": TradeSide.BUY, "shares": 10}
+    await noticed(session_factory, NoticeKind.WAITING_NO_PRICE, "OLD", NOW - timedelta(days=7, seconds=1), **buy)
+    await noticed(session_factory, NoticeKind.WAITING_NO_PRICE, "NVDA", NOW - timedelta(days=7), **buy)
+    await noticed(
+        session_factory,
+        NoticeKind.WAITING_NOT_ENOUGH_CASH,
+        "NVDA",
+        NOW - timedelta(days=2),
+        price=Decimal("1100"),
+        short_by=Decimal("1000"),
+        **buy,
+    )
+    await noticed(
+        session_factory,
+        NoticeKind.WAITING_FILLED,
+        "AAPL",
+        NOW - timedelta(days=1),
+        price=Decimal("200"),
+        traded_at=NOW - timedelta(days=1),
+        **buy,
+    )
+    await noticed(
+        session_factory, NoticeKind.WAITING_NOT_ENOUGH_SHARES, "AMD", NOW, side=TradeSide.SELL, shares=1
+    )
+
+    account, changes = await positions(session_factory)
+
+    assert changes["embed"].title == "Last 7 days"
+    day, two = NOW - timedelta(days=1), NOW - timedelta(days=2)
+    assert changes["embed"].description.split("\n") == [
+        f"{stamp(NOW)}: Your waiting sell of 1 AMD was cancelled: you no longer hold enough AMD.",
+        f"{stamp(day)}: Your waiting buy of 10 AAPL filled at $200.00, $2,000.00 total (last trade {stamp(day)}).",
+        f"{stamp(two)}: Your waiting buy of 10 NVDA was cancelled: at $1,100.00 it costs $11,000.00, "
+        "$1,000.00 more than you had for it.",
+        f"{stamp(NOW - timedelta(days=7))}: Your waiting buy of 10 NVDA was cancelled: "
+        "there was no price for NVDA before the market closed.",
+    ]
+    assert "view" in changes  # Share, under the last message
+
+
+async def test_sharing_leaves_the_cancel_menus_in_place(session_factory):
+    await waits(session_factory, "NVDA", 10, "1824")
+    sent = await positions(session_factory)
+    channel = Channel()
+
+    await tap(sent[-2]["view"], Interaction(channel=channel))
+
+    assert [post["embed"] for post in channel.posts] == [message["embed"] for message in sent[:-1]]
+    assert not sent[-1]["view"].is_finished()

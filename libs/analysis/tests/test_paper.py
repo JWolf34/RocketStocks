@@ -12,16 +12,21 @@ from rs_analysis.paper import (
     account_return,
     account_value,
     against_spy,
+    cash_set_aside,
     held_price,
+    market_price,
     rebuild_account,
+    shares_set_aside,
     value_account,
 )
 from rs_domain import (
     IntradayReading,
     PaperFill,
+    PaperTradeRequest,
     ReadingOrigin,
     StoredDailyBar,
     TradeSide,
+    TradeState,
 )
 
 AT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)
@@ -95,10 +100,10 @@ def test_value_and_return_at_given_prices():
 TODAY, YESTERDAY = date(2026, 7, 6), date(2026, 7, 2)
 
 
-def reading(price: float, at: datetime) -> IntradayReading:
+def reading(price: float, at: datetime, symbol: str = "AAA") -> IntradayReading:
     return IntradayReading(
         polled_at=at,
-        symbol="AAA",
+        symbol=symbol,
         price=price,
         previous_close=None,
         volume=1,
@@ -161,18 +166,6 @@ def test_an_account_is_valued_with_its_largest_holding_first():
     assert account.value == account.cash + Decimal("940")
 
 
-def reading(price: float, at: datetime) -> IntradayReading:
-    return IntradayReading(
-        polled_at=at,
-        symbol="SPY",
-        price=price,
-        previous_close=None,
-        volume=1,
-        quote_time=at,
-        origin=ReadingOrigin.LIVE,
-    )
-
-
 @pytest.mark.parametrize(
     ("minutes", "spy", "excess"),
     [
@@ -184,7 +177,7 @@ def test_an_account_is_compared_with_spy_from_its_first_fill(minutes, spy, exces
     first = buy("NVDA", 10, "100").model_copy(update={"spy_price": Decimal("600")})
     account = value_account([first], {}, {}, None)
 
-    against = against_spy(account, first, {"SPY": reading(630.0, AT + timedelta(minutes=minutes))}, {}, None)
+    against = against_spy(account, first, {"SPY": reading(630.0, AT + timedelta(minutes=minutes), "SPY")}, {}, None)
 
     assert against is not None
     assert (against.price.amount, against.excess) == (Decimal(spy), Decimal(excess))
@@ -193,7 +186,7 @@ def test_an_account_is_compared_with_spy_from_its_first_fill(minutes, spy, exces
 @pytest.mark.parametrize(
     ("start", "readings"),
     [
-        (None, {"SPY": reading(630.0, AT)}),  # the first fill stored no price of SPY
+        (None, {"SPY": reading(630.0, AT, "SPY")}),  # the first fill stored no price of SPY
         (Decimal("600"), {}),  # no price of SPY is stored since
     ],
 )
@@ -201,3 +194,37 @@ def test_an_account_is_not_compared_when_a_price_of_spy_is_missing(start, readin
     first = buy("NVDA", 10, "100").model_copy(update={"spy_price": start})
 
     assert against_spy(value_account([first], {}, {}, None), first, readings, {}, None) is None
+
+
+def test_the_last_stored_price_is_the_newest_of_reading_and_close():
+    assert market_price(None, None) is None
+    assert market_price(reading(11.5, AT), close(12.25, YESTERDAY)).amount == Decimal("11.5")
+    assert market_price(reading(11.5, AT), close(12.25, TODAY)).amount == Decimal("12.25")
+
+
+def waiting(side: TradeSide, symbol: str, shares: int, set_aside: str | None = None) -> PaperTradeRequest:
+    return PaperTradeRequest(
+        id=1,
+        player_id=1,
+        requested_at=AT,
+        symbol=symbol,
+        side=side,
+        shares=shares,
+        state=TradeState.WAITING,
+        opens_at=AT,
+        set_aside=None if set_aside is None else Decimal(set_aside),
+    )
+
+
+def test_waiting_buys_set_cash_aside_and_waiting_sells_shares():
+    trades = [
+        waiting(TradeSide.BUY, "AAA", 3, "30.3"),
+        waiting(TradeSide.BUY, "BBB", 1, "0.1"),
+        waiting(TradeSide.SELL, "AAA", 4),
+        waiting(TradeSide.SELL, "AAA", 2),
+        waiting(TradeSide.SELL, "BBB", 9),
+    ]
+
+    assert cash_set_aside(trades) == Decimal("30.4")
+    assert shares_set_aside(trades, "AAA") == 6
+    assert (cash_set_aside([]), shares_set_aside([], "AAA")) == (0, 0)
