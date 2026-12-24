@@ -158,7 +158,7 @@ It needs Attach Files there too for the chart; without it the text is shared alo
 
 Alerts ping by Trigger, so people opt in to what pings them:
 
-1. Create a server role for each Trigger you want pinged, for example `popularity-surge`, and turn on "Allow anyone to @mention this role" for it.
+1. Create a server role for each Trigger you want pinged, for example `popularity-surge` and `volume-surge`, and turn on "Allow anyone to @mention this role" for it.
    A role that is not mentionable is still shown in the Alert, but Discord does not notify its members.
    The alternative, giving the bot the Mention Everyone permission, lets it notify any role and is not needed.
 2. As an administrator, run `/setup roles add`, choose the Trigger and the role.
@@ -516,13 +516,14 @@ The verdicts, in the order they are decided:
 - `stale`: the hit is more than an hour old when decided (a catch-up after an outage).
   Recorded, never posted.
 - `reply`: the stock already has its Alert today and this hit escalates, and the stock has had fewer than 3 replies today.
-  Escalation is a sub-rule neither the Alert nor an earlier reply carried, or strength at least `REPLY_STRENGTH_MARGIN` above the highest strength announced so far that day.
+  Escalation is judged against what the hit's own Trigger has said on the stock that day: a sub-rule none of its Alert or replies carried, or strength at least `REPLY_STRENGTH_MARGIN` above the highest it announced.
+  The first hit of a Trigger that has said nothing on the stock escalates when it clears that Trigger's bar.
   A reply is a row in `alerts` with `reply_to` set, posts in the Alert's thread, never pings and never uses the budget.
 - `repeat`: the stock already has its Alert today and this hit does not escalate (or the replies are used up).
-- `below_bar`: no Alert yet, and the strength is under the bar.
-  The stock can still get its first Alert later in the day.
+- `below_bar`: the strength is under the bar, and either the stock has no Alert yet (it can still get its first later in the day) or this is a Trigger's first hit on a stock the other Trigger alerted.
 - `over_budget`: no Alert yet, the strength clears the bar, and the day already has 5 Alerts (`DAILY_BUDGET`).
   The budget never frees within a day, so this is final for the stock until the next Eastern day.
+  While Volume surge posts, the two Triggers share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`); see "Volume surge".
 - `posted`: the rest.
 
 A day is the US Eastern calendar day.
@@ -611,14 +612,34 @@ Read today's polls:
 psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, failed, completed_at - polled_at AS took FROM intraday_poll WHERE (polled_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date ORDER BY 1"
 ```
 
-### Volume surge hits
+### Volume surge
 
 The `volume_surge` job runs every minute and judges the live readings of each poll stored since its last run, from 30 minutes after the open to the close.
 Each hit is a `candidate` with `trigger` `volume_surge`; `inputs` holds the sub-rules that fired (`unusual_volume`, `price_move`) and the values it was judged on, and `price_missing` says why a price was not compared.
-This version posts none of them: every hit has the verdict `withheld`, and Popularity's Alerts, budget and bar are unaffected.
+
+Posting is off unless `RS_INGEST_VOLUME_SURGE_POSTING` is `true`.
+While it is off, every hit has the verdict `withheld`, and Popularity keeps its budget of 5 and its bar.
+While it is on, a hit posts as an Alert under the same rules as Popularity's, and:
+
+- The two Triggers share at most 6 Alerts per Eastern day, at most 4 from either, and each bar is set for about 3 on a typical day.
+  Popularity's bar and budget change with the setting, even while Volume surge judges nothing.
+- On a stock already alerted that day, the other Trigger's hit replies in the thread only when it clears its own bar.
+  A stock gets at most 3 replies a day in all.
+- With `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false`, a hit without a price move is withheld; the stock can still post later that day on a price move.
+- An Alert pings the role mapped to Volume surge: create the role, then `/setup roles add`, choose Volume surge and the role, and members opt in with `/pings` (see "Discord permissions and role pings").
+
+To turn posting off, without a release:
+
+1. Set `RS_INGEST_VOLUME_SURGE_POSTING=false` in `.env`.
+2. `$COMPOSE up -d ingest`, which recreates the container with the new value (`restart` keeps the old one).
+
+Alerts already posted stay, later hits are stored `withheld`, and Popularity is back to its own bar and a budget of 5.
+On the day itself, Alerts that Volume surge posted earlier still count against those 5.
+An Alert stored but not yet sent by the bot still posts, within an hour of its hit.
+
 It judges nothing until the measured volume curve is in the code (`VOLUME_CURVE`, see "The volume probe"), and the log says so once after each start.
 
-The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30) and `RS_INGEST_VOLUME_SURGE_POSTING` (`false`); restart ingest after changing one.
+The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30), `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing one, `$COMPOSE up -d ingest`.
 The multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move) are not settings.
 
 `strength` ranks a hit against the rule replayed over the readings, live and backfilled, of the 30 days before.

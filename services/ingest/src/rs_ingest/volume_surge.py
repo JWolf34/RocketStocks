@@ -7,13 +7,16 @@ Live judging and the replay judge volume in one place (`VolumeDetector._unusual`
 over stored readings makes the hits the live poll made; price is added to a live hit only and
 takes no part in its score. Live judging reads live readings only: a backfilled
 reading never leads to an Alert. A session's marks are judged once per process; after a restart
-they are judged again and the hits already stored are skipped. Nothing posts: every hit is
-stored withheld.
+they are judged again and the hits already stored are skipped.
+
+A posted hit's Alert says what the reading that fired said; only the next earnings date is
+gathered for it. With posting off every hit is stored withheld, and with volume-only posting
+off so is each hit without a price move.
 """
 
 import asyncio
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import batched
@@ -28,6 +31,7 @@ from rs_analysis.strength import REFERENCE_DAYS, ScoredHit
 from rs_analysis.volume_surge import (
     VOLUME_MULTIPLE,
     Floors,
+    SubRule,
     VolumeHit,
     VolumeNormal,
     typical_moves,
@@ -43,6 +47,9 @@ from rs_domain import (
     ReadingOrigin,
     StoredDailyBar,
     TradingCalendar,
+    Verdict,
+    VolumeSurgeFigures,
+    VolumeSurgePayload,
     eastern_day,
     eastern_day_start,
     previous_session,
@@ -51,6 +58,8 @@ from rs_domain import (
 from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.hit_path import AlertContent, HitPath
 from rs_ingest.scoring import ReferenceScorer
+from rs_ingest.selector import SHARED_BAR_TARGET, SHARED_BUDGET
+from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_observability import HealthTracker
 from rs_persistence import (
     CandidateRepository,
@@ -61,8 +70,6 @@ from rs_persistence import (
 
 logger = logging.getLogger(__name__)
 
-# Stocks a typical day has at or above the bar.
-BAR_TARGET = 3
 # Stocks whose daily bars are read and measured at a time. Rows become objects on the event
 # loop, so the batch of the typical move, read over far more sessions, is smaller.
 BARS_BATCH = 500
@@ -79,6 +86,11 @@ class VolumeSurgeSettings:
     # Judging begins this long after the open.
     start: timedelta = timedelta(minutes=30)
     posting: bool = False
+    # Whether a hit without a price move may post, while posting is on.
+    volume_only_posting: bool = True
+
+    def posts(self, hit: VolumeHit) -> bool:
+        return self.posting and (self.volume_only_posting or SubRule.PRICE_MOVE in hit.fired)
 
 
 class VolumeDetector:
@@ -267,16 +279,42 @@ class VolumeHistory:
         self._detector.prune(oldest)
 
 
+@dataclass(frozen=True)
 class VolumeSurgeParts:
-    """Volume surge's parts of what is stored."""
+    """Volume surge's parts of what is stored, for one run of the job."""
 
+    gatherer: SurgeFactsGatherer
+    clock: Clock
     trigger = VOLUME_SURGE
 
     def inputs(self, hit: VolumeHit) -> dict[str, Any]:
         return hit.inputs.model_dump(mode="json")
 
+    def figures(self, hit: VolumeHit) -> VolumeSurgeFigures:
+        inputs = hit.inputs
+        return VolumeSurgeFigures(
+            polled_at=hit.polled_at,
+            fired=tuple(rule.value for rule in hit.fired),
+            price=inputs.price,
+            volume=inputs.volume,
+            normal_by_time=inputs.normal_by_time,
+            volume_multiple=inputs.volume_multiple,
+            change=inputs.change,
+            benchmark_change=inputs.benchmark_change,
+            typical_move=inputs.typical_move,
+            move_multiple=inputs.move_multiple,
+            price_missing=None if inputs.price_missing is None else inputs.price_missing.value,
+        )
+
     async def alert_content(self, hit: VolumeHit) -> AlertContent:
-        raise NotImplementedError("Volume surge has no Alert yet; its hits are all withheld")
+        earnings = await self.gatherer.next_earnings(hit.ticker, self.clock.now())
+        return AlertContent(
+            payload=VolumeSurgePayload(
+                rule_version=hit.rule_version, figures=self.figures(hit), next_earnings=earnings
+            ),
+            alert_price=hit.inputs.price,
+            quote_time=hit.inputs.quote_time,
+        )
 
 
 class VolumeSurgeJob:
@@ -288,12 +326,13 @@ class VolumeSurgeJob:
         clock: Clock,
         health: HealthTracker,
         settings: VolumeSurgeSettings,
+        gatherer: Callable[[], SurgeFactsGatherer],
         curve: Sequence[tuple[float, float]] = VOLUME_CURVE,
     ) -> None:
         self._session_factory = session_factory
         self._clock = clock
         self._health = health
-        self._settings = settings
+        self._new_gatherer = gatherer
         self._curve = curve
         self._detector = VolumeDetector(session_factory, calendar, settings, curve)
         history = VolumeHistory(session_factory, calendar, clock, self._detector)
@@ -301,8 +340,9 @@ class VolumeSurgeJob:
             session_factory=session_factory,
             clock=clock,
             writer=AlertWriter(session_factory),
-            scorer=ReferenceScorer(history, bar_target=BAR_TARGET, keep_raw_scores=True),
-            posting=False,
+            scorer=ReferenceScorer(history, bar_target=SHARED_BAR_TARGET, keep_raw_scores=True),
+            budget=SHARED_BUDGET,
+            posts=settings.posts,
         )
         # The marks judged, of the one session being judged.
         self._day: date | None = None
@@ -332,12 +372,18 @@ class VolumeSurgeJob:
             )
         known = {(c.rule_version, c.symbol, c.hit_at) for c in decided}
         new = [hit for hit in hits if (hit.rule_version, hit.ticker, hit.polled_at) not in known]
-        decisions, unranked = await self._hit_path.decide(new)
-        await self._hit_path.write(decisions, VolumeSurgeParts(), polled[-1])
+        async with self._hit_path.decide(new, VOLUME_SURGE) as (decisions, unranked):
+            await self._hit_path.write(
+                decisions, VolumeSurgeParts(self._new_gatherer(), self._clock), polled[-1]
+            )
         self._judged.update(polled)
         logger.info(
-            "volume surge: %d poll(s) through %s judged, %d new hit(s) stored withheld%s",
-            len(polled), polled[-1].isoformat(), len(new), "" if unranked is None else ", unranked",
+            "volume surge: %d poll(s) through %s judged, %d new hit(s), %d posted, %d repl(ies), %d withheld%s",
+            len(polled), polled[-1].isoformat(), len(new),
+            sum(d.verdict is Verdict.POSTED for d in decisions),
+            sum(d.verdict is Verdict.REPLY for d in decisions),
+            sum(d.verdict is Verdict.WITHHELD for d in decisions),
+            "" if unranked is None else ", unranked",
         )
         if unranked is not None:
             await self._health.report_failed(RANKING_SUBJECT, str(unranked))
@@ -345,14 +391,9 @@ class VolumeSurgeJob:
             await self._health.report_ok(RANKING_SUBJECT)
 
     def _tell_once(self) -> None:
-        """What of this process's setup keeps Volume surge from judging or posting."""
+        """What of this process's setup keeps Volume surge from judging."""
         if self._told:
             return
         self._told = True
         if not self._curve:
             logger.warning("volume surge: no volume curve is stored yet, so no reading is judged")
-        if self._settings.posting:
-            logger.warning(
-                "volume surge: RS_INGEST_VOLUME_SURGE_POSTING is set, but this version has no Alert "
-                "to post; its hits are stored withheld"
-            )

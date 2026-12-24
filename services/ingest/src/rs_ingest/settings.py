@@ -44,13 +44,17 @@ class IngestSettings(BaseSettings):
     # runs into the morning pass (07:00 ET).
     daily_bars_stop_at: time = Field(time(3, 0), validation_alias="RS_INGEST_DAILY_BARS_STOP_AT")
     # Volume surge: the least last price and normal dollar volume a stock needs, how long after
-    # the open judging starts, and whether its hits may post.
+    # the open judging starts, whether its hits may post and whether those without a price move
+    # may. While it posts, it shares the daily budget with Popularity surge.
     volume_surge_min_price: float = Field(1.0, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_MIN_PRICE")
     volume_surge_min_dollar_volume: float = Field(
         1_000_000.0, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME"
     )
     volume_surge_start_minutes: int = Field(30, ge=0, validation_alias="RS_INGEST_VOLUME_SURGE_START_MINUTES")
     volume_surge_posting: bool = Field(False, validation_alias="RS_INGEST_VOLUME_SURGE_POSTING")
+    volume_surge_volume_only_posting: bool = Field(
+        True, validation_alias="RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING"
+    )
     # The alert NOTIFY channel is intentionally NOT here: it is a fixed wire
     # contract shared with the bot, not a per-deployment tunable -
     # rs_persistence.NOTIFY_CHANNEL is its single source of truth.

@@ -9,10 +9,10 @@ import httpx
 
 from rs_bot.counters import new_counters
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import FakeDiscord, FakeRoles, FixedClock
+from rs_bot.testing import HIT, FakeDiscord, FakeRoles, FixedClock, volume_alert
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
-from rs_domain import POPULARITY_SURGE, Alert
+from rs_domain import POPULARITY_SURGE, VOLUME_SURGE, Alert
 from rs_observability import HealthTracker, OpsSettings, configure_ops
 from rs_persistence import AlertRepository, TriggerRoleRepository
 from rs_sources.calendar import ExchangeCalendar
@@ -168,3 +168,14 @@ async def test_a_deleted_role_pings_the_operator_once_however_many_alerts_follow
 
     assert len(fake.messages) == 2  # both still posted
     assert len(_about_roles(sent)) == 1
+
+
+async def test_a_volume_surge_alert_pings_only_its_own_role(session_factory):
+    await _map(session_factory, POPULARITY_SURGE, 501)
+    await _map(session_factory, VOLUME_SURGE, 502)
+    await _insert(session_factory, volume_alert())
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake, _roles(501, 502), clock=FixedClock(HIT)).sweep()
+
+    assert [m.role_ids for m in fake.history if m.where == 0] == [(502,)]
