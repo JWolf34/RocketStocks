@@ -11,6 +11,7 @@ from rs_analysis.paper import (
     PriceSource,
     account_return,
     account_value,
+    against_spy,
     held_price,
     rebuild_account,
     value_account,
@@ -158,3 +159,38 @@ def test_an_account_is_valued_with_its_largest_holding_first():
     ]
     assert account.holdings[0].gain_share == Decimal("-0.1")
     assert account.value == account.cash + Decimal("940")
+
+
+def reading(price: float, at: datetime) -> IntradayReading:
+    return IntradayReading(
+        polled_at=at,
+        symbol="SPY",
+        price=price,
+        previous_close=None,
+        volume=1,
+        quote_time=at,
+        origin=ReadingOrigin.LIVE,
+    )
+
+
+@pytest.mark.parametrize(
+    ("minutes", "spy", "excess"),
+    [
+        (15, "630", "-0.05"),  # SPY's reading since the fill: up 5% against an account that is flat
+        (-15, "600", "0"),  # the fill is newer than it, so SPY has not moved yet
+    ],
+)
+def test_an_account_is_compared_with_spy_from_its_first_fill(minutes, spy, excess):
+    first = buy("NVDA", 10, "100").model_copy(update={"spy_price": Decimal("600")})
+    account = value_account([first], {}, {}, None)
+
+    against = against_spy(account, first, {"SPY": reading(630.0, AT + timedelta(minutes=minutes))}, {}, None)
+
+    assert against is not None
+    assert (against.price.amount, against.excess) == (Decimal(spy), Decimal(excess))
+
+
+def test_an_account_whose_first_fill_has_no_spy_price_is_not_compared():
+    first = buy("NVDA", 10, "100")
+
+    assert against_spy(value_account([first], {}, {}, None), first, {}, {}, None) is None

@@ -1,5 +1,5 @@
-"""`/trade`: a member buys or sells with pretend money, or looks at their positions, and only
-they see the answer.
+"""`/trade`: a member buys or sells with pretend money, or looks at their positions or the
+Leaderboard, and only they see the answer.
 
 The bot never fills a trade: it stores a request, which wakes ingest, and reports what
 ingest made of it. It never calls Schwab. A request ingest has not settled within a minute
@@ -10,18 +10,18 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR
 
 import discord
 from discord import app_commands
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from rs_bot.leaderboard import LeaderboardCommand
 from rs_bot.positions import PositionsCommand
-from rs_bot.render import cents, dollars, share_count, when
+from rs_bot.render import cents, dollars, eastern_time, share_count, when
 from rs_bot.tickers import NOT_TRACKED, normalise_ticker, suggest_tickers
 from rs_domain import (
-    EASTERN,
     MAX_TRADE_AGE,
     Clock,
     PaperFill,
@@ -51,15 +51,11 @@ def parse_shares(text: str) -> int | None:
     return int(text) or None if _SHARE_COUNT.fullmatch(text) else None
 
 
-def _eastern_time(moment: datetime) -> str:
-    return f"{moment.astimezone(EASTERN):%I:%M %p} ET".lstrip("0")
-
-
 def filled_text(fill: PaperFill) -> str:
     verb = "Bought" if fill.side is TradeSide.BUY else "Sold"
     return (
         f"{verb} {fill.shares:,} {fill.symbol} at {dollars(fill.price)}, "
-        f"{dollars(fill.price * fill.shares)} total (last trade {_eastern_time(fill.traded_at)})."
+        f"{dollars(fill.price * fill.shares)} total (last trade {eastern_time(fill.traded_at)})."
     )
 
 
@@ -69,7 +65,7 @@ def posted_text(name: str, fill: PaperFill) -> str:
     name = discord.utils.escape_markdown(name)
     return (
         f"{name} {verb} {fill.shares:,} {fill.symbol} at {dollars(fill.price)} "
-        f"({_eastern_time(fill.traded_at)})"
+        f"({eastern_time(fill.traded_at)})"
     )
 
 
@@ -122,6 +118,7 @@ class TradeCommand:
         self._poll = poll_seconds
         self._sleep = sleep
         self.positions = PositionsCommand(session_factory, clock)
+        self.leaderboard = LeaderboardCommand(session_factory, clock)
 
     async def suggest(self, typed: str) -> list[app_commands.Choice[str]]:
         return await suggest_tickers(self._session_factory, typed)
@@ -210,5 +207,9 @@ def add_trade_commands(tree: app_commands.CommandTree, trades: TradeCommand) -> 
     @trade.command(name="positions", description="See your account, just for you")
     async def positions(interaction: discord.Interaction) -> None:
         await trades.positions.run(interaction)
+
+    @trade.command(name="leaderboard", description="See who is ahead, just for you")
+    async def leaderboard(interaction: discord.Interaction) -> None:
+        await trades.leaderboard.run(interaction)
 
     tree.add_command(trade)

@@ -10,6 +10,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from rs_domain import (
+    BENCHMARK,
     EASTERN,
     IntradayReading,
     PaperFill,
@@ -115,6 +116,11 @@ def held_price(
     return HeldPrice(amount, source, day, at, old=old, unstored=market is None)
 
 
+def price_age(price: HeldPrice) -> tuple[date, time]:
+    """Sorts prices oldest first; a daily close is the last of its session."""
+    return price.day, time.max if price.at is None else price.at.astimezone(EASTERN).time()
+
+
 @dataclass(frozen=True)
 class ValuedHolding:
     symbol: str
@@ -146,12 +152,8 @@ class ValuedAccount:
 
     @property
     def oldest_price(self) -> HeldPrice | None:
-        """The oldest price any holding is valued at; a daily close is the last of its session."""
-        return min(
-            (holding.price for holding in self.holdings),
-            key=lambda p: (p.day, time.max if p.at is None else p.at.astimezone(EASTERN).time()),
-            default=None,
-        )
+        """The oldest price any holding is valued at."""
+        return min((holding.price for holding in self.holdings), key=price_age, default=None)
 
 
 def value_account(
@@ -174,3 +176,30 @@ def value_account(
     ]
     value = account_value(account, {symbol: price.amount for symbol, price in prices.items()})
     return ValuedAccount(account.cash, value, tuple(sorted(holdings, key=lambda h: (-h.value, h.symbol))))
+
+
+@dataclass(frozen=True)
+class SpyComparison:
+    """An account's return less SPY's since its first fill, as a fraction, and the price
+    SPY was taken at."""
+
+    excess: Decimal
+    price: HeldPrice
+
+
+def against_spy(
+    account: ValuedAccount,
+    first_fill: PaperFill,
+    readings: Mapping[str, IntradayReading],
+    closes: Mapping[str, StoredDailyBar],
+    market_day: date | None,
+) -> SpyComparison | None:
+    """`account` against SPY from `first_fill`, the one that opened it, with SPY priced as a
+    holding is; None when that fill stored no price of SPY."""
+    start = first_fill.spy_price
+    if start is None:
+        return None
+    # SPY's price at the opening stands where a holding's own fill would.
+    opening = first_fill.model_copy(update={"symbol": BENCHMARK, "price": start})
+    price = held_price(opening, readings.get(BENCHMARK), closes.get(BENCHMARK), market_day)
+    return SpyComparison(account_return(account.value) - (price.amount / start - 1), price)

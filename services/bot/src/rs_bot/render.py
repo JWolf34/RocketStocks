@@ -35,6 +35,7 @@ from rs_bot.chart import draw_chart
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
     BENCHMARK,
+    EASTERN,
     POPULARITY_SURGE,
     TOO_FEW_CASES_BELOW,
     Alert,
@@ -125,10 +126,10 @@ def _render_full(
     ]
     embed = discord.Embed(
         title=f"{alert.symbol} · {TRIGGER_TITLE}",
-        description=_clip(_talking_point(alert.symbol, payload), MAX_DESCRIPTION),
+        description=clip(_talking_point(alert.symbol, payload), MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
-    embed.set_footer(text=_clip(f"{footer_marker(pending.id)} | {POPULARITY_SURGE} v{payload.rule_version}", MAX_FOOTER))
+    embed.set_footer(text=clip(f"{footer_marker(pending.id)} | {POPULARITY_SURGE} v{payload.rule_version}", MAX_FOOTER))
     for name, value in _fit(embed, fields):
         embed.add_field(name=name, value=value, inline=False)
     return embed
@@ -156,7 +157,7 @@ def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.
     lines.append(f"As of {when(payload.polled_at)}")
     embed = discord.Embed(
         title=f"{alert.symbol} · escalated",
-        description=_clip("\n".join(lines), MAX_DESCRIPTION),
+        description=clip("\n".join(lines), MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
     embed.set_footer(text=f"{footer_marker(pending.id)} | reply to #{alert.reply_to}")
@@ -168,20 +169,20 @@ def render_generic(pending: PendingAlert) -> discord.Embed:
     # nothing here depends on the payload's shape.
     alert = pending.alert
     embed = discord.Embed(
-        title=_clip(f"{alert.symbol} · {alert.trigger}", MAX_NAME),
-        description=_clip(str(alert.payload), MAX_DESCRIPTION),
+        title=clip(f"{alert.symbol} · {alert.trigger}", MAX_NAME),
+        description=clip(str(alert.payload), MAX_DESCRIPTION),
         timestamp=alert.triggered_at,
     )
     embed.set_footer(text=footer_marker(pending.id))
     return embed
 
 
-def _clip(text: str, limit: int) -> str:
+def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - len(ELLIPSIS)] + ELLIPSIS
 
 
 def _fit(embed: discord.Embed, fields: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    fitted = [(_clip(n, MAX_NAME), _clip(v, MAX_VALUE)) for n, v in fields[:MAX_FIELDS]]
+    fitted = [(clip(n, MAX_NAME), clip(v, MAX_VALUE)) for n, v in fields[:MAX_FIELDS]]
     used = len(embed.title or "") + len(embed.description or "") + len(embed.footer.text or "")
     while fitted and used + sum(len(n) + len(v) for n, v in fitted) > MAX_TOTAL:
         fitted.pop()
@@ -359,9 +360,9 @@ def render_report(
     """The stock, one field per section and the chart drawn from `chart`; with none, the
     text says the chart is unavailable. Drawing blocks, so a caller with a chart runs this
     off the event loop."""
-    embed = discord.Embed(title=_clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
+    embed = discord.Embed(title=clip(symbol if name is None else f"{symbol} · {name}", MAX_NAME))
     if footer is not None:
-        embed.set_footer(text=_clip(footer, MAX_FOOTER))
+        embed.set_footer(text=clip(footer, MAX_FOOTER))
     image = None
     if chart is None:
         embed.description = CHART_UNAVAILABLE
@@ -388,11 +389,11 @@ def alert_price_field(alert: Alert) -> tuple[str, str]:
         fact = None
     if not isinstance(fact, FactUnavailable):
         fact = FactUnavailable(reason="no price was saved with the Alert")
-    return name, _clip(_unavailable(fact), MAX_VALUE)
+    return name, clip(_unavailable(fact), MAX_VALUE)
 
 
 def suggestion_label(symbol: str, name: str) -> str:
-    return _clip(f"{symbol} · {name}", MAX_CHOICE)
+    return clip(f"{symbol} · {name}", MAX_CHOICE)
 
 
 def unreadable_field(section: str) -> tuple[str, str]:
@@ -464,7 +465,7 @@ def price_field(reading: PriceReading | None) -> tuple[str, str]:
     if reading.sessions_behind:
         plural = "" if reading.sessions_behind == 1 else "s"
         lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
-    return f"Price (closed {day_text(reading.session)} at {dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
+    return f"Price (closed {day_text(reading.session)} at {dollars(reading.close)})", clip("\n".join(lines), MAX_VALUE)
 
 
 def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
@@ -520,7 +521,7 @@ def options_field(session: date, activity: OptionsActivity) -> tuple[str, str]:
     if activity.most_traded:
         lines.append("Most traded")
         lines.extend(_contract_text(contract, session) for contract in activity.most_traded)
-    return _options_name(session), _clip("\n".join(lines), MAX_VALUE)
+    return _options_name(session), clip("\n".join(lines), MAX_VALUE)
 
 
 def _options_name(session: date | None) -> str:
@@ -591,11 +592,16 @@ def _excess(move: float) -> str:
 
 def track_record_field(trigger: str, records: Sequence[TrackRecord]) -> tuple[str, str]:
     """One Trigger's Track record, as its Alert shows it."""
-    return f"Track record: {TRIGGER_LABELS[trigger]}", _clip(_track_record_text(records, False), MAX_VALUE)
+    return f"Track record: {TRIGGER_LABELS[trigger]}", clip(_track_record_text(records, False), MAX_VALUE)
 
 
 def _percent(value: float | Gap | None) -> str:
     return f"{value * 100:+.1f}%" if isinstance(value, float) else "n/a"
+
+
+def eastern_time(moment: datetime) -> str:
+    """A time of day in New York, where a reader's own zone cannot be shown."""
+    return f"{moment.astimezone(EASTERN):%I:%M %p} ET".lstrip("0")
 
 
 def dollars(price: float | Decimal) -> str:
