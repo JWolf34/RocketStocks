@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.notices import trade_name
 from rs_bot.render import cents, dollars, share_count, when
-from rs_domain import Clock, PaperTradeRequest, TradeSide, TradeState
+from rs_domain import Clock, PaperTradeRequest, TradeSide
 from rs_persistence import PaperTradeRepository
 
 logger = logging.getLogger(__name__)
@@ -84,9 +84,8 @@ class CancelView(discord.ui.View):
         self._clock = clock
         # Set by the sender: the private message holding the menus.
         self.message: discord.WebhookMessage | None = None
-        for number, page in enumerate(batched(trades, _OPTIONS_PER_MENU, strict=False)):
-            if number < _MENUS:
-                self.add_item(_CancelMenu(self, page))
+        for page in batched(trades[: _OPTIONS_PER_MENU * _MENUS], _OPTIONS_PER_MENU, strict=False):
+            self.add_item(_CancelMenu(self, page))
 
     async def cancel(self, interaction: discord.Interaction, request_id: int) -> None:
         await interaction.response.defer()
@@ -107,18 +106,14 @@ class CancelView(discord.ui.View):
                 return CANCEL_FAILED
             cancelled = await repo.cancel_waiting(request_id, self._clock.now())
             await session.commit()
+            fill = None if cancelled else await repo.fill_of(request_id)
         name = trade_name(trade.side, trade.shares, trade.symbol)
         if cancelled:
             return f"Cancelled your waiting {name}. It will not fill."
-        async with self._session_factory() as session:
-            repo = PaperTradeRepository(session)
-            settled = await repo.get(request_id)
-            fill = await repo.fill_of(request_id)
+        # It waited when it was offered, so what did not fill it cancelled it.
         if fill is not None:
             return f"Too late: your waiting {name} had already filled at {dollars(fill.price)}."
-        if settled is not None and settled.state is TradeState.CANCELLED:
-            return f"Your waiting {name} was already cancelled."
-        return CANCEL_FAILED
+        return f"Your waiting {name} was already cancelled."
 
     async def on_timeout(self) -> None:
         if self.message is None:

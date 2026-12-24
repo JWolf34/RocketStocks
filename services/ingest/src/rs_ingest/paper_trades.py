@@ -78,6 +78,39 @@ class _Refused(Exception):
         self.facts = RefusalFacts.model_validate(facts)
 
 
+async def tell_of_waiting_trade(
+    session: AsyncSession,
+    trade: PaperTradeRequest,
+    kind: NoticeKind,
+    now: datetime,
+    *,
+    price: Decimal | None = None,
+    traded_at: datetime | None = None,
+    short_by: Decimal | None = None,
+) -> None:
+    """Store what happened to a waiting trade, for its player to be told."""
+    facts = NoticeFacts(
+        side=trade.side, shares=trade.shares, price=price, traded_at=traded_at, short_by=short_by
+    )
+    await PaperNoticeRepository(session).add(trade.player_id, kind, trade.symbol, now, facts)
+
+
+async def cancel_waiting_trade(
+    session: AsyncSession,
+    trade: PaperTradeRequest,
+    kind: NoticeKind,
+    now: datetime,
+    *,
+    price: Decimal | None = None,
+    traded_at: datetime | None = None,
+    short_by: Decimal | None = None,
+) -> None:
+    """Cancel a waiting trade the player did not cancel, and tell them why. The caller holds
+    the trade's lock and commits."""
+    await PaperTradeRepository(session).cancel_waiting(trade.id, now)
+    await tell_of_waiting_trade(session, trade, kind, now, price=price, traded_at=traded_at, short_by=short_by)
+
+
 class PaperTradeHandler:
     def __init__(
         self,
@@ -396,12 +429,11 @@ class PaperTradeHandler:
                         spy_price=spy_price,
                     )
                 )
+                await tell_of_waiting_trade(session, trade, kind, now, price=price, traded_at=traded_at)
             else:
-                await repo.cancel_waiting(trade.id, now)
-            facts = NoticeFacts(
-                side=trade.side, shares=trade.shares, price=price, traded_at=traded_at, short_by=short_by
-            )
-            await PaperNoticeRepository(session).add(trade.player_id, kind, trade.symbol, now, facts)
+                await cancel_waiting_trade(
+                    session, trade, kind, now, price=price, traded_at=traded_at, short_by=short_by
+                )
             await session.commit()
         logger.info("waiting trade %d: %s", trade.id, kind.value)
 
@@ -411,11 +443,7 @@ class PaperTradeHandler:
             repo = PaperTradeRepository(session)
             if not await repo.lock_open(trade.id, TradeState.WAITING):
                 return
-            await repo.cancel_waiting(trade.id, now)
-            facts = NoticeFacts(side=trade.side, shares=trade.shares)
-            await PaperNoticeRepository(session).add(
-                trade.player_id, NoticeKind.WAITING_NO_PRICE, trade.symbol, now, facts
-            )
+            await cancel_waiting_trade(session, trade, NoticeKind.WAITING_NO_PRICE, now)
             await session.commit()
         logger.info("waiting trade %d cancelled, no price before the close", trade.id)
 

@@ -212,8 +212,16 @@ async def run_bot(settings: BotSettings) -> int:
         logger.error("Discord gateway ended unexpectedly", exc_info=gateway_task.exception())
         return 1
     finally:
-        tasks = (listen_task, sweep_task, gateway_task, notice_task, fill_listen_task, fill_task)
-        for task in (*tasks, dm_listen_task, dm_task):
+        for task in (
+            listen_task,
+            sweep_task,
+            gateway_task,
+            notice_task,
+            fill_listen_task,
+            fill_task,
+            dm_listen_task,
+            dm_task,
+        ):
             if task is None:
                 continue
             task.cancel()
