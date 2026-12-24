@@ -337,3 +337,9 @@ def test_a_stock_on_hold_is_valued_at_its_last_good_price():
     [holding] = account.holdings
     assert (holding.price.amount, holding.price.day, holding.price.on_hold) == (100, hold.price_day, True)
     assert holding.price.old
+
+
+def test_only_the_opening_fill_gives_spys_starting_price():
+    later = buy("BBB", 1, "20").model_copy(update={"spy_price": Decimal("600")})
+
+    assert rebuild_account([buy("AAA", 1, "20"), later]).spy_start is None

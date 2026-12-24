@@ -51,6 +51,7 @@ def rebuild_account(record: Iterable[AccountEvent]) -> Account:
     cash = STARTING_CASH
     holdings: dict[str, Holding] = {}
     spy_start = None
+    opened = False
     for event in record:
         if isinstance(event, PaperSplit):
             if event.symbol == BENCHMARK and spy_start is not None:
@@ -68,8 +69,9 @@ def rebuild_account(record: Iterable[AccountEvent]) -> Account:
             cash += amount
             holdings.pop(event.symbol, None)
             continue
-        if spy_start is None:
-            spy_start = event.spy_price
+        # Only the fill that opens the account is compared with SPY.
+        if not opened:
+            spy_start, opened = event.spy_price, True
         if event.side is TradeSide.BUY:
             cash -= amount
             shares = held.shares + event.shares
@@ -171,7 +173,8 @@ def held_price(
     return replace(held, old=old, unstored=market is None)
 
 
-def _good_price(hold: SplitHold, market_day: date | None) -> HeldPrice:
+def good_price(hold: SplitHold, market_day: date | None = None) -> HeldPrice:
+    """What a stock on hold is valued at: its close before the suspicion."""
     old = market_day is not None and hold.price_day < market_day
     return HeldPrice(hold.price, PriceSource.CLOSE, hold.price_day, None, old=old, on_hold=True)
 
@@ -185,7 +188,7 @@ def _priced(
 ) -> HeldPrice:
     """The price of `fill`'s stock: while it is on hold, the last good one."""
     if (hold := holds.get(fill.symbol)) is not None:
-        return _good_price(hold, market_day)
+        return good_price(hold, market_day)
     return held_price(fill, readings.get(fill.symbol), closes.get(fill.symbol), market_day)
 
 

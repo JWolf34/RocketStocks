@@ -34,6 +34,7 @@ from rs_analysis.paper import (
     HeldPrice,
     PriceSource,
     cash_set_aside,
+    good_price,
     latest_fills,
     market_price,
     rebuild_account,
@@ -60,7 +61,7 @@ from rs_domain import (
 from rs_ingest.intraday_poll import QUOTE_BATCH_SIZE
 from rs_ingest.monitored import BatchQuoteSource
 from rs_ingest.rate_limit import RateLimiter
-from rs_ingest.sessions import SESSION_SEARCH
+from rs_ingest.sessions import next_open
 from rs_ingest.splits import hold_suspects
 from rs_ingest.wake_loop import run_on_notify
 from rs_persistence import (
@@ -148,8 +149,7 @@ async def close_vanished_positions(session_factory: async_sessionmaker[AsyncSess
         prices = await _closing_prices(session, gone, records)
         now = clock.now()
         for symbol in gone & holds.keys():
-            hold = holds[symbol]
-            prices[symbol] = HeldPrice(hold.price, PriceSource.CLOSE, hold.price_day, None)
+            prices[symbol] = good_price(holds[symbol])
             await splits.release(symbol, now)
         cancelled: list[PaperTradeRequest] = []
         for trade in waiting:
@@ -312,13 +312,11 @@ class PaperTradeHandler:
     def _session(self, now: datetime) -> tuple[datetime, bool]:
         """The open of the session `now` is in, and True; outside one, the next open, and False."""
         today = eastern_day(now)
-        for day in self._calendar.sessions_in_range(today, today + SESSION_SEARCH):
-            opens_at = self._calendar.session_open(day)
-            if now < opens_at:
-                return opens_at, False
-            if now < self._calendar.session_close(day):
+        if self._calendar.is_session(today):
+            opens_at = self._calendar.session_open(today)
+            if opens_at <= now < self._calendar.session_close(today):
                 return opens_at, True
-        raise RuntimeError(f"no session in the {SESSION_SEARCH.days} days after {today}")
+        return next_open(self._calendar, now), False
 
     async def _check_stock(self, request: PaperTradeRequest) -> None:
         if not await self._listed(request.symbol):
@@ -570,8 +568,9 @@ class PaperTradeHandler:
             if not await repo.lock_open(trade.id, TradeState.WAITING):
                 return
             current = await repo.get(trade.id)
+            assert current is not None  # it was just locked
             # Since it was read, its stock may have gone on hold, or a hold have moved it on.
-            if await self._on_hold(session, trade.symbol) or current is None or current.opens_at != trade.opens_at:
+            if current.opens_at != trade.opens_at or await self._on_hold(session, trade.symbol):
                 return
             await cancel_waiting_trade(session, trade, kind, now)
             await session.commit()

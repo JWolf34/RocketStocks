@@ -314,7 +314,7 @@ async def sync_daily_bars(
                 split = None
                 if replacing == "split":
                     closes = {bar.session_date: bar.close for bar in history.bars}
-                    split = await found_split(session, calendar, symbol, stale, closes)
+                    split = await found_split(session, calendar, symbol, *stale[-1], closes)
                 # First, so the accounts' lock is taken before anything is written.
                 if split is not None or symbol in held:
                     through = history.bars[-1].session_date if history.bars else None

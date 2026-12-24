@@ -20,7 +20,6 @@ from rs_domain import (
     AccountEvent,
     ClosedPosition,
     PaperFill,
-    PaperSplit,
     PaperTradeRequest,
     RefusalFacts,
     TradeRefusal,
@@ -87,12 +86,6 @@ def _close_from_row(row: PaperCloseRow) -> ClosedPosition:
         price_at=_utc(row.price_at),
         closed_at=row.closed_at.astimezone(UTC),
     )
-
-
-def _splits_for(record: list[PaperFill | ClosedPosition], splits: list[PaperSplit]) -> list[PaperSplit]:
-    """Those of `splits` that can change the account of `record`."""
-    symbols = {event.symbol for event in record} | {BENCHMARK}
-    return [split for split in splits if split.symbol in symbols]
 
 
 class PaperTradeRepository:
@@ -248,10 +241,7 @@ class PaperTradeRepository:
             records.setdefault(event.player_id, []).append(event)
         symbols = {event.symbol for record in records.values() for event in record}
         splits = await PaperSplitRepository(self._session).splits(symbols | {BENCHMARK}) if symbols else []
-        return {
-            player: list(merge(_splits_for(record, splits), record, key=happened_at))
-            for player, record in records.items()
-        }
+        return {player: list(merge(splits, record, key=happened_at)) for player, record in records.items()}
 
     async def fill_of(self, request_id: int) -> PaperFill | None:
         row = await self._session.scalar(select(PaperFillRow).where(PaperFillRow.request_id == request_id))

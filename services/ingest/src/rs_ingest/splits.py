@@ -8,15 +8,15 @@ corrects the accounts that held the stock and the trades that were waiting on it
 
 import logging
 import math
-from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime, timedelta
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.paper import rebuild_account
-from rs_analysis.splits import CLOSE_TOLERANCE, SplitRatio, split_ratio, split_signs
+from rs_analysis.splits import CLOSE_TOLERANCE, split_ratio, split_signs
 from rs_domain import (
     BENCHMARK,
     AccountEvent,
@@ -30,7 +30,12 @@ from rs_domain import (
     eastern_day_start,
     happened_at,
 )
-from rs_ingest.sessions import SESSION_SEARCH, last_settled_session, previous_session
+from rs_ingest.sessions import (
+    last_settled_session,
+    next_open,
+    next_session,
+    previous_session,
+)
 from rs_observability import notify_ops
 from rs_persistence import (
     DailyBarRepository,
@@ -109,37 +114,32 @@ async def hold_suspects(
         )
 
 
-def _ratio(stored: float, fresh: float) -> SplitRatio | None:
-    """The split that rescaled a `stored` close to the `fresh` one; None for any other change."""
-    return split_ratio(stored / fresh, CLOSE_TOLERANCE)
-
-
 async def found_split(
     session: AsyncSession,
     calendar: TradingCalendar,
     symbol: str,
-    stale: Sequence[tuple[StoredDailyBar, float]],
+    bar: StoredDailyBar,
+    close: float,
     fresh: Mapping[date, float],
 ) -> PaperSplit | None:
-    """The split that explains why the `stale` stored bars, each with the fresh close of its
-    session, no longer match; None for a change that is not one, such as a spin-off. `fresh`
-    is the whole fresh history's closes.
+    """The split that explains why `bar`, the newest stored one that no longer matches, now
+    closes at `close`; None for a change that is not one, such as a spin-off. `fresh` is the
+    whole fresh history's closes.
 
-    It took effect in the session after the last stale bar, or later where the stored bars had
-    lagged behind: a session whose readings were still at the old price came before it.
+    It took effect in the session after that bar, or later where the stored bars had lagged
+    behind: a session whose readings were still at the old price came before it.
     """
-    bar, close = max(stale, key=lambda pair: pair[0].session_date)
-    ratio = _ratio(bar.close, close)
+    ratio = split_ratio(bar.close / close, CLOSE_TOLERANCE)
     if ratio is None:
         return None
-    day = _next_session(calendar, bar.session_date)
+    day = next_session(calendar, bar.session_date)
     factor = ratio.new_shares / ratio.old_shares
     readings = await IntradayRepository(session).last_prices_by_day(symbol, eastern_day_start(day))
     for session_date, price in sorted(readings.items()):
         adjusted = fresh.get(session_date)
         # Nearer the price before the split, `factor` times the adjusted one, than the adjusted one.
         if adjusted is not None and abs(math.log(price / (adjusted * factor))) < abs(math.log(price / adjusted)):
-            day = _next_session(calendar, session_date)
+            day = next_session(calendar, session_date)
     before = [session_date for session_date in fresh if session_date < day]
     # What a new share was worth before: the fresh history is already in new shares.
     return PaperSplit(
@@ -149,10 +149,6 @@ async def found_split(
         old_shares=ratio.old_shares,
         price=Decimal(str(fresh[max(before)] if before else close)),
     )
-
-
-def _next_session(calendar: TradingCalendar, day: date) -> date:
-    return calendar.sessions_in_range(day + timedelta(days=1), day + SESSION_SEARCH)[0]
 
 
 async def settle_split(
@@ -187,7 +183,7 @@ async def settle_split(
             )
     if hold is not None:
         await splits.release(symbol, now)
-        await trades.defer_waiting(symbol, now, _next_open(calendar, now))
+        await trades.defer_waiting(symbol, now, next_open(calendar, now))
         logger.info("%s is no longer on hold", symbol)
 
 
@@ -238,14 +234,6 @@ async def _correct_waiting(session: AsyncSession, split: PaperSplit, now: dateti
             old_shares=split.old_shares,
         )
         await notices.add(trade.player_id, kind, trade.symbol, now, facts)
-
-
-def _next_open(calendar: TradingCalendar, now: datetime) -> datetime:
-    today = eastern_day(now)
-    for day in calendar.sessions_in_range(today, today + SESSION_SEARCH):
-        if (opens_at := calendar.session_open(day)) > now:
-            return opens_at
-    raise RuntimeError(f"no session opens in the {SESSION_SEARCH.days} days after {today}")
 
 
 async def ping_unsettled_holds(

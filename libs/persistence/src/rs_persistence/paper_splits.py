@@ -36,16 +36,7 @@ class PaperSplitRepository:
             .where(PaperSplitRow.symbol.in_(symbols))
             .order_by(PaperSplitRow.day, PaperSplitRow.id)
         )
-        return [
-            PaperSplit(
-                symbol=row.symbol,
-                day=row.day,
-                new_shares=row.new_shares,
-                old_shares=row.old_shares,
-                price=row.price,
-            )
-            for row in rows
-        ]
+        return [PaperSplit.model_validate(row, from_attributes=True) for row in rows]
 
     async def hold(
         self, hold: SplitHold, *, held_at: datetime, quoted: Decimal, previous_close: Decimal | None, signs: str
@@ -64,19 +55,14 @@ class PaperSplitRepository:
     async def holds(self) -> dict[str, SplitHold]:
         """The stocks on hold, by symbol."""
         rows = await self._session.scalars(select(PaperHoldRow).where(PaperHoldRow.released_at.is_(None)))
-        return {
-            row.symbol: SplitHold(symbol=row.symbol, day=row.day, price=row.price, price_day=row.price_day)
-            for row in rows
-        }
+        return {row.symbol: SplitHold.model_validate(row, from_attributes=True) for row in rows}
 
-    async def release(self, symbol: str, released_at: datetime) -> bool:
-        released = await self._session.scalar(
+    async def release(self, symbol: str, released_at: datetime) -> None:
+        await self._session.execute(
             update(PaperHoldRow)
             .where(PaperHoldRow.symbol == symbol, PaperHoldRow.released_at.is_(None))
             .values(released_at=released_at)
-            .returning(PaperHoldRow.id)
         )
-        return released is not None
 
     async def mark_pinged(self, held_before: date, pinged_at: datetime) -> list[tuple[str, date]]:
         """The stocks on hold since a session before `held_before` that no Ops ping has named
