@@ -1,4 +1,4 @@
-"""The Share button under a private Report, and the usage record behind it.
+"""The buttons under a private Report, and the usage record behind Share.
 
 Sharing posts the finished Report the member is looking at, without building it again.
 The usage record holds who and when, never which stock, and failing to write it is
@@ -8,12 +8,12 @@ logged and changes nothing the member sees.
 import asyncio
 import logging
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.render import Report
+from rs_bot.render import Report, paper_trade_button, paper_trade_view
 from rs_bot.report import send_with_fallback
 from rs_persistence import ReportUseRepository
 
@@ -51,7 +51,8 @@ class ReportUses:
 
 
 class ShareView(discord.ui.View):
-    """One Report's Share button. It works once; a bot restart ends it."""
+    """One private Report's buttons. Share works once, and a bot restart ends it; Paper trade
+    stays when Share goes."""
 
     def __init__(self, report: Report, uses: ReportUses) -> None:
         super().__init__(timeout=SHARE_SECONDS)
@@ -62,6 +63,14 @@ class ShareView(discord.ui.View):
         # written after the Report is shown, so a quick tap waits for it.
         self.message: discord.WebhookMessage | None = None
         self.use_id: asyncio.Future[int | None] = asyncio.get_running_loop().create_future()
+        self._paper_trade = paper_trade_button(report.symbol)
+        self.add_item(self._paper_trade)  # after Share, which the class declares
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        # A Paper trade press is answered elsewhere, and must not put off this view's
+        # expiry: Discord stops letting the message be edited.
+        pressed = cast(dict[str, Any], interaction.data)
+        return pressed["custom_id"] != self._paper_trade.custom_id
 
     @discord.ui.button(label="Share", style=discord.ButtonStyle.primary)
     async def share(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -71,7 +80,7 @@ class ShareView(discord.ui.View):
             return
         self._tapped = True
         try:
-            await interaction.response.edit_message(view=None)
+            await interaction.response.edit_message(view=paper_trade_view(self._report.symbol))
             # An ordinary message where the command was run: it shows no link back to
             # the private one.
             channel = cast(discord.abc.Messageable, interaction.channel)
@@ -104,6 +113,6 @@ class ShareView(discord.ui.View):
         if self._tapped or self.message is None:
             return
         try:
-            await self.message.edit(view=None)
+            await self.message.edit(view=paper_trade_view(self._report.symbol))
         except discord.HTTPException:  # the member may have dismissed it
             logger.info("could not remove an expired Share button", exc_info=True)
