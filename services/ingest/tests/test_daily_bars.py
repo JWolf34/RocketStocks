@@ -13,12 +13,15 @@ from sqlalchemy.exc import DBAPIError
 from rs_analysis import popularity_surge
 from rs_domain import (
     EASTERN,
+    VOLUME_SURGE,
+    Candidate,
     PopularityOrigin,
     PopularitySnapshot,
     StoredDailyBar,
     UniverseCounts,
     UniverseListing,
     UniverseSnapshot,
+    Verdict,
 )
 from rs_ingest import daily_bars
 from rs_ingest.daily_bars import (
@@ -30,6 +33,7 @@ from rs_ingest.daily_bars import (
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.sessions import bars_stop_time
 from rs_persistence import (
+    CandidateRepository,
     DailyBarRepository,
     DailyBarRow,
     PopularityRepository,
@@ -829,6 +833,24 @@ async def test_triggered_tickers_agree_with_the_rule_replay(session_factory):
     got = await triggered_tickers(session_factory, NOW)
 
     assert got == {event.ticker for event in popularity_surge.replay(history)} == {"AAA", "LATE"}
+
+
+async def test_triggered_tickers_takes_volume_surges_from_what_is_stored(session_factory):
+    async with session_factory() as s:
+        await CandidateRepository(s).insert(
+            Candidate(
+                trigger=VOLUME_SURGE,
+                rule_version="1",
+                symbol="LOUD",
+                hit_at=NOW,
+                inputs={"fired": ["unusual_volume"]},
+                verdict=Verdict.WITHHELD,
+                decided_at=NOW,
+            )
+        )
+        await s.commit()
+
+    assert await triggered_tickers(session_factory, NOW) == {"LOUD"}
 
 
 async def test_triggered_tickers_is_empty_with_no_history(session_factory):

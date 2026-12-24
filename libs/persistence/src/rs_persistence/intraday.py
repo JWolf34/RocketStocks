@@ -1,8 +1,8 @@
 """intraday_reading, intraday_poll and intraday_backfill: the 15-minute readings, the record
 of each poll and of each stock's backfill."""
 
-from collections.abc import Iterable, Mapping
-from datetime import datetime
+from collections.abc import Collection, Iterable, Mapping
+from datetime import UTC, datetime
 
 from sqlalchemy import Double, Text, bindparam, exists, func, insert, select
 from sqlalchemy.dialects.postgresql import ARRAY, TIMESTAMP
@@ -54,6 +54,26 @@ class IntradayRepository:
         """Whether any stock has a reading with a mark in [start, end)."""
         row = IntradayReadingRow
         return bool(await self._session.scalar(select(exists().where(row.polled_at >= start, row.polled_at < end))))
+
+    async def earliest_reading_at(self) -> datetime | None:
+        """The mark of the oldest stored reading of any stock, None with none stored."""
+        return await self._session.scalar(select(func.min(IntradayReadingRow.polled_at)))
+
+    async def prices_at(self, symbols: Collection[str], marks: Collection[datetime]) -> dict[tuple[str, datetime], float]:
+        """The price of each of `symbols` at each of `marks` it has a reading for."""
+        if not symbols or not marks:
+            return {}
+        row = IntradayReadingRow
+        found = await self._session.execute(
+            select(row.symbol, row.polled_at, row.price).where(
+                row.symbol.in_(symbols),
+                row.polled_at.in_(marks),
+                # The range lets the hypertable skip every other chunk.
+                row.polled_at >= min(marks),
+                row.polled_at <= max(marks),
+            )
+        )
+        return {(symbol, mark.astimezone(UTC)): price for symbol, mark, price in found}
 
     async def readings_of(self, symbol: str, start: datetime, end: datetime) -> list[IntradayReading]:
         """One stock's readings with a mark in [start, end), oldest first."""

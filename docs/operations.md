@@ -652,6 +652,32 @@ Count today's hits:
 psql -c "SELECT hit_at AT TIME ZONE 'America/New_York' AS mark, count(*), count(*) FILTER (WHERE inputs->'fired' ? 'price_move') AS price_moves, count(strength) AS ranked FROM candidate WHERE trigger = 'volume_surge' AND day = (now() AT TIME ZONE 'America/New_York')::date GROUP BY 1 ORDER BY 1"
 ```
 
+### Volume surge Track records and the launch test
+
+The nightly Outcomes job measures Volume surge's cases after Popularity's, over a replay of the rule on every stored reading merged with the candidates the live job stored.
+It keeps one Track record for volume only and one for volume with a price move (`track_record.kind`, `volume_only` or `price_move`; Popularity's is empty).
+A case's kind is that of the hit whose Alert posted, or of the day's first hit when none did.
+A reply never times a case: a hit announced only as a reply on the other Trigger's Alert leaves the case at the day's first hit.
+Each row also holds the rest of the day: from the first reading after the case to that day's last, less SPY's (`rest_of_day_cases`, `rest_of_day_median_excess`, `rest_of_day_share_beating`).
+The job judges by the price, dollar volume and start settings above, so a changed one reaches the Track record at the next run.
+The two posting settings do not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so they can change those: with volume only withheld, a later price move that posts makes it a price-move case.
+
+The launch test says whether each kind is worth posting.
+Run it after the backfill has finished, outside the evening sweep and market hours (it reads every stored reading and takes minutes).
+It reads only, and names no stock, so its output can be pasted into an issue.
+
+1. Settle the multiples first, on hit counts alone:
+   ```
+   $COMPOSE exec ingest python -m rs_ingest.tools.volume_launch_test --hits-only
+   ```
+   It prints the stocks hit a session at the rule's multiples (3x the normal volume, 2x the typical move) and at others, and compares judging from 15 and from 30 minutes after the open, with how often a first hit still holds 15 minutes later.
+   Stocks are counted by the kind of their first hit; `any move` counts every stock with a price move that day.
+   The multiples are in `rs_analysis/volume_surge.py`; changing one bumps `RULE_VERSION`.
+2. Then run it without `--hits-only`.
+   It adds, per kind and for 1, 5 and 20 sessions, the share of cases that moved 2x the stock's typical move or more, the same stocks' ordinary share, and the 95% interval of the difference, resampled by day.
+   A kind passes when the interval is wholly above zero at one horizon or more; a horizon with fewer than 30 cases, or with cases on one day only, cannot pass.
+   If volume only fails, set `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false`, so only price moves post; if both fail, the milestone stops.
+
 ### Backfill the intraday readings
 
 The backfill fills past readings from Schwab's five-minute bars, about 207 days or roughly 140 sessions, for every listing of the latest Universe and SPY.

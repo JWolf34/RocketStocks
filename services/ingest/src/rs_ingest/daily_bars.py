@@ -40,11 +40,11 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_domain import BENCHMARK, Clock, StoredDailyBar, TradingCalendar
-from rs_ingest.measured_triggers import MEASURED_TRIGGERS
+from rs_domain import BENCHMARK, VOLUME_SURGE, Clock, StoredDailyBar, TradingCalendar
+from rs_ingest.measured_triggers import POPULARITY
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.sessions import last_settled_session
-from rs_persistence import DailyBarRepository, UniverseRepository
+from rs_persistence import CandidateRepository, DailyBarRepository, UniverseRepository
 from rs_sources.schwab import (
     DailyHistory,
     SchwabFailure,
@@ -104,12 +104,12 @@ class DailyBarsReport:
 
 
 async def triggered_tickers(session_factory: async_sessionmaker[AsyncSession], now: datetime) -> set[str]:
-    """Every ticker a measured Trigger ever hit over its stored history."""
-    return {
-        event.ticker
-        for measured_trigger in MEASURED_TRIGGERS
-        async for event in measured_trigger.history(session_factory, now)
-    }
+    """Every ticker a measured Trigger ever hit over its stored history. Volume surge's replay
+    is too heavy for the daemon, so its hits are the stored candidates and measured cases."""
+    popularity = {event.ticker async for event in POPULARITY.history(session_factory, now)}
+    async with session_factory() as session:
+        volume = await CandidateRepository(session).hit_symbols(VOLUME_SURGE)
+    return popularity | volume
 
 
 async def bar_scope(

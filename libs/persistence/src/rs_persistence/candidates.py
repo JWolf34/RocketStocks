@@ -6,12 +6,12 @@ version, stock, hit time) makes a rerun of a boundary a no-op.
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, union
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import Candidate, Verdict
-from rs_persistence.models import CandidateRow
+from rs_persistence.models import CandidateRow, OutcomeRow
 
 # The advisory lock one Trigger holds while its hits are decided and written ("select").
 _SELECTION_LOCK = 0x73656C656374
@@ -99,14 +99,40 @@ class CandidateRepository:
         )
         return [candidate_from_row(row) for row in rows]
 
-    async def first_hits_by_day(self, trigger: str, rule_version: str) -> dict[tuple[str, date], datetime]:
-        """The earliest stored hit of one Trigger version for each stock and Eastern day."""
+    async def first_hits_by_day(
+        self, trigger: str, rule_version: str
+    ) -> dict[tuple[str, date], tuple[datetime, tuple[str, ...]]]:
+        """The earliest stored hit of one Trigger version for each stock and Eastern day:
+        its time and the sub-rules that fired."""
+        row = CandidateRow
         result = await self._session.execute(
-            select(CandidateRow.symbol, CandidateRow.day, func.min(CandidateRow.hit_at))
-            .where(CandidateRow.trigger == trigger, CandidateRow.rule_version == rule_version)
-            .group_by(CandidateRow.symbol, CandidateRow.day)
+            select(row.symbol, row.day, row.hit_at, row.inputs["fired"])
+            .where(row.trigger == trigger, row.rule_version == rule_version)
+            .distinct(row.symbol, row.day)
+            .order_by(row.symbol, row.day, row.hit_at, row.id)
         )
-        return {(symbol, day): first.astimezone(UTC) for symbol, day, first in result}
+        return {(symbol, day): (at.astimezone(UTC), tuple(fired or ())) for symbol, day, at, fired in result}
+
+    async def posted_fired_by_day(self, trigger: str, rule_version: str) -> dict[tuple[str, date], tuple[str, ...]]:
+        """The sub-rules that fired on the hit of one Trigger version that made each stock's
+        Alert (not a reply), by stock and Eastern day."""
+        row = CandidateRow
+        result = await self._session.execute(
+            select(row.symbol, row.day, row.inputs["fired"]).where(
+                row.trigger == trigger, row.rule_version == rule_version, row.verdict == Verdict.POSTED.value
+            )
+        )
+        return {(symbol, day): tuple(fired or ()) for symbol, day, fired in result}
+
+    async def hit_symbols(self, trigger: str) -> set[str]:
+        """Every stock with a stored candidate or a measured Outcome of the Trigger."""
+        found = await self._session.scalars(
+            union(
+                select(CandidateRow.symbol).where(CandidateRow.trigger == trigger),
+                select(OutcomeRow.symbol).where(OutcomeRow.trigger == trigger),
+            )
+        )
+        return set(found)
 
     async def list_announced(self, day: date) -> list[Candidate]:
         """The candidates the Eastern `day` announced (posted Alerts and replies, any
