@@ -592,14 +592,12 @@ async def test_on_a_popularity_alert_a_volume_hit_replies_only_when_it_clears_it
 
     await market.job(settings=POSTING).run()
 
-    alerts = await market.alerts()
-    assert [(a.symbol, a.trigger, a.reply_to is None) for a in alerts] == [
-        ("STILL", POPULARITY_SURGE, True),
-        ("WEAK", POPULARITY_SURGE, True),
-        ("STILL", VOLUME_SURGE, False),
-    ]
-    assert alerts[2].reply_to == alerts[0].id
-    reply = EscalationPayload.model_validate(alerts[2].payload)
+    # The poll writes its two Alerts at once, so their order is not fixed.
+    alerts = {(a.symbol, a.trigger): a for a in await market.alerts()}
+    assert sorted(alerts) == [("STILL", POPULARITY_SURGE), ("STILL", VOLUME_SURGE), ("WEAK", POPULARITY_SURGE)]
+    answered = alerts["STILL", VOLUME_SURGE]
+    assert answered.reply_to == alerts["STILL", POPULARITY_SURGE].id
+    reply = EscalationPayload.model_validate(answered.payload)
     assert reply.first_of_trigger and reply.new_rules == ("unusual_volume",)
     assert (reply.strength_before, reply.strength_after) == (None, None)
     assert reply.figures.trigger == VOLUME_SURGE and reply.figures.volume == 44_500
