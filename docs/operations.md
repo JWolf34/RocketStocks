@@ -702,6 +702,7 @@ Before the first run:
 
 - Ingest runs this version, so the migrations are applied and its calls go through the shared budget.
 - The Schwab sign-in is current, a Universe is stored, and the daily bars are filled: the previous close and the volume scale factor of a backfilled reading come from `daily_bar`, and a stock filled without them keeps both empty.
+- No evening's daily bars pass is under way or still to come for a session that has closed: a session filled before its daily bar is stored gets no factor, and a rerun does not add it.
 
 1. Start it detached, on a day the token has more than a few hours left:
    ```
@@ -742,7 +743,7 @@ What it stores:
 
 Count the backfilled sessions of stocks with no factor, by month:
 ```
-psql -c "SELECT date_trunc('month', polled_at) AS month, count(*) FILTER (WHERE volume_scale IS NULL) AS unscaled, count(*) AS sessions FROM intraday_reading WHERE origin = 'backfilled' AND (polled_at AT TIME ZONE 'America/New_York')::time = '16:00' GROUP BY 1 ORDER BY 1"
+psql -c "SELECT date_trunc('month', day) AS month, count(*) FILTER (WHERE unscaled) AS unscaled, count(*) AS sessions FROM (SELECT symbol, (polled_at AT TIME ZONE 'America/New_York')::date AS day, bool_and(volume_scale IS NULL) AS unscaled FROM intraday_reading WHERE origin = 'backfilled' GROUP BY 1, 2) AS stock_session GROUP BY 1 ORDER BY 1"
 ```
 
 A rerun never changes a stored reading, so it does not add or correct a factor.

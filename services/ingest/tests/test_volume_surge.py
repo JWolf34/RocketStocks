@@ -257,14 +257,24 @@ class Market:
             health=self.health,
         )
 
-    async def history(self, symbol: str, days: int = 10, *, volume: int = HEAVY, scale: float | None = 1.0) -> None:
+    async def history(
+        self,
+        symbol: str,
+        days: int = 10,
+        *,
+        volume: int = HEAVY,
+        scale: float | None = 1.0,
+        market_scale: float | None = 1.0,
+    ) -> None:
         """Backfilled readings at 10:00 of the `days` sessions before MONDAY: each a hit of
         `symbol`, and SPY at every mark of the day."""
         async with self.session_factory() as session:
             repository = IntradayRepository(session)
             for n, day in enumerate([day for day in SESSIONS if day < MONDAY][-days:]):
                 opens = CALENDAR.session_open(day)
-                readings = [backfilled("SPY", opens + timedelta(minutes=15 * k), 100.0, 1) for k in range(1, 27)]
+                readings = [
+                    backfilled("SPY", opens + timedelta(minutes=15 * k), 100.0, 1, market_scale) for k in range(1, 27)
+                ]
                 readings.append(backfilled(symbol, eastern(day, 10, 0), 20.0, volume + 1_000 * n, scale))
                 await repository.insert_readings(readings)
             await session.commit()
@@ -521,6 +531,23 @@ async def test_live_and_backfilled_readings_are_ranked_together_by_the_scaled_vo
 
     assert (await market.candidates())["STILL", TEN].strength == strength
     assert bool(notices) is failing
+
+
+async def test_days_that_could_not_be_scaled_are_not_days_without_hits(market, notices):
+    await market.stock("STILL")
+    await market.universe()
+    # Ten days with readings, but none of a day that could be scaled: nothing to rank against.
+    await market.history("STILL", scale=None, market_scale=None)
+    market.schwab.market = {"STILL": quoted(volume=44_500)}
+    await market.poll()
+
+    await market.job().run()
+
+    assert (await market.candidates())["STILL", TEN].strength is None
+    assert notices == [
+        "Volume surge ranking is failing (0 day(s) of Volume surge to rank against, need at least 7). "
+        "See the ingest logs."
+    ]
 
 
 async def test_a_backfilled_reading_is_judged_by_its_scaled_volume_or_not_at_all(market):

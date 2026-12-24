@@ -129,8 +129,6 @@ def basis_gap(
     before the reading's session, None without any."""
     if reading.suspected_split:
         return Missing.SUSPECTED_SPLIT
-    if reading.judged_volume is None:
-        return Missing.NO_SCALE_FACTOR
     # Without its own previous close nothing says which basis the reading is on.
     if reading.previous_close is None or not usable(reading.previous_close):
         return Missing.NO_PREVIOUS_CLOSE
@@ -138,9 +136,9 @@ def basis_gap(
         (latest_close, OLDER_CLOSE_WITHIN) if previous_close is None else (previous_close, SAME_CLOSE_WITHIN)
     )
     # No stored close means no bars, so there is no normal to compare with either.
-    if stored is None:
-        return None
-    return Missing.SUSPECTED_SPLIT if further_apart(reading.previous_close, stored, within) else None
+    if stored is not None and further_apart(reading.previous_close, stored, within):
+        return Missing.SUSPECTED_SPLIT
+    return Missing.NO_SCALE_FACTOR if reading.judged_volume is None else None
 
 
 def volume_today(

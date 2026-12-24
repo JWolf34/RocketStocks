@@ -153,7 +153,7 @@ async def replay(
         async with session_factory() as session:
             readings = IntradayRepository(session)
             for day in days:
-                if await readings.has_readings(eastern_day_start(day), eastern_day_start(day + timedelta(days=1))):
+                if await readings.has_judged_readings(eastern_day_start(day), eastern_day_start(day + timedelta(days=1))):
                     sessions.append(day)
         for hit in found:
             inputs = hit.inputs

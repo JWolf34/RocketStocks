@@ -245,3 +245,8 @@ def test_a_stock_under_a_million_dollars_a_day_takes_the_small_stock_curve_when_
 
     assert given.normal == pytest.approx(volume * share)
     assert today(reading(), stock).normal == pytest.approx(volume * 0.6)
+
+
+def test_a_split_is_named_over_a_missing_factor():
+    result = today(backfilled(previous_close=40.0), bars(30))
+    assert result.normal == Gap(Missing.SUSPECTED_SPLIT)

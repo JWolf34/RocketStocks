@@ -4,7 +4,7 @@ of each poll and of each stock's backfill."""
 from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime
 
-from sqlalchemy import Double, Text, bindparam, case, exists, func, insert, select
+from sqlalchemy import Double, Text, bindparam, case, exists, func, insert, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY, TIMESTAMP
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,10 +50,14 @@ class IntradayRepository:
         )
         return set(polled)
 
-    async def has_readings(self, start: datetime, end: datetime) -> bool:
-        """Whether any stock has a reading with a mark in [start, end)."""
+    async def has_judged_readings(self, start: datetime, end: datetime) -> bool:
+        """Whether any stock has a reading with a mark in [start, end) that can be judged:
+        live, or backfilled with a scale factor."""
         row = IntradayReadingRow
-        return bool(await self._session.scalar(select(exists().where(row.polled_at >= start, row.polled_at < end))))
+        judged = or_(row.origin == ReadingOrigin.LIVE, row.volume_scale.is_not(None))
+        return bool(
+            await self._session.scalar(select(exists().where(row.polled_at >= start, row.polled_at < end, judged)))
+        )
 
     async def earliest_reading_at(self) -> datetime | None:
         """The mark of the oldest stored reading of any stock, None with none stored."""
