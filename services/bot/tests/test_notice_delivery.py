@@ -204,7 +204,7 @@ async def test_a_closed_position_is_sent_with_the_price_and_its_moment(session_f
         (
             PLAYER,
             "GONE is no longer listed, so your 1 share was closed at $0.5000, its last stored price "
-            f"(as of <t:{unix}:f> (<t:{unix}:R>)). You received $0.50 in cash. Your waiting trades in GONE were cancelled.",
+            f"(as of <t:{unix}:f> (<t:{unix}:R>)). You received $0.50 in cash. Any trade you had waiting in GONE was cancelled.",
         )
     ]
 

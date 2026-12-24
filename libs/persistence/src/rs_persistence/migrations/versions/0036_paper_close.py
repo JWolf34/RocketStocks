@@ -32,4 +32,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # A release without closed positions cannot read their notices.
+    op.execute("DELETE FROM paper_notice WHERE kind IN ('position_closed', 'waiting_not_listed')")
     op.drop_table("paper_close")

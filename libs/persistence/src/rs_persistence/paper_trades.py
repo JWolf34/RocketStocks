@@ -193,13 +193,6 @@ class PaperTradeRepository:
     async def cancel_waiting(self, request_id: int, settled_at: datetime) -> bool:
         return await self._settle(request_id, TradeState.CANCELLED, settled_at, leaving=(TradeState.WAITING,))
 
-    async def fills(self, player_id: int) -> list[PaperFill]:
-        """A player's fills in the order they were made."""
-        rows = await self._session.scalars(
-            select(PaperFillRow).where(PaperFillRow.player_id == player_id).order_by(PaperFillRow.id)
-        )
-        return [fill_from_row(row) for row in rows]
-
     async def close_position(self, closed: ClosedPosition) -> None:
         self._session.add(PaperCloseRow(**closed.model_dump()))
         await self._session.flush()

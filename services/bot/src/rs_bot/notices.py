@@ -25,7 +25,7 @@ def _closed_position(facts: NoticeFacts, symbol: str) -> str:
         f"You received {cents(facts.price * facts.shares, ROUND_FLOOR)} in cash."
     )
     if facts.waiting_cancelled:
-        text += f" Your waiting trades in {symbol} were cancelled."
+        text += f" Any trade you had waiting in {symbol} was cancelled."
     return text
 
 

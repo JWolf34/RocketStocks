@@ -174,7 +174,7 @@ class Desk:
 
     async def fills(self, player: int = ALEX):
         async with self.session_factory() as session:
-            return await PaperTradeRepository(session).fills(player)
+            return await PaperTradeRepository(session).record(player)
 
     async def all_fills(self) -> int:
         async with self.session_factory() as session:
@@ -1003,6 +1003,19 @@ async def test_a_held_stock_that_is_not_listed_cannot_be_traded_before_it_is_clo
 
     refused(await desk.sell("AAA", None), TradeRefusal.UNKNOWN_STOCK)
     refused(await desk.buy("AAA", 1), TradeRefusal.UNKNOWN_STOCK)
+
+
+async def test_a_waiting_trade_whose_stock_drops_out_of_the_listings_does_not_fill(desk):
+    await evening(desk)
+    gone = await desk.buy("AAA", 2)
+    listed = await desk.buy("BBB", 1)
+    await list_stocks(desk.session_factory, "BBB", "SPY", day=MONDAY - timedelta(days=1))
+
+    await open_at(desk)
+
+    assert await states(desk, gone, listed) == [TradeState.CANCELLED, TradeState.FILLED]
+    cancelled = (await notices(desk))[0]
+    assert (cancelled.kind, cancelled.symbol) == (NoticeKind.WAITING_NOT_LISTED, "AAA")
 
 
 async def test_waiting_trades_on_a_closed_stock_are_cancelled(desk):

@@ -686,7 +686,7 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         trades = PaperTradeRepository(s)
         assert [r.id for r in await trades.open_requests()] == [request_id]
         assert await trades.lock_open(request_id)
-        assert await trades.fills(42) == []
+        assert await trades.record(42) == []
         fill = PaperFill(
             request_id=request_id, player_id=42, symbol="AAA", side=TradeSide.BUY, shares=1,
             price=Decimal("1.5"), traded_at=NOW, filled_at=NOW,
