@@ -54,10 +54,19 @@ It is an experiment, kept small, and it is removed if friends stop using it.
 - Waiting trades are listed in `/trade positions`, where the player can cancel them until they fill.
 
 ### Splits
-- Each quote for a fill, and each intraday reading of a held stock, is checked for a split since the last stored daily close: Schwab's previous close no longer matches ours. If Schwab does not adjust that previous close on the morning of a split, the check is a price change close to a split ratio instead, which will sometimes hold a stock that really doubled or halved.
-- A position under suspicion is **on hold** for the day: it cannot be traded, keeps its last good value and says why. Waiting trades on that stock are held too.
-- That evening the daily bars job, which already compares Schwab's history with ours, settles it. It does held stocks right after SPY. For a split it corrects the shares and the purchase price; otherwise it releases the hold unchanged. A price adjustment that is not a split (a spin-off) is ignored, as dividends are.
-- A part-share left by a reverse split is paid out in cash. A waiting trade's shares are corrected and rounded down; if none are left it is cancelled.
+- Each quote for a fill, and each intraday reading of a held stock or of SPY, is checked against the close stored for the session before, for two signs of a split. Either one puts the stock **on hold**:
+  - Schwab's previous close differs from that close by about a split ratio (within 5 percent of any whole number either way, or of 3-for-2). A smaller difference is no sign: the evening corrects nothing else, and how closely the two sources agree has not been measured.
+  - The price differs from that close by about a whole-number ratio (within 5 percent, either way). This is for the case that Schwab does not correct its previous close on the morning of a split. 3-for-2 is left out: real moves of a half or a third are common and such splits are rare.
+- Which of the two Schwab's behaviour calls for has not been measured, so both are checked; the second can be dropped if the check after launch (#262) shows it is not needed. It will sometimes hold a stock that really doubled or halved.
+- A split the morning misses, such as a 3-for-2 with an uncorrected previous close, is put right that evening from the split day on, sales included.
+- With no close stored for the session before (a new listing, a missing bar), nothing is checked: a different previous close is then no sign of a split.
+- A stock on hold cannot be traded, by anyone, keeps its value at that last good close and says why. Waiting trades on it are held too: they neither fill nor are cancelled at the close. A player can still cancel one.
+- That evening the daily bars job, which already compares Schwab's history with ours, settles it. It does held stocks right after SPY. For a split (any whole number either way, or 3-for-2) it corrects the shares and the purchase price; otherwise it releases the hold unchanged. A price adjustment that is not a split (a spin-off) is ignored, as dividends are. A split it finds in a stock that was never on hold is corrected the same way.
+- Only what was held before the split is corrected; a fill made on the split day or later is already at the new price. SPY's starting price is corrected for every account.
+- A part-share left by a split is paid out in cash, at what one new share was worth at the close before it. A waiting trade placed before the stock first traded at the new shares (the open of the split day) has its shares corrected and rounded down, and a buy sets aside that much less cash; if none are left it is cancelled. Held waiting trades then wait for the next open.
+- A player a split changes anything for gets one direct message about it, and positions lists it.
+- The correction, the bars it is worked out from and the end of the hold are committed together.
+- A held stock that leaves the listings while on hold is closed at its last good close.
 - A position still on hold after two evenings sends an Ops ping.
 
 ### Halts, delistings and ticker changes
@@ -110,6 +119,6 @@ Shorting (a planned follow-up, once friends play); limit and stop orders; fracti
 
 ## Further notes
 - **First check, before anything is built on it:** whether Schwab's quotes on John's account are real-time, and whether they carry the time of the last trade. If they are delayed, a player with a live quote could trade on a known price, so the fill rule goes back to John.
-- **Second check, on portainer:** whether Schwab's previous close is already adjusted on the morning of a split. Live readings stored by milestone 5 answer it as soon as they cover a split.
+- **Second check, after launch (#262):** whether Schwab's previous close is already adjusted on the morning of a split. Neither behaviour has been measured and the build does not wait for it: a hold is raised on either sign (see "Splits"). Live readings stored by milestone 5 answer it as soon as they cover a split; `docs/operations.md` says how.
 - It needs milestone 5's readings running on portainer. Nothing else blocks it.
 - v1's paper trading had 4 trades by one user, with pending orders, snapshots, a weekly roundup and awards.

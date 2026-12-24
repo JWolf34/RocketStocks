@@ -29,6 +29,24 @@ def _closed_position(facts: NoticeFacts, symbol: str) -> str:
     return text
 
 
+def _split(facts: NoticeFacts, symbol: str) -> str:
+    """A split's one message: what was held, then each waiting trade it changed."""
+    assert facts.new_shares is not None and facts.old_shares is not None  # every split's notice
+    text = f"{symbol} split {facts.new_shares}-for-{facts.old_shares}."
+    if facts.shares is not None:
+        assert facts.shares_after is not None
+        text += f" Your {share_count(facts.shares)} became {share_count(facts.shares_after)}."
+    if facts.cash is not None:
+        text += f" You received {cents(facts.cash, ROUND_FLOOR)} in cash for the part share."
+    for trade in facts.waiting:
+        name = f"Your waiting {trade_name(trade.side, trade.shares, symbol)}"
+        if trade.shares_after:
+            text += f" {name} is now for {share_count(trade.shares_after)}."
+        else:
+            text += f" {name} was cancelled: no whole share is left of it."
+    return text
+
+
 def notice_text(notice: PaperNotice) -> str:
     facts, symbol = notice.facts, notice.symbol
     match notice.kind:
@@ -51,5 +69,7 @@ def notice_text(notice: PaperNotice) -> str:
             return f"{_waiting_trade(facts, symbol)} was cancelled: {symbol} is no longer listed."
         case NoticeKind.POSITION_CLOSED:
             return _closed_position(facts, symbol)
+        case NoticeKind.SPLIT:
+            return _split(facts, symbol)
         case NoticeKind.WAITING_NO_PRICE:
             return f"{_waiting_trade(facts, symbol)} was cancelled: there was no price for {symbol} before the market closed."

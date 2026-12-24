@@ -1,5 +1,5 @@
-"""The account maths of paper trading: an account worked out from its record of fills and
-closed positions.
+"""The account maths of paper trading: an account worked out from its record of fills, splits
+and closed positions.
 
 Money is exact: every amount is a Decimal, and no cash is ever rounded.
 """
@@ -17,7 +17,9 @@ from rs_domain import (
     ClosedPosition,
     IntradayReading,
     PaperFill,
+    PaperSplit,
     PaperTradeRequest,
+    SplitHold,
     StoredDailyBar,
     TradeSide,
     eastern_day,
@@ -36,6 +38,7 @@ class Holding:
 class Account:
     cash: Decimal
     holdings: Mapping[str, Holding]
+    spy_start: Decimal | None = None  # SPY's price as the account opened, restated for its splits
 
     def shares_of(self, symbol: str) -> int:
         holding = self.holdings.get(symbol)
@@ -43,31 +46,58 @@ class Account:
 
 
 def rebuild_account(record: Iterable[AccountEvent]) -> Account:
-    """The account after `record`, its fills and closed positions in the order they were
-    made; with none, the starting cash and nothing held."""
+    """The account after `record`, its events in the order they were made; with none, the
+    starting cash and nothing held."""
     cash = STARTING_CASH
     holdings: dict[str, Holding] = {}
+    spy_start = None
+    opened = False
     for event in record:
+        if isinstance(event, PaperSplit):
+            if event.symbol == BENCHMARK and spy_start is not None:
+                spy_start = event.restate(spy_start)
+            if (before := holdings.pop(event.symbol, None)) is not None:
+                shares, part_share_cash = event.convert(before.shares)
+                cash += part_share_cash
+                if shares:
+                    holdings[event.symbol] = Holding(shares, event.restate(before.average_price))
+            continue
         held = holdings.get(event.symbol, Holding(0, Decimal(0)))
-        amount = event.price * event.shares
-        # A closed position pays out as a sale of it would.
-        if isinstance(event, PaperFill) and event.side is TradeSide.BUY:
+        if isinstance(event, ClosedPosition):
+            # It pays out as a sale would, and nothing of the position is left.
+            cash += event.price * event.shares
+            holdings.pop(event.symbol, None)
+            continue
+        # Only the fill that opens the account is compared with SPY.
+        if not opened:
+            spy_start, opened = event.spy_price, True
+        if event.side is TradeSide.BUY:
+            amount = event.price * event.shares
             cash -= amount
             shares = held.shares + event.shares
             holdings[event.symbol] = Holding(shares, (held.average_price * held.shares + amount) / shares)
         else:
-            cash += amount
-            shares = held.shares - event.shares
+            # A sale made at a split's new price before the holding was corrected can be of more
+            # shares than the correction leaves. It pays for those left and no more.
+            sold = min(event.shares, held.shares)
+            cash += event.price * sold
+            shares = held.shares - sold
             if shares:
                 holdings[event.symbol] = Holding(shares, held.average_price)
             else:
-                del holdings[event.symbol]
-    return Account(cash, holdings)
+                holdings.pop(event.symbol, None)
+    return Account(cash, holdings, spy_start)
 
 
 def latest_fills(record: Iterable[AccountEvent]) -> dict[str, PaperFill]:
-    """The last fill of each stock in `record`."""
-    return {event.symbol: event for event in record if not isinstance(event, ClosedPosition)}
+    """The last fill of each stock in `record`, its price restated for any split since."""
+    latest: dict[str, PaperFill] = {}
+    for event in record:
+        if isinstance(event, PaperFill):
+            latest[event.symbol] = event
+        elif isinstance(event, PaperSplit) and (fill := latest.get(event.symbol)) is not None:
+            latest[event.symbol] = fill.model_copy(update={"price": event.restate(fill.price)})
+    return latest
 
 
 def cash_set_aside(waiting: Iterable[PaperTradeRequest]) -> Decimal:
@@ -111,6 +141,7 @@ class HeldPrice:
     at: datetime | None
     old: bool = False  # from an earlier session than the market's latest
     unstored: bool = False  # no reading or daily close of the stock is stored
+    on_hold: bool = False  # the stock may have split, so this is its last good price
 
 
 def market_price(reading: IntradayReading | None, close: StoredDailyBar | None) -> HeldPrice | None:
@@ -141,6 +172,25 @@ def held_price(
         held = HeldPrice(fill.price, PriceSource.FILL, eastern_day(fill.traded_at), fill.traded_at)
     old = market_day is not None and held.day < market_day
     return replace(held, old=old, unstored=market is None)
+
+
+def good_price(hold: SplitHold, market_day: date | None = None) -> HeldPrice:
+    """What a stock on hold is valued at: its close before the suspicion."""
+    old = market_day is not None and hold.price_day < market_day
+    return HeldPrice(hold.price, PriceSource.CLOSE, hold.price_day, None, old=old, on_hold=True)
+
+
+def _priced(
+    fill: PaperFill,
+    readings: Mapping[str, IntradayReading],
+    closes: Mapping[str, StoredDailyBar],
+    market_day: date | None,
+    holds: Mapping[str, SplitHold],
+) -> HeldPrice:
+    """The price of `fill`'s stock: while it is on hold, the last good one."""
+    if (hold := holds.get(fill.symbol)) is not None:
+        return good_price(hold, market_day)
+    return held_price(fill, readings.get(fill.symbol), closes.get(fill.symbol), market_day)
 
 
 def price_age(price: HeldPrice) -> tuple[date, time]:
@@ -176,6 +226,7 @@ class ValuedAccount:
     cash: Decimal
     value: Decimal
     holdings: tuple[ValuedHolding, ...]
+    spy_start: Decimal | None = None
 
     @property
     def oldest_price(self) -> HeldPrice | None:
@@ -188,21 +239,22 @@ def value_account(
     readings: Mapping[str, IntradayReading],
     closes: Mapping[str, StoredDailyBar],
     market_day: date | None,
+    holds: Mapping[str, SplitHold],
 ) -> ValuedAccount:
-    """The account after `record`, its fills and closed positions in the order they were
-    made, with each holding at the price `held_price` picks for it."""
+    """The account after `record`, its events in the order they were made, with each holding at
+    the price `held_price` picks for it, or a stock in `holds` at its last good price."""
     account = rebuild_account(record)
     latest = latest_fills(record)
     prices = {
-        symbol: held_price(latest[symbol], readings.get(symbol), closes.get(symbol), market_day)
-        for symbol in account.holdings
+        symbol: _priced(latest[symbol], readings, closes, market_day, holds) for symbol in account.holdings
     }
     holdings = [
         ValuedHolding(symbol, holding.shares, holding.average_price, prices[symbol])
         for symbol, holding in account.holdings.items()
     ]
     value = account_value(account, {symbol: price.amount for symbol, price in prices.items()})
-    return ValuedAccount(account.cash, value, tuple(sorted(holdings, key=lambda h: (-h.value, h.symbol))))
+    ordered = tuple(sorted(holdings, key=lambda h: (-h.value, h.symbol)))
+    return ValuedAccount(account.cash, value, ordered, account.spy_start)
 
 
 @dataclass(frozen=True)
@@ -220,11 +272,12 @@ def against_spy(
     readings: Mapping[str, IntradayReading],
     closes: Mapping[str, StoredDailyBar],
     market_day: date | None,
+    holds: Mapping[str, SplitHold],
 ) -> SpyComparison | None:
     """`account` against SPY from `first_fill`, the one that opened it, with SPY priced as a
     holding is; None when SPY's price is missing: that fill stored none, or no reading or daily
     close of SPY is stored."""
-    start = first_fill.spy_price
+    start = account.spy_start
     if start is None:
         return None
     # SPY's price at the opening stands where a holding's own fill would. It was quoted as the
@@ -232,7 +285,7 @@ def against_spy(
     opening = first_fill.model_copy(
         update={"symbol": BENCHMARK, "price": start, "traded_at": first_fill.filled_at}
     )
-    price = held_price(opening, readings.get(BENCHMARK), closes.get(BENCHMARK), market_day)
+    price = _priced(opening, readings, closes, market_day, holds)
     if price.unstored:
         return None
     return SpyComparison(account_return(account.value) - (price.amount / start - 1), price)

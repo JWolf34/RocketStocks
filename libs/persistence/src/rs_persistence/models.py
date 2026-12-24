@@ -601,6 +601,43 @@ class PaperCloseRow(Base):
     closed_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
 
 
+class PaperSplitRow(Base):
+    """paper_split: a stock's split, part of the record of every account that held it."""
+
+    __tablename__ = "paper_split"
+    __table_args__ = (UniqueConstraint("symbol", "day", name="uq_paper_split_symbol_day"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    symbol: Mapped[str] = mapped_column(Text)
+    day: Mapped[date] = mapped_column(Date)
+    new_shares: Mapped[int] = mapped_column(BigInteger)
+    old_shares: Mapped[int] = mapped_column(BigInteger)
+    price: Mapped[Decimal] = mapped_column(Numeric)
+    recorded_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class PaperHoldRow(Base):
+    """paper_hold: a stock on hold while it may have split, with what raised the suspicion.
+    Rows are kept once released."""
+
+    __tablename__ = "paper_hold"
+    __table_args__ = (
+        Index("uq_paper_hold_open", "symbol", unique=True, postgresql_where=text("released_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    symbol: Mapped[str] = mapped_column(Text)
+    day: Mapped[date] = mapped_column(Date)
+    held_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True))
+    price: Mapped[Decimal] = mapped_column(Numeric)
+    price_day: Mapped[date] = mapped_column(Date)
+    quoted: Mapped[Decimal] = mapped_column(Numeric)
+    previous_close: Mapped[Decimal | None] = mapped_column(Numeric)
+    signs: Mapped[str] = mapped_column(Text)
+    released_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    pinged_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+
+
 class ChannelSettingRow(Base):
     """channel_setting: the channel an admin chose for one kind of post. A plain id, not a
     key: the channel lives in Discord and may be deleted there."""

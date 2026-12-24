@@ -106,6 +106,11 @@ def refused_text(request: PaperTradeRequest) -> str:
             last = "" if facts.traded_at is None else f" It last traded {when(facts.traded_at)}."
             minutes = MAX_TRADE_AGE // timedelta(minutes=1)
             return f"{symbol} has not traded in the last {minutes} minutes, so it cannot be traded right now.{last}"
+        case TradeRefusal.ON_HOLD:
+            return (
+                f"{symbol} is on hold: its price looks like it may reflect a stock split, so it cannot be traded "
+                "until that is settled, usually the same evening."
+            )
         case TradeRefusal.NOT_TRADED_TODAY:
             return f"{symbol} has not traded since the market opened, so it cannot be traded yet."
         case TradeRefusal.SCHWAB_FAILING:

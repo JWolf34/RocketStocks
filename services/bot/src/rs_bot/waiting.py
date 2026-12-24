@@ -36,10 +36,11 @@ def set_aside_text(trade: PaperTradeRequest) -> str:
     return f"{cents(trade.set_aside, ROUND_CEILING)} set aside"
 
 
-def waiting_line(trade: PaperTradeRequest) -> str:
+def waiting_line(trade: PaperTradeRequest, on_hold: bool) -> str:
     assert trade.shares is not None and trade.opens_at is not None
     name = trade_name(trade.side, trade.shares, trade.symbol)
-    return f"{name[0].upper()}{name[1:]} · {set_aside_text(trade)} · for the open {when(trade.opens_at)}"
+    awaits = f"on hold, {trade.symbol} may have split" if on_hold else f"for the open {when(trade.opens_at)}"
+    return f"{name[0].upper()}{name[1:]} · {set_aside_text(trade)} · {awaits}"
 
 
 def waiting_answer(trade: PaperTradeRequest) -> str:

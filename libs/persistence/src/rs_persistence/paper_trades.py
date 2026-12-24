@@ -1,5 +1,6 @@
 """paper_trade_request, paper_fill and paper_close: the bot's requests to trade, what ingest
-made of them, and the positions it closed. Fills and closes are each account's record.
+made of them, and the positions it closed. Fills and closes, with the splits of their stocks,
+are each account's record.
 
 A request is settled once: every transition names the states it may leave, so a stale or
 repeated call is a no-op returning False. Ingest and the bot can both move a request, and the
@@ -15,6 +16,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import (
+    BENCHMARK,
     AccountEvent,
     ClosedPosition,
     PaperFill,
@@ -23,8 +25,10 @@ from rs_domain import (
     TradeRefusal,
     TradeSide,
     TradeState,
+    happened_at,
 )
 from rs_persistence.models import PaperCloseRow, PaperFillRow, PaperTradeRequestRow
+from rs_persistence.paper_splits import PaperSplitRepository
 
 # Wakes ingest when a trade is asked for; the payload is the request id, and ingest also polls,
 # so a lost NOTIFY only delays it.
@@ -82,10 +86,6 @@ def _close_from_row(row: PaperCloseRow) -> ClosedPosition:
         price_at=_utc(row.price_at),
         closed_at=row.closed_at.astimezone(UTC),
     )
-
-
-def _happened_at(event: AccountEvent) -> datetime:
-    return event.closed_at if isinstance(event, ClosedPosition) else event.filled_at
 
 
 class PaperTradeRepository:
@@ -197,8 +197,26 @@ class PaperTradeRepository:
         self._session.add(PaperCloseRow(**closed.model_dump()))
         await self._session.flush()
 
+    async def resize_waiting(self, request_id: int, shares: int, set_aside: Decimal | None) -> bool:
+        """Change a waiting trade's shares and the cash set aside for it; False when it no
+        longer waits."""
+        return await self._move(request_id, (TradeState.WAITING,), shares=shares, set_aside=set_aside)
+
+    async def defer_waiting(self, symbol: str, before: datetime, opens_at: datetime) -> None:
+        """Let the trades waiting on `symbol` for an open up to `before` wait for `opens_at`."""
+        await self._session.execute(
+            update(PaperTradeRequestRow)
+            .where(
+                PaperTradeRequestRow.symbol == symbol,
+                PaperTradeRequestRow.state == TradeState.WAITING.value,
+                PaperTradeRequestRow.opens_at <= before,
+            )
+            .values(opens_at=opens_at)
+        )
+
     async def record(self, player_id: int) -> list[AccountEvent]:
-        """A player's fills and closed positions, in the order they were made."""
+        """A player's fills and closed positions, with the splits of their stocks and of SPY, in
+        the order they happened."""
         return (await self._records(player_id)).get(player_id, [])
 
     async def records_by_player(self) -> dict[int, list[AccountEvent]]:
@@ -213,12 +231,18 @@ class PaperTradeRepository:
             fills = fills.where(PaperFillRow.player_id == player_id)
         # The closes first: a close follows the fills it closes, so one committed between the
         # two reads is left out whole and never pays for shares not read.
-        closed: list[AccountEvent] = [_close_from_row(row) for row in await self._session.scalars(closes)]
-        filled: list[AccountEvent] = [fill_from_row(row) for row in await self._session.scalars(fills)]
-        records: dict[int, list[AccountEvent]] = {}
-        for event in merge(filled, closed, key=_happened_at):
+        closed: list[PaperFill | ClosedPosition] = [
+            _close_from_row(row) for row in await self._session.scalars(closes)
+        ]
+        filled: list[PaperFill | ClosedPosition] = [
+            fill_from_row(row) for row in await self._session.scalars(fills)
+        ]
+        records: dict[int, list[PaperFill | ClosedPosition]] = {}
+        for event in merge(filled, closed, key=happened_at):
             records.setdefault(event.player_id, []).append(event)
-        return records
+        symbols = {event.symbol for record in records.values() for event in record}
+        splits = await PaperSplitRepository(self._session).splits(symbols | {BENCHMARK}) if symbols else []
+        return {player: list(merge(splits, record, key=happened_at)) for player, record in records.items()}
 
     async def fill_of(self, request_id: int) -> PaperFill | None:
         row = await self._session.scalar(select(PaperFillRow).where(PaperFillRow.request_id == request_id))

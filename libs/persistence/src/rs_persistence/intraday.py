@@ -2,13 +2,13 @@
 of each poll and of each stock's backfill."""
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rs_domain import IntradayBackfill, IntradayPoll, IntradayReading
+from rs_domain import IntradayBackfill, IntradayPoll, IntradayReading, eastern_day
 from rs_persistence._bulk import insert_rows
 from rs_persistence.models import (
     IntradayBackfillRow,
@@ -34,6 +34,15 @@ class IntradayRepository:
             # The backfill stores thousands of rows per stock.
             as_parameters=True,
         )
+
+    async def last_prices_by_day(self, symbol: str, since: datetime) -> dict[date, float]:
+        """The stock's last reading of each Eastern day, from `since` on."""
+        rows = await self._session.execute(
+            select(IntradayReadingRow.polled_at, IntradayReadingRow.price)
+            .where(IntradayReadingRow.symbol == symbol, IntradayReadingRow.polled_at >= since)
+            .order_by(IntradayReadingRow.polled_at)
+        )
+        return {eastern_day(polled_at): price for polled_at, price in rows}
 
     async def record_poll(self, poll: IntradayPoll) -> None:
         await self._session.execute(insert(IntradayPollRow).values(poll.model_dump(mode="python")))

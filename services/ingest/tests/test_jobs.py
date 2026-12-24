@@ -1,6 +1,7 @@
 """The job registry: what register_jobs schedules and how a job reaches Schwab."""
 
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -10,6 +11,7 @@ from rs_domain import (
     EASTERN,
     ChainPass,
     FetchStatus,
+    SplitHold,
     UniverseCounts,
     UniverseListing,
     UniverseSnapshot,
@@ -20,6 +22,7 @@ from rs_ingest.rate_limit import RateLimiter
 from rs_observability import HealthTracker, QuietFailure, SourceFailed
 from rs_persistence import (
     ChainRepository,
+    PaperSplitRepository,
     PopularitySnapshotRow,
     UniverseRepository,
 )
@@ -178,6 +181,22 @@ async def test_a_symbol_schwab_refuses_is_not_a_failure_and_does_not_fail_the_ba
     await job.run()
 
     assert notices == []
+
+
+async def test_the_evening_pings_a_hold_it_did_not_settle_even_when_the_bars_fail(session_factory, notices):
+    # Raised Friday, two sessions before this evening's.
+    hold = SplitHold(symbol="AAA", day=date(2026, 10, 16), price=Decimal(40), price_day=date(2026, 10, 15))
+    async with session_factory() as session:
+        await PaperSplitRepository(session).hold(
+            hold, held_at=EVE.now(), quoted=Decimal(20), previous_close=None, signs="price_ratio"
+        )
+        await session.commit()
+    job = _job(session_factory, "evening_sweep", clock=EVE)  # the recording client fails SPY
+
+    with pytest.raises(QuietFailure):
+        await job.run()
+
+    assert any("AAA has been on hold since" in notice for notice in notices)
 
 
 class FakeClock:

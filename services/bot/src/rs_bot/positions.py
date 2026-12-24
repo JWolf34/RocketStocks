@@ -35,6 +35,7 @@ from rs_bot.waiting import (
 from rs_domain import Clock, PaperFill, PaperNotice, PaperTradeRequest, PaperView
 from rs_persistence import (
     PaperNoticeRepository,
+    PaperSplitRepository,
     PaperTradeRepository,
     PaperViewRepository,
 )
@@ -63,6 +64,7 @@ class Positions:
     account: ValuedAccount
     waiting: list[PaperTradeRequest]  # in the order placed
     changes: list[PaperNotice]  # the newest first
+    on_hold: frozenset[str] = frozenset()  # the stocks that may have split
 
 
 async def record_view(
@@ -92,7 +94,10 @@ def _as_of(price: HeldPrice) -> str:
 
 
 def _price_time(price: HeldPrice) -> str:
-    """A holding's As-of line, saying when the price is the player's own, old or the only one."""
+    """A holding's As-of line, saying when the price is the player's own, old or the only one,
+    or why the stock is on hold."""
+    if price.on_hold:
+        return f"On hold, it may have split: it cannot be traded and keeps its value at the {_as_of(price)}"
     text = _as_of(price) if price.at is None else f"as of {_as_of(price)}"
     if price.source is PriceSource.FILL:
         text = f"your fill price, {text}"
@@ -150,7 +155,8 @@ def positions_embeds(positions: Positions) -> list[discord.Embed]:
         for holding in page:
             name, value = _holding_field(holding)
             embeds[-1].add_field(name=name, value=value, inline=False)
-    embeds += _listed("Waiting trades", [waiting_line(trade) for trade in positions.waiting])
+    waiting = [waiting_line(trade, trade.symbol in positions.on_hold) for trade in positions.waiting]
+    embeds += _listed("Waiting trades", waiting)
     changes = [f"{when(change.happened_at)}: {notice_text(change)}" for change in positions.changes]
     embeds += _listed("Last 7 days", changes)
     return embeds
@@ -202,6 +208,9 @@ class PositionsCommand:
         """The player's positions at the latest prices, or None when there is nothing to show."""
         async with self._session_factory() as session:
             trades = PaperTradeRepository(session)
+            # Before the record, so a split that ends a hold meanwhile is never missing from it
+            # while the hold is still read.
+            holds = await PaperSplitRepository(session).holds()
             # Waiting first, then dropping those the record shows as filled since: a trade that
             # fills between the reads is neither lost nor counted twice.
             waiting = await trades.waiting_trades(player_id)
@@ -212,8 +221,8 @@ class PositionsCommand:
             if not (record or waiting or changes):
                 return None
             prices = await latest_prices(session, rebuild_account(record).holdings.keys())
-        account = value_account(record, prices.readings, prices.closes, prices.market_day)
-        return Positions(account, waiting, changes)
+        account = value_account(record, prices.readings, prices.closes, prices.market_day, holds)
+        return Positions(account, waiting, changes, frozenset(holds))
 
     async def _offer_cancel(self, interaction: discord.Interaction, waiting: list[PaperTradeRequest]) -> None:
         """Sends the cancel menus on a message of their own, which sharing leaves in place."""

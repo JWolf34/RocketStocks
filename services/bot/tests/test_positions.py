@@ -37,6 +37,8 @@ from rs_domain import (
     NoticeKind,
     PaperFill,
     ReadingOrigin,
+    SplitHold,
+    SplitTrade,
     StoredDailyBar,
     TradeSide,
     TradeState,
@@ -45,6 +47,7 @@ from rs_persistence import (
     DailyBarRepository,
     IntradayRepository,
     PaperNoticeRepository,
+    PaperSplitRepository,
     PaperTradeRepository,
     PaperViewRow,
 )
@@ -646,3 +649,46 @@ async def test_a_closed_position_is_cash_and_is_listed_among_the_changes(session
         "GONE is no longer listed, so your 10 shares were closed at $25.50, its last stored price "
         "(close of Thu Jul 2). You received $255.00 in cash."
     ) in sent[-1]["embed"].description
+
+
+async def on_hold(session_factory, symbol: str, price: str) -> None:
+    async with session_factory() as session:
+        hold = SplitHold(symbol=symbol, day=MONDAY, price=Decimal(price), price_day=THURSDAY)
+        await PaperSplitRepository(session).hold(
+            hold, held_at=FILLED_AT, quoted=Decimal(1), previous_close=None, signs="price_ratio"
+        )
+        await session.commit()
+
+
+async def test_a_holding_on_hold_keeps_its_last_good_value_and_says_why(session_factory):
+    await filled(session_factory, "AAA", 10, "20")
+    await polled(session_factory, MARK, AAA=10.0)
+    await on_hold(session_factory, "AAA", "22")
+    await waits(session_factory, "AAA", 4, side=TradeSide.SELL)
+
+    [summary, waiting, *_] = await positions(session_factory)
+
+    [holding] = fields(summary).values()
+    assert "Value $220.00" in holding[0]
+    assert holding[-1].startswith("On hold, it may have split: it cannot be traded")
+    assert "on hold, AAA may have split" in waiting["embed"].description
+
+
+async def test_a_split_is_listed_among_the_changes_as_one_message(session_factory):
+    await filled(session_factory, "AAA", 25, "2")
+    waiting = (
+        SplitTrade(side=TradeSide.BUY, shares=30, shares_after=3),
+        SplitTrade(side=TradeSide.SELL, shares=5, shares_after=0),
+    )
+    await noticed(
+        session_factory, NoticeKind.SPLIT, "AAA", FILLED_AT,
+        shares=25, shares_after=2, new_shares=1, old_shares=10, cash=Decimal("10.5"), waiting=waiting,
+    )
+
+    changes = (await positions(session_factory))[-1]["embed"].description
+
+    assert changes.endswith(
+        "AAA split 1-for-10. Your 25 shares became 2 shares. You received $10.50 in cash for the part share."
+        " Your waiting buy of 30 AAA is now for 3 shares."
+        " Your waiting sell of 5 AAA was cancelled: no whole share is left of it."
+    )
