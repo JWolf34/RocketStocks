@@ -1,0 +1,398 @@
+"""Part of the rendering layer, beside `render`: what paper trading says in Discord.
+
+The answers to `/trade`, the line posted for a fill, positions, the Leaderboard and what happened
+to an account without the player asking (the direct message and the line in positions read the
+same). Commands, menus, views and delivery workers only send what is composed here.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from itertools import batched
+
+import discord
+
+from rs_analysis.paper import (
+    HeldPrice,
+    PriceSource,
+    SpyComparison,
+    ValuedAccount,
+    ValuedHolding,
+    account_return,
+    cash_set_aside,
+    price_age,
+)
+from rs_bot.render import (
+    cents,
+    clip,
+    day_text,
+    dollars,
+    eastern_time,
+    share_count,
+    when,
+)
+from rs_bot.tickers import NOT_TRACKED
+from rs_domain import (
+    MAX_TRADE_AGE,
+    NoticeFacts,
+    NoticeKind,
+    PaperFill,
+    PaperNotice,
+    PaperTradeRequest,
+    TradeRefusal,
+    TradeSide,
+)
+
+# A message takes 25 fields and 6,000 characters; this many holdings stay well inside both.
+HOLDINGS_PER_MESSAGE = 20
+# A description takes 4,096 characters; this many lines stay inside it.
+LINES_PER_MESSAGE = 20
+# Both keep a row near a phone's width, and a message of them inside Discord's 2,000 characters.
+NAME_WIDTH = 12
+PLAYERS_PER_MESSAGE = 15
+# The characters that reorder the text after them.
+BIDI_CONTROLS = dict.fromkeys(map(ord, "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
+FAILED = "The trade could not be placed. Try again later."
+
+
+def trade_name(side: TradeSide, shares: int, symbol: str) -> str:
+    return f"{side.value} of {shares:,} {symbol}"
+
+
+def _waiting_trade(facts: NoticeFacts, symbol: str) -> str:
+    assert facts.side is not None and facts.shares is not None  # every waiting trade's notice
+    return f"Your waiting {trade_name(facts.side, facts.shares, symbol)}"
+
+
+def _closed_position(facts: NoticeFacts, symbol: str) -> str:
+    assert facts.shares is not None and facts.price is not None and facts.price_day is not None
+    as_of = f"close of {day_text(facts.price_day)}" if facts.price_at is None else f"as of {when(facts.price_at)}"
+    text = (
+        f"{symbol} is no longer listed, so your {share_count(facts.shares)} "
+        f"{'was' if facts.shares == 1 else 'were'} closed at {dollars(facts.price)}, its last stored price ({as_of}). "
+        f"You received {cents(facts.price * facts.shares, ROUND_FLOOR)} in cash."
+    )
+    if facts.waiting_cancelled:
+        text += f" Any trade you had waiting in {symbol} was cancelled."
+    return text
+
+
+def _split(facts: NoticeFacts, symbol: str) -> str:
+    """A split's one message: what was held, then each waiting trade it changed."""
+    assert facts.new_shares is not None and facts.old_shares is not None  # every split's notice
+    text = f"{symbol} split {facts.new_shares}-for-{facts.old_shares}."
+    if facts.shares is not None:
+        assert facts.shares_after is not None
+        text += f" Your {share_count(facts.shares)} became {share_count(facts.shares_after)}."
+    if facts.cash is not None:
+        text += f" You received {cents(facts.cash, ROUND_FLOOR)} in cash for the part share."
+    for trade in facts.waiting:
+        name = f"Your waiting {trade_name(trade.side, trade.shares, symbol)}"
+        if trade.shares_after:
+            text += f" {name} is now for {share_count(trade.shares_after)}."
+        else:
+            text += f" {name} was cancelled: no whole share is left of it."
+    return text
+
+
+def notice_text(notice: PaperNotice) -> str:
+    facts, symbol = notice.facts, notice.symbol
+    match notice.kind:
+        case NoticeKind.WAITING_FILLED:
+            assert facts.shares is not None and facts.price is not None and facts.traded_at is not None
+            return (
+                f"{_waiting_trade(facts, symbol)} filled at {dollars(facts.price)}, {dollars(facts.price * facts.shares)} total "
+                f"(last trade {when(facts.traded_at)})."
+            )
+        case NoticeKind.WAITING_NOT_ENOUGH_CASH:
+            assert facts.shares is not None and facts.price is not None and facts.short_by is not None
+            return (
+                f"{_waiting_trade(facts, symbol)} was cancelled: at {dollars(facts.price)} it costs "
+                f"{cents(facts.price * facts.shares, ROUND_CEILING)}, "
+                f"{cents(facts.short_by, ROUND_CEILING)} more than you had for it."
+            )
+        case NoticeKind.WAITING_NOT_ENOUGH_SHARES:
+            return f"{_waiting_trade(facts, symbol)} was cancelled: you no longer hold enough {symbol}."
+        case NoticeKind.WAITING_NOT_LISTED:
+            return f"{_waiting_trade(facts, symbol)} was cancelled: {symbol} is no longer listed."
+        case NoticeKind.POSITION_CLOSED:
+            return _closed_position(facts, symbol)
+        case NoticeKind.SPLIT:
+            return _split(facts, symbol)
+        case NoticeKind.WAITING_NO_PRICE:
+            return f"{_waiting_trade(facts, symbol)} was cancelled: there was no price for {symbol} before the market closed."
+
+
+def filled_text(fill: PaperFill) -> str:
+    verb = "Bought" if fill.side is TradeSide.BUY else "Sold"
+    return (
+        f"{verb} {fill.shares:,} {fill.symbol} at {dollars(fill.price)}, "
+        f"{dollars(fill.price * fill.shares)} total (last trade {eastern_time(fill.traded_at)})."
+    )
+
+
+def posted_text(name: str, fill: PaperFill) -> str:
+    """The line posted for everyone when a trade fills."""
+    verb = "bought" if fill.side is TradeSide.BUY else "sold"
+    name = discord.utils.escape_markdown(name)
+    return (
+        f"{name} {verb} {fill.shares:,} {fill.symbol} at {dollars(fill.price)} "
+        f"({eastern_time(fill.traded_at)})"
+    )
+
+
+def refused_text(request: PaperTradeRequest) -> str:
+    symbol, facts = request.symbol, request.facts
+    match request.refusal:
+        case TradeRefusal.UNKNOWN_STOCK:
+            return NOT_TRACKED
+        case TradeRefusal.NOT_ENOUGH_CASH:
+            assert facts.cost is not None and facts.cash is not None
+            # A cost rounds up and cash down, so it never reads as though the cash would have covered it.
+            cost, cash = cents(facts.cost, ROUND_CEILING), cents(facts.cash, ROUND_FLOOR)
+            if facts.set_aside:
+                aside = cents(facts.set_aside, ROUND_CEILING)
+                return (
+                    f"Not enough cash: that costs {cost} and you have {cash} free "
+                    f"({aside} is set aside for waiting trades)."
+                )
+            return f"Not enough cash: that costs {cost} and you have {cash}."
+        case TradeRefusal.NOT_ENOUGH_SHARES:
+            if not facts.shares_held:
+                return f"You hold no {symbol}."
+            held = f"Not enough shares: you have {share_count(facts.shares_held)} of {symbol}"
+            if facts.shares_set_aside:
+                return f"{held}, {facts.shares_set_aside:,} of them set aside for a waiting sell."
+            return f"{held}."
+        case TradeRefusal.NO_STORED_PRICE:
+            return (
+                f"There is no stored price for {symbol} yet, so a buy cannot wait for the open. "
+                "Try again while the market is open."
+            )
+        case TradeRefusal.NO_QUOTE:
+            return f"Schwab has no quote for {symbol}, so it cannot be traded."
+        case TradeRefusal.STALE_PRICE:
+            last = "" if facts.traded_at is None else f" It last traded {when(facts.traded_at)}."
+            minutes = MAX_TRADE_AGE // timedelta(minutes=1)
+            return f"{symbol} has not traded in the last {minutes} minutes, so it cannot be traded right now.{last}"
+        case TradeRefusal.ON_HOLD:
+            return (
+                f"{symbol} is on hold: its price looks like it may reflect a stock split, so it cannot be traded "
+                "until that is settled, usually the same evening."
+            )
+        case TradeRefusal.NOT_TRADED_TODAY:
+            return f"{symbol} has not traded since the market opened, so it cannot be traded yet."
+        case TradeRefusal.SCHWAB_FAILING:
+            return "Schwab did not give a usable quote, so nothing was traded. Try again in a moment."
+        case TradeRefusal.SCHWAB_SIGNED_OUT:
+            return "Schwab is signed out, so nothing can be traded until the operator signs in again."
+        case None:
+            return FAILED
+
+
+def set_aside_text(trade: PaperTradeRequest) -> str:
+    """What a waiting trade holds back."""
+    assert trade.shares is not None  # set as it began to wait
+    if trade.side is TradeSide.SELL:
+        return f"{share_count(trade.shares)} set aside"
+    assert trade.set_aside is not None
+    return f"{cents(trade.set_aside, ROUND_CEILING)} set aside"
+
+
+def waiting_line(trade: PaperTradeRequest, on_hold: bool) -> str:
+    assert trade.shares is not None and trade.opens_at is not None
+    name = trade_name(trade.side, trade.shares, trade.symbol)
+    awaits = f"on hold, {trade.symbol} may have split" if on_hold else f"for the open {when(trade.opens_at)}"
+    return f"{name[0].upper()}{name[1:]} · {set_aside_text(trade)} · {awaits}"
+
+
+def waiting_answer(trade: PaperTradeRequest) -> str:
+    """What a member is told as their trade begins to wait."""
+    assert trade.shares is not None and trade.opens_at is not None
+    name = trade_name(trade.side, trade.shares, trade.symbol)
+    if trade.side is TradeSide.BUY:
+        assert trade.set_aside is not None
+        held = (
+            f"{set_aside_text(trade)} at the last stored price, {dollars(trade.set_aside / trade.shares)} a share"
+        )
+    else:
+        held = f"{set_aside_text(trade)}, and you can spend the proceeds once it fills"
+    return (
+        f"The market is closed, so your {name} is waiting. It fills at the next open, "
+        f"{when(trade.opens_at)}.\n{held[0].upper()}{held[1:]}. See or cancel it with `/trade positions`."
+    )
+
+
+def cancel_answer(trade: PaperTradeRequest, cancelled: bool, fill: PaperFill | None) -> str:
+    """Where a waiting trade the player asked to cancel stands: `cancelled` when that did it,
+    else `fill` when it had filled."""
+    assert trade.shares is not None  # set as it began to wait
+    name = trade_name(trade.side, trade.shares, trade.symbol)
+    if cancelled:
+        return f"Cancelled your waiting {name}. It will not fill."
+    # It waited when it was offered, so what did not fill it cancelled it.
+    if fill is not None:
+        return f"Too late: your waiting {name} had already filled at {dollars(fill.price)}."
+    return f"Your waiting {name} was already cancelled."
+
+
+@dataclass(frozen=True)
+class Positions:
+    account: ValuedAccount
+    waiting: list[PaperTradeRequest]  # in the order placed
+    changes: list[PaperNotice]  # the newest first
+    on_hold: frozenset[str] = frozenset()  # the stocks that may have split
+
+
+def _signed_cents(amount: Decimal) -> str:
+    sign = "-" if amount < 0 else "+"
+    return f"{sign}{cents(abs(amount))}"
+
+
+def _percent(share: Decimal) -> str:
+    return f"{share * 100:+.1f}%"
+
+
+def _as_of(price: HeldPrice) -> str:
+    """When a price was true: a moment as Discord shows it, a daily close as its date."""
+    return f"close of {day_text(price.day)}" if price.at is None else when(price.at)
+
+
+def _price_time(price: HeldPrice) -> str:
+    """A holding's As-of line, saying when the price is the player's own, old or the only one,
+    or why the stock is on hold."""
+    if price.on_hold:
+        return f"On hold, it may have split: it cannot be traded and keeps its value at the {_as_of(price)}"
+    text = _as_of(price) if price.at is None else f"as of {_as_of(price)}"
+    if price.source is PriceSource.FILL:
+        text = f"your fill price, {text}"
+        if price.unstored:
+            text = f"no market price stored yet, so {text}"
+    if price.old:
+        text = f"old price: {text}"
+    return text[0].upper() + text[1:]
+
+
+def _holding_field(holding: ValuedHolding) -> tuple[str, str]:
+    lines = [
+        f"Value {cents(holding.value)}",
+        f"Gain {_signed_cents(holding.gain)} ({_percent(holding.gain_share)})",
+        f"Average {dollars(holding.average_price)}, price {dollars(holding.price.amount)}",
+        _price_time(holding.price),
+    ]
+    return f"{holding.symbol} · {share_count(holding.shares)}", "\n".join(lines)
+
+
+def _summary(account: ValuedAccount, set_aside: Decimal) -> str:
+    # Both rounded down: cash never reads as more than there is to spend, nor as more than the value.
+    lines = [
+        f"Account value **{cents(account.value, ROUND_FLOOR)}** ({_percent(account_return(account.value))})",
+        f"Cash {cents(account.cash, ROUND_FLOOR)}",
+    ]
+    if set_aside:
+        lines.append(
+            f"Set aside for waiting buys {cents(set_aside, ROUND_CEILING)}, "
+            f"leaving {cents(account.cash - set_aside, ROUND_FLOOR)} free"
+        )
+    oldest = account.oldest_price
+    if oldest:
+        lines.append(f"Oldest price used: {_as_of(oldest)}")
+    else:
+        lines.append("You hold no stocks.")
+    return "\n".join(lines)
+
+
+def _listed(title: str, lines: Sequence[str]) -> list[discord.Embed]:
+    return [
+        discord.Embed(title=f"{title} (continued)" if number else title, description="\n".join(page))
+        for number, page in enumerate(batched(lines, LINES_PER_MESSAGE, strict=False))
+    ]
+
+
+def positions_embeds(positions: Positions) -> list[discord.Embed]:
+    """The positions as the messages that show them: the account with one field per holding,
+    then the waiting trades and the recent changes, where there are any."""
+    account = positions.account
+    embeds = [discord.Embed(title="Positions", description=_summary(account, cash_set_aside(positions.waiting)))]
+    for number, page in enumerate(batched(account.holdings, HOLDINGS_PER_MESSAGE, strict=False)):
+        if number:
+            embeds.append(discord.Embed(title="Positions (continued)"))
+        for holding in page:
+            name, value = _holding_field(holding)
+            embeds[-1].add_field(name=name, value=value, inline=False)
+    waiting = [waiting_line(trade, trade.symbol in positions.on_hold) for trade in positions.waiting]
+    embeds += _listed("Waiting trades", waiting)
+    changes = [f"{when(change.happened_at)}: {notice_text(change)}" for change in positions.changes]
+    embeds += _listed("Last 7 days", changes)
+    return embeds
+
+
+@dataclass(frozen=True)
+class Standing:
+    """One player's row."""
+
+    name: str
+    account: ValuedAccount
+    spy: SpyComparison | None
+
+
+def _moment(price: HeldPrice, today: date) -> str:
+    """When a price was true, in words; a moment of today needs no date."""
+    if price.at is None:
+        return f"close of {day_text(price.day)}"
+    if price.day == today:
+        return eastern_time(price.at)
+    return f"{day_text(price.day)}, {eastern_time(price.at)}"
+
+
+def _leaderboard_as_of(standings: Sequence[Standing], today: date) -> str:
+    """The oldest price used from the latest session, or of all when none is from it; an
+    account using an older one says so on its own row."""
+    prices = [holding.price for row in standings for holding in row.account.holdings]
+    prices += [row.spy.price for row in standings if row.spy]
+    if not prices:
+        return ""
+    oldest = min([p for p in prices if not p.old] or prices, key=price_age)
+    return f" (as of {_moment(oldest, today)})"
+
+
+def _shown_name(name: str) -> str:
+    """A name that fits its column, cannot close the code block around it and carries no control
+    that reorders its row."""
+    return clip(name.translate(BIDI_CONTROLS).replace("`", "'"), NAME_WIDTH)
+
+
+def leaderboard_pages(standings: Sequence[Standing], today: date) -> list[str]:
+    """The ranked `standings` as the messages that show them."""
+    names = [_shown_name(row.name) for row in standings]
+    # Rounded down, so a value never reads as more than it is.
+    values = [f"${row.account.value.quantize(Decimal(1), ROUND_FLOOR):,}" for row in standings]
+    returns = [f"{account_return(row.account.value) * 100:+z.1f}%" for row in standings]
+    ranks = len(str(len(standings)))
+    name_width, value_width, return_width = (max(map(len, column)) for column in (names, values, returns))
+    lines = []
+    for rank, (row, name, value, change) in enumerate(zip(standings, names, values, returns, strict=True), 1):
+        versus = "no price" if row.spy is None else f"{row.spy.excess * 100:+z.1f}"  # never "-0.0"
+        line = (
+            f"{rank:<{ranks}}  {name:<{name_width}}  {value:>{value_width}}  "
+            f"{change:>{return_width}}  vs SPY {versus}"
+        )
+        if held := sorted(h.symbol for h in row.account.holdings if h.price.on_hold):
+            line += f"\n{'':<{ranks}}  on hold, may have split: {', '.join(held)}"
+        # A stock on hold has been said already.
+        priced = (h.price for h in row.account.holdings if not h.price.on_hold)
+        oldest = min(priced, key=price_age, default=None)
+        if oldest is not None and oldest.old:
+            line += f"\n{'':<{ranks}}  old price: {_moment(oldest, today)}"
+        lines.append(line)
+    title = f"**Leaderboard**{_leaderboard_as_of(standings, today)}"
+    # SPY is one stock for every row, so it is said once.
+    spy = [row.spy.price for row in standings if row.spy]
+    old_spy = [price for price in spy if price.old]
+    if held_spy := next((price for price in spy if price.on_hold), None):
+        title += f"\nSPY is on hold, it may have split: vs SPY uses the {_moment(held_spy, today)}"
+    elif old_spy:
+        title += f"\nSPY's price is old: {_moment(min(old_spy, key=price_age), today)}"
+    pages = ["```\n" + "\n".join(page) + "\n```" for page in batched(lines, PLAYERS_PER_MESSAGE, strict=False)]
+    return [f"{title}\n{pages[0]}", *pages[1:]]

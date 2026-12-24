@@ -3,36 +3,16 @@ changed without their asking, private until they share it."""
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from itertools import batched
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_analysis.paper import (
-    STARTING_CASH,
-    HeldPrice,
-    PriceSource,
-    ValuedAccount,
-    ValuedHolding,
-    account_return,
-    cash_set_aside,
-    rebuild_account,
-    value_account,
-)
-from rs_bot.notices import notice_text
-from rs_bot.render import cents, day_text, dollars, share_count, when
+from rs_analysis.paper import STARTING_CASH, rebuild_account, value_account
+from rs_bot.paper_render import Positions, positions_embeds
 from rs_bot.report_share import ShareButton, post_shared
-from rs_bot.waiting import (
-    CANCEL_PROMPT,
-    CANCEL_PROMPT_FIRST,
-    CANCELLABLE,
-    CancelView,
-    waiting_line,
-)
-from rs_domain import Clock, PaperFill, PaperNotice, PaperTradeRequest, PaperView
+from rs_bot.waiting import CANCEL_PROMPT, CANCEL_PROMPT_FIRST, CANCELLABLE, CancelView
+from rs_domain import Clock, PaperFill, PaperTradeRequest, PaperView
 from rs_persistence import (
     PaperNoticeRepository,
     PaperSplitRepository,
@@ -51,20 +31,8 @@ READ_FAILED = "Your positions could not be read. Try again later."
 SHOW_FAILED = "I could not show all of your positions. Run /trade positions again to retry."
 SHARE_FAILED = "I could not share your positions here. Run /trade positions again to retry."
 SHARED_IN_PART = "Only part of your positions could be shared here."
-# A message takes 25 fields and 6,000 characters; this many holdings stay well inside both.
-HOLDINGS_PER_MESSAGE = 20
-# A description takes 4,096 characters; this many lines stay inside it.
-LINES_PER_MESSAGE = 20
 # How long `/trade positions` shows a change the player did not ask for.
 CHANGES_SHOWN_FOR = timedelta(days=7)
-
-
-@dataclass(frozen=True)
-class Positions:
-    account: ValuedAccount
-    waiting: list[PaperTradeRequest]  # in the order placed
-    changes: list[PaperNotice]  # the newest first
-    on_hold: frozenset[str] = frozenset()  # the stocks that may have split
 
 
 async def record_view(
@@ -77,89 +45,6 @@ async def record_view(
             await session.commit()
     except Exception:
         logger.exception("could not record an opening of the %s", view.value)
-
-
-def _signed_cents(amount: Decimal) -> str:
-    sign = "-" if amount < 0 else "+"
-    return f"{sign}{cents(abs(amount))}"
-
-
-def _percent(share: Decimal) -> str:
-    return f"{share * 100:+.1f}%"
-
-
-def _as_of(price: HeldPrice) -> str:
-    """When a price was true: a moment as Discord shows it, a daily close as its date."""
-    return f"close of {day_text(price.day)}" if price.at is None else when(price.at)
-
-
-def _price_time(price: HeldPrice) -> str:
-    """A holding's As-of line, saying when the price is the player's own, old or the only one,
-    or why the stock is on hold."""
-    if price.on_hold:
-        return f"On hold, it may have split: it cannot be traded and keeps its value at the {_as_of(price)}"
-    text = _as_of(price) if price.at is None else f"as of {_as_of(price)}"
-    if price.source is PriceSource.FILL:
-        text = f"your fill price, {text}"
-        if price.unstored:
-            text = f"no market price stored yet, so {text}"
-    if price.old:
-        text = f"old price: {text}"
-    return text[0].upper() + text[1:]
-
-
-def _holding_field(holding: ValuedHolding) -> tuple[str, str]:
-    lines = [
-        f"Value {cents(holding.value)}",
-        f"Gain {_signed_cents(holding.gain)} ({_percent(holding.gain_share)})",
-        f"Average {dollars(holding.average_price)}, price {dollars(holding.price.amount)}",
-        _price_time(holding.price),
-    ]
-    return f"{holding.symbol} · {share_count(holding.shares)}", "\n".join(lines)
-
-
-def _summary(account: ValuedAccount, set_aside: Decimal) -> str:
-    # Both rounded down: cash never reads as more than there is to spend, nor as more than the value.
-    lines = [
-        f"Account value **{cents(account.value, ROUND_FLOOR)}** ({_percent(account_return(account.value))})",
-        f"Cash {cents(account.cash, ROUND_FLOOR)}",
-    ]
-    if set_aside:
-        lines.append(
-            f"Set aside for waiting buys {cents(set_aside, ROUND_CEILING)}, "
-            f"leaving {cents(account.cash - set_aside, ROUND_FLOOR)} free"
-        )
-    oldest = account.oldest_price
-    if oldest:
-        lines.append(f"Oldest price used: {_as_of(oldest)}")
-    else:
-        lines.append("You hold no stocks.")
-    return "\n".join(lines)
-
-
-def _listed(title: str, lines: Sequence[str]) -> list[discord.Embed]:
-    return [
-        discord.Embed(title=f"{title} (continued)" if number else title, description="\n".join(page))
-        for number, page in enumerate(batched(lines, LINES_PER_MESSAGE, strict=False))
-    ]
-
-
-def positions_embeds(positions: Positions) -> list[discord.Embed]:
-    """The positions as the messages that show them: the account with one field per holding,
-    then the waiting trades and the recent changes, where there are any."""
-    account = positions.account
-    embeds = [discord.Embed(title="Positions", description=_summary(account, cash_set_aside(positions.waiting)))]
-    for number, page in enumerate(batched(account.holdings, HOLDINGS_PER_MESSAGE, strict=False)):
-        if number:
-            embeds.append(discord.Embed(title="Positions (continued)"))
-        for holding in page:
-            name, value = _holding_field(holding)
-            embeds[-1].add_field(name=name, value=value, inline=False)
-    waiting = [waiting_line(trade, trade.symbol in positions.on_hold) for trade in positions.waiting]
-    embeds += _listed("Waiting trades", waiting)
-    changes = [f"{when(change.happened_at)}: {notice_text(change)}" for change in positions.changes]
-    embeds += _listed("Last 7 days", changes)
-    return embeds
 
 
 class PositionsShareView(ShareButton):

@@ -18,6 +18,7 @@ from sqlalchemy import select
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
+from rs_bot.paper_render import FAILED
 from rs_bot.pings import PingRoles
 from rs_bot.render import Report
 from rs_bot.report_command import ReportCommand
@@ -29,7 +30,6 @@ from rs_bot.trade import (
     BAD_SELL_SHARES,
     BAD_SHARES,
     CANCELLED,
-    FAILED,
     UNKNOWN_OUTCOME,
     WAITING_CANCELLED,
     TradeCommand,

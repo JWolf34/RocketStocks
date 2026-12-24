@@ -23,9 +23,9 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS, find_own_text
+from rs_bot.paper_render import posted_text
 from rs_bot.report import report_unless_refused
 from rs_bot.retry_gate import RetryGate
-from rs_bot.trade import posted_text
 from rs_domain import ALERT_STALE_AFTER, Clock, Delivery
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
 from rs_persistence import (
