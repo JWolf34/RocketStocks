@@ -1,33 +1,42 @@
 # Operations
 
 This is the operator's guide to running RocketStocks on the deploy VM.
-It covers deploying the stack, signing in to Schwab, serving the read API, the two rehearsals, the nightly sweep and the night that records it, day-to-day procedures, disk space, and what to back up and how to restore it.
+It covers making a release, deploying it as a Portainer stack, upgrading and rolling back, signing in to Schwab, serving the read API, the two rehearsals, the nightly sweep and the night that records it, day-to-day procedures, disk space, and what to back up and how to restore it.
 Each procedure lists the exact commands and what to expect.
 
 ## Conventions
 
-- Run everything from the repo root on the deploy VM.
-  `COMPOSE` below means `docker compose -f docker-compose.yml`, with `sudo` in front if your user cannot reach Docker.
-- `.env` holds the variables listed in `.env.example`.
-- Tools run inside the image, so the VM needs no Python of its own.
-  `$COMPOSE run --rm --no-deps migrate python -m <tool>` runs one with the superuser DSN the migrate service carries inside the compose network.
-  A file the tool reads goes in as a read-only mount, for example `-v ~/file:/data/file:ro` before `migrate`.
+- The deploy VM needs no copy of the repo and builds nothing.
+  The stack is a Portainer stack made from a release's `docker-compose.yml`, and every step below runs in Portainer or in a `bash` shell on the VM.
+- The stack is named `rocketstocks-v2`.
+  Its containers are therefore `rocketstocks-v2-<service>-1` (`timescaledb`, `migrate`, `ingest`, `bot`, `serve`), its network `rocketstocks-v2_default` and its database volume `rocketstocks-v2_timescale_data`.
+- The stack's variables are its "Environment variables" in Portainer (Stacks, `rocketstocks-v2`, "Editor" tab; click the "Environment variables" heading to open them).
+  `env.example` on each release page lists them all (it is the repo's `.env.example`).
+- The shell commands need a user that can run `docker`; if yours cannot, start a root shell with `sudo -s` first (`sudo` in front of `rs_run` does not work).
+- Three shell functions are used below; define them once per shell:
+  ```
+  psql() { docker exec -i rocketstocks-v2-timescaledb-1 psql -U postgres -d rocketstocks "$@"; }
+  rs_image() { docker inspect -f '{{.Config.Image}}' rocketstocks-v2-migrate-1; }
+  rs_run() {  # rs_run <service> [docker run options] <image> <command>
+    local like="rocketstocks-v2-$1-1"; shift
+    docker run --rm --network rocketstocks-v2_default \
+      --env-file <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$like") "$@"
+  }
+  ```
+  Tools run inside the image, so the VM needs no Python of its own.
+  `rs_run migrate "$(rs_image)" python -m <tool>` runs one in a throwaway container of the deployed version with the variables of the `migrate` container, among them the superuser DSN; `rs_run ingest` gives it ingest's (the Schwab credentials and ingest's database role).
+  A file the tool reads goes in as a read-only mount, for example `-v ~/file:/data/file:ro` before the image.
+  SQL snippets run through `psql`, and the `-X`, `-At` and heredoc uses pass extra flags to it.
 - On a development machine the same tools also run from the shared venv (`uv sync --all-packages`, then `.venv/bin/python -m ...`), with `.env`'s `RS_DB_URL`, the superuser DSN on `127.0.0.1:5498`, exported first (do not source `.env`: it has unquoted spaces and CRLF line endings):
   ```
   export RS_DB_URL="$(grep '^RS_DB_URL=' .env | cut -d= -f2- | tr -d '\r')"
-  ```
-- SQL snippets run through the database container.
-  `psql` below is a shell function; define it once per shell, and note the `-X`, `-At` and heredoc uses pass extra flags to it:
-  ```
-  COMPOSE="docker compose -f docker-compose.yml"
-  psql() { $COMPOSE exec -T timescaledb psql -U postgres -d rocketstocks "$@"; }
   ```
 - Never paste real dumps, tokens or webhook URLs into a pull request or the repo.
   Row counts, ids and timestamps are fine.
 
 ## Variables to set in production
 
-These are all in `.env.example` with a comment.
+These are all in `env.example` with a comment; set them in the stack's variables.
 These need setting:
 
 - `RS_BOT_ADMIN_USER_ID`: set it to your own Discord user id.
@@ -41,98 +50,175 @@ These need setting:
 - `RS_DB_PASSWORD_SERVE`, `RS_SERVE_API_KEY` and `RS_SERVE_BIND`: serve's database password, API key and address (see "The read API (serve)").
 
 Optional tunables you may touch during the rehearsals: `RS_BOT_POST_MAX_ATTEMPTS` (default 5), `RS_BOT_SWEEP_SECONDS` (60), `RS_INGEST_AUTH_POLL_SECONDS` (15), `RS_INGEST_TOKEN_POLL_SECONDS` (60).
-Compose passes each one through only when it is set in `.env` or the shell.
+Compose passes each one through only when it is set as a stack variable.
+
+## Make a release
+
+A release is made by pushing a version tag from a development checkout.
+A merge to `main` publishes nothing by itself.
+
+- A full release, `vMAJOR.MINOR.PATCH`, only from a commit on `main`:
+  ```
+  git fetch origin
+  git tag v2.1.0 origin/main
+  git push origin v2.1.0
+  ```
+- A pre-release, `vMAJOR.MINOR.PATCH-rc.N`, from any branch, to try unmerged work on the VM:
+  ```
+  git tag v2.1.0-rc.1 <branch or commit>
+  git push origin v2.1.0-rc.1
+  ```
+
+The Release workflow (the Actions tab, or `gh run watch`) runs every CI gate on the tagged commit, then publishes the image `ghcr.io/jwolf34/rocketstocks:<version>` and the release page with `docker-compose.yml` and `env.example`.
+It takes about 10 minutes.
+If a gate fails nothing is published.
+A published version is never replaced: release the next number.
+Only a full release moves `latest`.
+The release's notes say whether the database schema changed: since the full release before it for a full release, and since any release before it for a pre-release.
 
 ## First deploy
 
-1. Create `.env` from `.env.example` and fill every uncommented line.
+1. On the repo's Releases page, pick a release and download its `docker-compose.yml` and `env.example`.
+2. Fill in every uncommented line of `env.example` in a copy named `.env` on your own machine, and keep that copy somewhere safe.
    Generate each `RS_DB_PASSWORD_*` role password with `openssl rand -hex 24`.
-   `RS_DB_PASSWORD` and the password inside `RS_DB_URL` must match.
-2. Create the Discord application and bot, invite it to your server with the permissions in "Discord permissions and role pings", and copy the token into `RS_BOT_DISCORD_TOKEN`.
+   The `RS_DB_URL` line is for development and is not needed.
+3. Create the Discord application and bot, invite it to your server with the permissions in "Discord permissions and role pings", and copy the token into `RS_BOT_DISCORD_TOKEN`.
    The bot uses default intents only.
-3. Check the file parses and the image builds:
+4. In Portainer, open the VM's environment, then Stacks, "Add stack".
+   - Name: `rocketstocks-v2`, exactly.
+     The name is part of the database volume's name, so a stack under any other name starts with an empty database.
+   - Build method "Web editor": paste the whole `docker-compose.yml`.
+   - Under "Environment variables", "Load variables from .env file" (or "Advanced mode" and paste the lines).
+   - "Deploy the stack".
+     The image is public, so no registry sign-in is needed.
+     Portainer deploys in the background: a failure shows on the stack's page under "Deployment error" (see "When a deployment fails").
+5. Check the migrate step and the services (define the shell functions of "Conventions" first):
    ```
-   $COMPOSE config -q
-   $COMPOSE build
+   docker ps -a --filter label=com.docker.compose.project=rocketstocks-v2 --format '{{.Names}}  {{.Image}}  {{.Status}}'
+   docker logs rocketstocks-v2-migrate-1
+   rs_run migrate "$(rs_image)" python -m rs_migrate current
+   rs_run migrate "$(rs_image)" python -m rs_migrate check
    ```
-4. Start the database and the migrate gate, and read the migrate log:
-   ```
-   $COMPOSE up -d timescaledb
-   $COMPOSE run --rm migrate
-   $COMPOSE run --rm --no-deps migrate python -m rs_migrate current
-   $COMPOSE run --rm --no-deps migrate python -m rs_migrate check
-   ```
-   `current` must print the head revision and `check` must print nothing.
-5. Start the stack and wait for health:
-   ```
-   $COMPOSE up -d --wait
-   $COMPOSE ps
-   ```
-   `ingest`, `bot` and `serve` must be `healthy`.
+   `migrate` must show `Exited (0)`, `current` must print the head revision and `check` must report no drift.
+   `ingest`, `bot` and `serve` must be `healthy` within a minute or two, on the image of the version you picked.
    Ingest starts with no Schwab token, so it pauses Schwab jobs and sends one Ops ping; the Popularity poll keeps running.
    Do the Schwab sign-in next.
 6. Confirm the poll is writing:
    ```
-   $COMPOSE logs ingest | grep "popularity poll"
+   docker logs rocketstocks-v2-ingest-1 2>&1 | grep "popularity poll"
    psql -c "SELECT polled_at, count(*) FROM popularity_snapshot WHERE origin = 'live' GROUP BY 1 ORDER BY 1 DESC LIMIT 3"
    ```
 7. Set up your backups before the data is worth keeping (see "What to back up and how to restore").
 
-To stop the stack: `$COMPOSE down` (the volume stays).
-To start over from nothing, `$COMPOSE down -v` deletes the database volume.
+### When a deployment fails
+
+The stack's page shows "Deployment error" with the reason.
+A reason saying `set <NAME> in .env` means the stack variable `<NAME>` is missing or empty.
+Correct the cause before you click "Update the stack" again: after a failed update the running containers stay, but an update that fails a second time can remove all of them, the database's among them.
+The database volume stays, and the next update that succeeds makes the containers again.
+
+"Stop this stack" in Portainer removes the containers and keeps the database volume; starting the stack makes them again.
+To start over from nothing, delete the stack and then run `docker volume rm rocketstocks-v2_timescale_data`, which deletes the database.
 Do this only while the data is disposable, or after you have a backup you trust.
+
+## Move the present stack to Portainer
+
+For a VM whose stack was started with `docker compose` from a checkout of the repo.
+Portainer cannot take over a stack it did not create, so the old stack is taken down, keeping its volume, and a Portainer stack with the same name picks the volume up.
+Do it outside the hours named in "Upgrade to a new version".
+Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketStocks`).
+
+1. Pick a release made from the code the old stack runs, or newer.
+   A release older than the database's schema fails in `migrate` with `Can't locate revision`, having changed nothing.
+2. Copy `.env` out of the checkout, to the VM's home directory and to your own machine:
+   ```
+   cp .env ~/rocketstocks.env
+   ```
+3. Stop the services that write, then back up and count the rows ("How to back up" and "Verify a restore"; define the shell functions first):
+   ```
+   docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
+   ```
+   Keep `rocketstocks.dump` and `counts-backup.txt` outside the checkout, and the dump off the VM too.
+4. Take the old stack down, without `-v`:
+   ```
+   docker compose -p rocketstocks-v2 down
+   docker volume ls --filter name=rocketstocks-v2_timescale_data
+   ```
+   The volume must still be listed.
+   Never add `-v` here: it deletes the database.
+5. Create the stack as in "First deploy", step 4, loading your copy of `.env`.
+   `RS_DB_PASSWORD` must be the one the old stack used: the database keeps the password it was created with.
+6. Check that the data came along.
+   Run the checks of "First deploy", step 5, then count again as in "Verify a restore":
+   ```
+   diff counts-backup.txt counts-restored.txt
+   psql -c "SELECT min(polled_at), max(polled_at), count(*) FROM popularity_snapshot"
+   ```
+   Ingest and the bot are already writing, so a count may be higher than before, never lower.
+   The oldest poll must be the old one; an empty database (a stack under another name) has only today's.
+   The Schwab token is in the database, so no new sign-in is needed.
+7. When you are satisfied, the checkout and the locally built image (`docker image rm rocketstocks-v2`) can go.
+   To go back instead, delete the Portainer stack and run `docker compose up -d` in the checkout.
+   If the release migrated the database past the checkout's code, `migrate` fails with `Can't locate revision`: restore the dump of step 3 first ("Restore from a dump").
 
 ## Upgrade to a new version
 
-Take a backup first (see "How to back up"): migrations change stored rows.
-```
-git fetch && git checkout <branch> && git pull
-$COMPOSE build
-$COMPOSE stop ingest bot serve
-$COMPOSE run --rm migrate
-$COMPOSE run --rm --no-deps migrate python -m rs_migrate check
-$COMPOSE up -d --wait
-$COMPOSE ps
-```
-Ingest, the bot and serve stop before the migrations so none uses a schema it does not know.
-A `.env` written before serve existed needs `RS_DB_PASSWORD_SERVE` and `RS_SERVE_API_KEY` first (see "The read API (serve)"); without the password, compose refuses every command.
-If the build fails with "Workspace member ... is missing a `pyproject.toml`", a package removed upstream left its directory behind holding ignored files such as `__pycache__`; `git clean -fdX -- libs services tools` clears ignored files under those three directories only (never run it at the root, where `.env` is ignored too).
-If `migrate` fails, its log names the problem and nothing has started on the new schema; fix it, or restore the backup and start the previous version again.
-`check` must print nothing, and `ingest`, `bot` and `serve` must be `healthy`.
+Do not upgrade from 18:05 ET until the evening's daily bars finish (a `daily_bars through` line in ingest's log), or from 07:00 to 09:30 ET: a restart then can lose the night's chains.
+Read the new release's notes, and those of every release you skip, for a schema change.
+
+1. Back up (see "How to back up"), even without a schema change: migrations change stored rows.
+   Then fetch the new image while the services still run, to keep the stop short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
+2. Stop ingest, the bot and serve, so that none uses a schema it does not know:
+   ```
+   docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
+   docker ps -a --filter name=rocketstocks-v2- --format '{{.Names}}  {{.Status}}'
+   ```
+   All three must show `Exited`; `timescaledb` stays `Up`.
+3. In Portainer: Stacks, `rocketstocks-v2`, Editor.
+   Replace the whole file with the new release's `docker-compose.yml`, add any variable its `env.example` newly requires, and click "Update the stack".
+   Portainer asks "Are you sure?": leave "Re-pull image and redeploy" off (a version's image never changes) and click "Update".
+   Portainer replaces the containers, runs `migrate`, and starts ingest, the bot and serve once it has succeeded.
+4. Check as in "First deploy", step 5: `migrate` `Exited (0)`, the three services `healthy` on the new version's image, and `check` with no drift.
+
+If `migrate` fails, ingest, the bot and serve are made but not started, so nothing runs on the new schema; `timescaledb` stays up, and `migrate`'s log names the problem (`docker logs rocketstocks-v2-migrate-1`).
+Fix it and update the stack again, or roll back (see also "When a deployment fails").
 A poll boundary missed while ingest was stopped is caught up once it starts, if it is the one boundary before the current one; older ones are lost.
 
-The compose file was named `docker-compose.v2.yml` before v1 was removed.
-On a VM still running from that name, stop with the old name before pulling, then continue with the new one; the project name `rocketstocks-v2` is unchanged, so the containers and the volume carry over:
-```
-docker compose -f docker-compose.v2.yml stop ingest bot
-```
-
 The migrate gate also drops the `rs_mcp` and `rs_research` database roles that an earlier release created, wherever they exist.
-If your `.env` still has `RS_DB_PASSWORD_MCP` and `RS_DB_PASSWORD_RESEARCH`, nothing reads them any more and they can be deleted.
+If your variables still have `RS_DB_PASSWORD_MCP` and `RS_DB_PASSWORD_RESEARCH`, nothing reads them any more and they can be deleted.
+
+## Roll back
+
+Rolling back is deploying the earlier version, outside the same hours.
+If the two releases' compose files pin different `timescale/timescaledb` images, keep the newer `image:` line of `timescaledb` in the file you paste: an older image may not load a database whose extension was updated.
+
+**The schema did not change** between the two versions (the newer release's notes say so, and so does every release in between):
+
+1. Stop ingest, the bot and serve, as in "Upgrade to a new version", step 2.
+2. In the stack's editor, replace the file with the earlier release's `docker-compose.yml` and click "Update the stack".
+3. Check as in "First deploy", step 5.
+
+**The schema changed**, or you are not sure: the earlier version cannot run on the newer database (its `migrate` fails with `Can't locate revision`), so the backup taken before the upgrade goes back first.
+Everything recorded since that backup is lost, so roll back soon or not at all.
+
+1. Restore that backup: "Restore from a dump", steps 1 and 2, then "Verify a restore".
+   Do not run `migrate` or start the services: they are still the newer version.
+2. In the stack's editor, replace the file with the earlier release's `docker-compose.yml` and click "Update the stack".
+3. Check as in "First deploy", step 5.
 
 ## Timescale image bump
 
-The compose file and CI pin one `timescale/timescaledb` image tag.
+The release's compose file pins one `timescale/timescaledb` image tag.
 A volume created by an older image keeps the old extension version until you update it.
-
-Either wipe the volume (only while the data is disposable):
+After upgrading to a release that moves the tag:
 ```
-$COMPOSE down -v
-$COMPOSE up -d timescaledb
-$COMPOSE run --rm migrate
-$COMPOSE up -d --wait
-```
-
-Or keep the data and update the extension in place.
-Take a backup first.
-```
-$COMPOSE pull timescaledb
-$COMPOSE up -d timescaledb
+docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
 psql -X -c "ALTER EXTENSION timescaledb UPDATE"
 psql -c "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
-$COMPOSE run --rm migrate
-$COMPOSE restart ingest bot serve
+docker start -a rocketstocks-v2-migrate-1
+docker start rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
 ```
+Running `migrate` again covers a migration that needed the newer extension and failed during the upgrade.
 `ALTER EXTENSION ... UPDATE` must be the first statement in a fresh session, which `psql -X -c` is.
 `extversion` must equal the version in the image tag.
 
@@ -201,11 +287,13 @@ If the request fails:
   A rejected exchange needs a fresh `/setup schwab`.
 - A request left open longer than 10 minutes expires; run the command again.
 
-The local fallback, when Discord or the bot is down, is a login from the VM.
-The manual flow prints the sign-in URL and takes the pasted callback URL at the prompt; it runs in the ingest service, which carries the Schwab credentials and the ingest DSN:
+The fallback, when Discord or the bot is down, is a sign-in from the VM.
+It prints the sign-in URL and takes the pasted callback URL at the prompt, in the ingest container, which carries the Schwab credentials and the ingest DSN:
 ```
-$COMPOSE run --rm --no-deps -v "$PWD/scripts:/scripts:ro" ingest python /scripts/acceptance/schwab_manual_login.py
+docker exec -it rocketstocks-v2-ingest-1 python -m rs_ingest.tools.login --manual
 ```
+In Portainer instead: Containers, `rocketstocks-v2-ingest-1`, Console, "Connect", then `python -m rs_ingest.tools.login --manual`.
+If ingest is not running, use `rs_run ingest -it "$(rs_image)" python -m rs_ingest.tools.login --manual`.
 On a development machine with a browser, `.venv/bin/python -m rs_ingest.tools.login` opens the sign-in itself; it needs `SCHWAB_API_KEY`, `SCHWAB_API_SECRET`, `RS_EDGAR_USER_AGENT` and a superuser or ingest `RS_DB_URL` in the environment.
 Ingest notices the new token on its next token poll (`RS_INGEST_TOKEN_POLL_SECONDS`): it resumes Schwab jobs when the stored token's database timestamp is newer than when they were paused.
 
@@ -220,7 +308,7 @@ It has no TLS and no rate limits, so it must never be reachable from the interne
 
 ### Set the key and the bind address
 
-1. Add to `.env`, each value generated on the VM:
+1. Set these stack variables, each value generated on the VM:
    ```
    RS_DB_PASSWORD_SERVE=<openssl rand -hex 24>
    RS_SERVE_API_KEY=<openssl rand -hex 32>
@@ -228,14 +316,13 @@ It has no TLS and no rate limits, so it must never be reachable from the interne
    ```
    Without `RS_SERVE_BIND` the API listens on `127.0.0.1` and only the VM itself can call it.
    Use an interface address, never `0.0.0.0`: ports Docker publishes bypass the host firewall (`ufw`), so the bind address is what keeps others out.
-2. Apply it:
+2. Click "Update the stack" (the file stays as it is), outside the hours named in "Upgrade to a new version", then:
    ```
-   $COMPOSE up -d --wait
-   $COMPOSE ps serve
+   docker ps --filter name=rocketstocks-v2-serve-1 --format '{{.Status}}'
    ```
    `serve` must be `healthy`.
    It restarts over and over if the key is missing, shorter than 16 characters, or not printable ASCII without spaces.
-   `$COMPOSE logs serve` shows `invalid configuration` with the rule the key must meet, the same line for each case, so it does not say which one it is.
+   `docker logs rocketstocks-v2-serve-1` shows `invalid configuration` with the rule the key must meet, the same line for each case, so it does not say which one it is.
 3. From another machine on the network, with `KEY` holding the key:
    ```
    curl -s -H "Authorization: Bearer $KEY" "http://<bind address>:8400/v1/bars/SPY"
@@ -251,8 +338,8 @@ Without a `snapshot_date` it reads the latest `nightly` snapshot stored before t
 
 ### Rotate the key
 
-1. Replace `RS_SERVE_API_KEY` in `.env` with a new `openssl rand -hex 32`.
-2. `$COMPOSE up -d --wait serve` recreates the container with it.
+1. Replace the stack variable `RS_SERVE_API_KEY` with a new `openssl rand -hex 32`.
+2. "Update the stack" recreates `serve` with it.
 3. Give the new key to every caller.
    The old one now gets a 401.
 
@@ -260,7 +347,7 @@ Without a `snapshot_date` it reads the latest `nightly` snapshot stored before t
 
 1. On the VM, see what the port is bound to:
    ```
-   $COMPOSE port serve 8400
+   docker port rocketstocks-v2-serve-1 8400
    ```
    It must print the address in `RS_SERVE_BIND`, not `0.0.0.0`.
 2. Confirm your router forwards no port to 8400 on the VM.
@@ -282,7 +369,7 @@ Done when a real Popularity Alert posts and carries a Track record.
 1. Leave the stack running with a valid token, Popularity history and bars loaded.
    Once the evening sweep's bars have caught up (its log line `daily_bars through ...` with nothing failed; SPY and the Triggered stocks come first, so the Track record does not wait for the rest of the Universe), measure the Track record once rather than waiting for the sweep to reach it:
    ```
-   $COMPOSE exec ingest python -m rs_ingest.outcomes
+   docker exec rocketstocks-v2-ingest-1 python -m rs_ingest.outcomes
    ```
    The job reads every stored Popularity snapshot, so it takes minutes.
    It rewrites the whole Track record each run, so a rerun is always safe.
@@ -317,7 +404,7 @@ Done when a real Popularity Alert posts and carries a Track record.
 
 If no surge fires for days, stage a clearly marked test Alert through the real write path to prove the posting path (it is not a real Alert; its symbol is `TEST-` and the time, because the database allows one Alert per stock per Eastern day):
 ```
-$COMPOSE run --rm --no-deps migrate python -m rs_bot.tools.stage_alert
+rs_run migrate "$(rs_image)" python -m rs_bot.tools.stage_alert
 ```
 
 ## Rehearsals
@@ -346,11 +433,11 @@ Either needs a stored Universe (see "The nightly sweep").
    schwab-py stores `{"creation_timestamp": ..., "token": {...}}`; check the shape first with `psql -c "SELECT jsonb_object_keys(token_data) FROM schwab_tokens"`.
    ```
    psql -c "UPDATE schwab_tokens SET token_data = jsonb_set(jsonb_set(token_data, '{token,refresh_token}', '\"expired\"'), '{token,expires_at}', '0')"
-   $COMPOSE restart ingest
+   docker restart rocketstocks-v2-ingest-1
    ```
    The restart makes ingest reload the broken token and stops the pass in flight; the zero `expires_at` forces a refresh on the first Schwab call.
    Ingest runs its Schwab jobs at startup, and the one that owes work (the evening sweep in the evening, the morning pass in the morning) makes that call within a minute, resuming the pass.
-3. Expect, in `$COMPOSE logs ingest`: `Schwab token dead - pausing Schwab jobs`.
+3. Expect, in `docker logs rocketstocks-v2-ingest-1`: `Schwab token dead - pausing Schwab jobs`.
    Expect in the ops channel: exactly one Ops ping, "Schwab token is dead ...".
    Expect `schwab_token_dead 1` and `cron_job_runs{job_name="evening_sweep",outcome="auth_error"}` (or `morning_open_interest`) on the metrics port, and `deferred_token_dead` outcomes for the Schwab jobs when one of their slots comes due.
    Run the chain query of step 1 twice, a minute apart: `recorded` no longer rises, the two readings are equal, and `tombstones` is the baseline's.
@@ -385,8 +472,8 @@ Do it while a chain pass is running (the evening chains from 18:10 to 18:50 ET, 
    ```
    sudo kill -9 "$(sudo docker inspect -f '{{.State.Pid}}' rocketstocks-v2-ingest-1)"
    ```
-   Do not use `$COMPOSE kill` here: Docker treats it as a manual stop, and the restart policy never brings the container back.
-3. Confirm the restart policy brought ingest back (`$COMPOSE ps` shows it up again, with a fresh start time).
+   Do not use `docker kill` here: Docker treats it as a manual stop, and the restart policy never brings the container back.
+3. Confirm the restart policy brought ingest back (`docker ps` shows it up again, with a fresh start time).
    Ingest runs the poll and every Schwab pass at startup, so it finishes the interrupted boundary and resumes the pass: its log line `chains of <date>: ... M already recorded` has `M` equal to the `recorded` you read just before the kill or higher (the underlying in flight at the kill had no record and is fetched again).
 4. Repeat the count query.
    Expect: snapshot rows for the interrupted boundary are present exactly once (the key is `polled_at, ticker` with `ON CONFLICT DO NOTHING`), every hit has exactly one `candidate` (its key is the Trigger, rule version, stock and hit time), and a rerun of the same boundary added no Alert.
@@ -397,7 +484,7 @@ Do it while a chain pass is running (the evening chains from 18:10 to 18:50 ET, 
    ```
    Both counts must be 0 and each boundary's `count` must equal its `count(DISTINCT ticker)`.
    The chain query of step 1 must show `recorded` never falling and `tombstones` unchanged, and the pass finishing at the Universe's optionable count; a chain is stored with its fetch record in one transaction, so a kill leaves both or neither.
-5. A graceful stop is a separate, simpler check: `$COMPOSE stop ingest` must exit within `stop_grace_period` (45s) with a clean shutdown log.
+5. A graceful stop is a separate, simpler check: `docker stop rocketstocks-v2-ingest-1` must exit within `stop_grace_period` (45s) with a clean shutdown log.
 
 ### Bot restart after an unrecorded send
 
@@ -405,16 +492,16 @@ Goal: a send the bot made but did not record is found in history after a restart
 
 1. Post a marked test Alert and let the bot deliver it:
    ```
-   $COMPOSE run --rm --no-deps migrate python -m rs_bot.tools.stage_alert
+   rs_run migrate "$(rs_image)" python -m rs_bot.tools.stage_alert
    psql -c "SELECT id, delivery, message_id FROM alerts ORDER BY id DESC LIMIT 1"
    ```
    Expect `posted` with a message id, and one message in Discord.
    Note the row's `id` (not its `message_id`) for the next step.
 2. Put the row back as a crash between the send and its record leaves it:
    ```
-   $COMPOSE stop bot
+   docker stop rocketstocks-v2-bot-1
    psql -c "UPDATE alerts SET delivery = 'sending', posted_at = NULL, message_id = NULL WHERE id = <id>"
-   $COMPOSE start bot
+   docker start rocketstocks-v2-bot-1
    ```
    The `UPDATE` must print `UPDATE 1`; `UPDATE 0` means the id was wrong and nothing is being tested.
 3. Expect the row back at `posted` with the same `message_id` as before and Discord still showing one message.
@@ -430,9 +517,9 @@ Then do the same with a Report in flight, within an hour of staging the Alert ab
    Expect `posted` with a message id, and one Report in the thread.
 5. Put the Report back as a crash between its send and its record leaves it:
    ```
-   $COMPOSE stop bot
+   docker stop rocketstocks-v2-bot-1
    psql -c "UPDATE report_delivery SET delivery = 'sending', posted_at = NULL, message_id = NULL WHERE alert_id = <id>"
-   $COMPOSE start bot
+   docker start rocketstocks-v2-bot-1
    ```
 6. Expect the row back at `posted` with the same `message_id` and the thread still showing one Report.
    The bot log has `the Report was sent and never recorded`.
@@ -531,15 +618,15 @@ psql -c "SELECT hit_at, verdict, raw_score, strength FROM candidate WHERE symbol
 
 ### Tune the selector on the stored history
 
-`scripts/calibrate_selection.py` replays the rule, the score, the bar and the verdicts over every stored Popularity snapshot and prints aggregates only: per Eastern day, the candidates, the stocks hit and the verdict counts; the score percentiles; and a summary of Alerts and replies per day for several bar targets and reply margins.
-It reads `popularity_snapshot` in a read-only transaction through the ingest container's own `RS_DB_URL`, uses only the standard library and psycopg, and needs no rebuild or restart.
-From the host, in the directory with the compose file:
+`rs_ingest.tools.calibrate_selection` replays the rule, the score, the bar and the verdicts over every stored Popularity snapshot and prints aggregates only: per Eastern day, the candidates, the stocks hit and the verdict counts; the score percentiles; and a summary of Alerts and replies per day for several bar targets and reply margins.
+It reads `popularity_snapshot` in a read-only transaction through the ingest container's own `RS_DB_URL`, and restarts nothing.
+On the VM:
 ```
-$COMPOSE exec -T ingest python - < scripts/calibrate_selection.py > selector-calibration.txt
+docker exec rocketstocks-v2-ingest-1 python -m rs_ingest.tools.calibrate_selection > selector-calibration.txt
 ```
 Progress goes to the terminal on stderr and the report to the file.
 It takes minutes (the database computes each stock's Baseline for each day), and holds nothing but the hits in memory.
-Pass other settings after the dash: `python - --targets 3,4,5 --margins 0.05,0.1`.
+Pass other settings after the module name, for example `--targets 3,4,5 --margins 0.05,0.1`.
 The constants it recommends changing live in `services/ingest/src/rs_ingest/selector.py`.
 
 ### Who uses `/report`
@@ -622,7 +709,7 @@ A pass whose very first run stopped before recording anything leaves that one se
 
 Read a night:
 ```
-$COMPOSE logs ingest | grep -E "(evening|morning) chains of"
+docker logs rocketstocks-v2-ingest-1 2>&1 | grep -E "(evening|morning) chains of"
 psql -c "SELECT chain_pass, session_date, count(*) AS recorded, count(*) FILTER (WHERE status = 'ok') AS ok, count(*) FILTER (WHERE status = 'empty') AS empty, count(*) FILTER (WHERE status = 'rejected') AS rejected, count(*) FILTER (WHERE status = 'failed') AS tombstones, min(fetched_at AT TIME ZONE 'America/New_York') AS first_at, max(fetched_at AT TIME ZONE 'America/New_York') AS last_at FROM chain_fetch GROUP BY 1, 2 ORDER BY 2 DESC, 1 LIMIT 4"
 ```
 The log line reads `<pass> chains of <date>: N underlyings in the roster, M already recorded, ... calls`.
@@ -670,13 +757,13 @@ A stock already at the last settled session is not checked until the next sessio
 An answer that shares no session with the stored bars is a ticker reused by another company (or a stock halted for the whole overlap), and replaces the stored history the same way: the job logs `no session in common with the stored bars` and the run summary counts it in `N replaced (reused ticker)`.
 Count repairs in the run summary (`N repaired`):
 ```
-$COMPOSE logs ingest | grep "daily_bars through"
+docker logs rocketstocks-v2-ingest-1 2>&1 | grep "daily_bars through"
 ```
 
 If the run stops (the stop time, a 429, a restart), the next run resumes where it left off, because each symbol's bars and request are committed together.
 Watch it with:
 ```
-$COMPOSE logs -f ingest | grep daily_bars
+docker logs -f rocketstocks-v2-ingest-1 2>&1 | grep daily_bars
 psql -c "SELECT count(*) AS asked FROM bar_request"
 ```
 
@@ -695,7 +782,7 @@ A source that is stale, unreadable (a 503, a cut download) or looks truncated is
 A cut download is already caught by its missing footer, so the size guard only fires on a complete but much smaller file: one with under 90 percent of the previous snapshot's entries is treated as truncated.
 If Ops says a file looks truncated and the file is genuinely that much smaller, take the snapshot by hand with the guard off, the same evening or before the next open (the stamp rule still applies):
 ```
-$COMPOSE run --rm --no-deps ingest python -m rs_ingest.tools.universe_snapshot --accept-shrink
+docker exec rocketstocks-v2-ingest-1 python -m rs_ingest.tools.universe_snapshot --accept-shrink
 ```
 It runs the nightly code for the current session, refuses a stale or cut file as usual, does nothing if the session already has its snapshot, and exits 0 once the snapshot is stored.
 Between 18:05 and 20:00 ET it waits and retries every 15 minutes until the files qualify or 20:00, like the job; after 20:00 it makes one attempt and exits 1 if the night still has no snapshot.
@@ -711,7 +798,7 @@ When no snapshot exists at all the run fails with `no Universe snapshot exists y
 
 Read the result and the night's counts:
 ```
-$COMPOSE logs ingest | grep "Universe of"
+docker logs rocketstocks-v2-ingest-1 2>&1 | grep "Universe of"
 psql -c "SELECT * FROM universe_snapshot ORDER BY snapshot_date DESC LIMIT 5"
 ```
 The log line reads `Universe of <date>: N listings (...), N optionable, N optionable symbols joined no listing`; about 13,000 listings, about 5,440 optionable and about 40 unjoined (index products, OTC names) is the shape to expect.
@@ -737,19 +824,20 @@ It reads the Schwab token without writing it, keeps to 20 calls a minute by defa
 1. Check the plan without touching Schwab or the database:
    ```
    mkdir -p ~/sweep-probe
-   $COMPOSE run --rm --no-deps --user "$(id -u):$(id -g)" -v ~/sweep-probe:/probe ingest python -m rs_ingest.tools.sweep_probe run --out /probe --dry-run
+   rs_run ingest --user "$(id -u):$(id -g)" -v ~/sweep-probe:/probe "$(rs_image)" python -m rs_ingest.tools.sweep_probe run --out /probe --dry-run
    ```
 2. Start it detached.
    Its first Schwab call is a check, and it exits non-zero at once when the token or Schwab does not answer.
    By default the first sample is five minutes after the next session's close and it samples through the next morning, so start it before a close:
    ```
-   $COMPOSE run -d --no-deps --user "$(id -u):$(id -g)" -v ~/sweep-probe:/probe ingest python -m rs_ingest.tools.sweep_probe run --out /probe
+   rs_run ingest --rm=false -d --name sweep-probe --user "$(id -u):$(id -g)" -v ~/sweep-probe:/probe "$(rs_image)" python -m rs_ingest.tools.sweep_probe run --out /probe
    ```
+   `docker logs -f sweep-probe` follows it, and `docker rm sweep-probe` removes it once it has ended.
    A rerun with the same `--out` resumes where it stopped.
    Its rate limit is its own and not ingest's shared budget, so run it when no pass of the nightly sweep is running, or the two together can pass Schwab's 120 a minute.
 3. Print the aggregates and copy the numbers you need into `docs/reference/schwab-facts.md` (aggregates only, never rows or payloads):
    ```
-   $COMPOSE run --rm --no-deps --user "$(id -u):$(id -g)" -v ~/sweep-probe:/probe ingest python -m rs_ingest.tools.sweep_probe summary /probe
+   rs_run ingest --user "$(id -u):$(id -g)" -v ~/sweep-probe:/probe "$(rs_image)" python -m rs_ingest.tools.sweep_probe summary /probe
    ```
 
 ### Disk space
@@ -763,7 +851,7 @@ Disk alarms are the host's own tool, not the stack's.
 Alarm when the filesystem holding the database volume passes 70% used, so there are weeks left to grow it before it fills.
 Find that filesystem:
 ```
-sudo docker volume inspect rocketstocks-v2_timescale_data -f '{{ .Mountpoint }}'
+docker volume inspect rocketstocks-v2_timescale_data -f '{{ .Mountpoint }}'
 df -h <the mountpoint it printed>
 ```
 When Postgres runs out of disk, every write fails: ingest's jobs, the poll and the bot.
@@ -796,7 +884,7 @@ The first step depends on the host and is yours; the steps after it run inside t
    sudo resize2fs /dev/<partition>
    ```
    With LVM, run `sudo pvresize /dev/<partition>`, `sudo lvextend -r -l +100%FREE /dev/<vg>/<lv>` instead of the last two lines; with `xfs`, `sudo xfs_growfs <mountpoint>` instead of `resize2fs`.
-4. `df -h <the mountpoint>` shows the new size, and the stack never needed to stop: `$COMPOSE ps` still shows `ingest` and `bot` healthy.
+4. `df -h <the mountpoint>` shows the new size, and the stack never needed to stop: `docker ps` still shows `ingest` and `bot` healthy.
    Raise the alarm's threshold only if you want it to track the new size; it is a percentage and already does.
 
 ### The night that records the sweep
@@ -810,7 +898,7 @@ One-time, before the night:
 2. Have a Universe stored: the chains read the latest one and fetch nothing without it.
    Either wait for one evening's `universe_snapshot` or take it by hand (see "The Universe snapshot") and confirm `psql -c "SELECT snapshot_date, count(*) FROM universe_listing WHERE optionable GROUP BY 1 ORDER BY 1 DESC LIMIT 1"` shows about 5,500.
 3. Set the disk alarm and note `df` (see "Disk space").
-4. Check `.env`: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` unset or 120, and `RS_INGEST_DAILY_BARS_STOP_AT` unset or 03:00.
+4. Check the stack's variables: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` unset or 120, and `RS_INGEST_DAILY_BARS_STOP_AT` unset or 03:00.
 
 The evening (a trading day; a restart during the evening resumes, so the night survives one):
 
@@ -841,10 +929,11 @@ If a pass was missed (the stack down, a dead token past the deadline), its under
 
 ### Logs, metrics and health
 
-- Logs are JSON on stdout: `$COMPOSE logs -f ingest bot serve`.
+- Logs are JSON on stdout: `docker logs -f rocketstocks-v2-ingest-1` (likewise `bot` and `serve`), or Containers, Logs in Portainer.
+  They belong to the container, so an upgrade starts them afresh.
   Each record carries `service` and a `correlation_id`.
 - Metrics are on `127.0.0.1:9090` (ingest), `127.0.0.1:9091` (bot) and `127.0.0.1:9092` (serve).
-- Health: `$COMPOSE ps`.
+- Health: `docker ps`, or the stack's page in Portainer.
   Ingest's check reads the loop heartbeat from its metrics, so a hung loop turns it unhealthy; `RS_INGEST_HEALTH_MAX_AGE_SECONDS` sets the limit.
   The bot's check probes its metrics port.
   Serve's check calls `/health`, which fails when the database does not answer.
@@ -921,6 +1010,7 @@ Back up the whole database anyway; it is the simplest way to be sure neither is 
 A dump also contains the Schwab refresh token (`schwab_tokens`).
 Store backups as you would a credential.
 Losing the token costs only one `/setup schwab`.
+The database does not hold the stack's variables; keep your copy of them too.
 
 ### How to back up
 
@@ -928,13 +1018,13 @@ Use whichever of these fits your host, and store the result off the VM.
 
 - A logical dump, taken while the stack runs:
   ```
-  $COMPOSE exec -T timescaledb pg_dump -U postgres -d rocketstocks -Fc > rocketstocks.dump
+  docker exec rocketstocks-v2-timescaledb-1 pg_dump -U postgres -d rocketstocks -Fc > rocketstocks.dump
   ```
   `pg_dump` prints a warning about circular foreign keys on `continuous_agg`; it is expected.
   Check the file before relying on it: an empty file means the dump failed, even when nothing on screen said so.
   ```
   ls -l rocketstocks.dump
-  $COMPOSE exec -T timescaledb pg_restore --list < rocketstocks.dump | tail -1
+  docker exec -i rocketstocks-v2-timescaledb-1 pg_restore --list < rocketstocks.dump | tail -1
   ```
   The size is far from zero and `pg_restore` prints the dump's last entry, not an error.
 - A block-level, crash-consistent snapshot of the VM disk or the `timescale_data` volume.
@@ -945,39 +1035,40 @@ They are vendor data and never get committed.
 
 ### Restore from a dump
 
-Restore into a fresh, empty database: a new volume, with the stack down.
+The dump goes into a fresh, empty database.
+On a new host, first make the stack as in "First deploy" with the release the dump was taken on.
 
-1. Stop the stack, delete the old database volume and start only the database on a new empty one.
-   `down -v` deletes the existing database, so be sure that is what you want.
-   On a new host there is no volume yet, and `$COMPOSE down` alone is enough.
+1. Stop the services that write; the database stays up:
    ```
-   $COMPOSE down -v
-   $COMPOSE up -d timescaledb
+   docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
    ```
-   Do not run the migrate gate yet: the dump carries the schema.
-2. Put Timescale into restore mode, load the dump, then leave restore mode.
+2. Replace the database, put Timescale into restore mode, load the dump, then leave restore mode.
+   `dropdb` deletes the existing database, so be sure that is what you want.
    Each statement runs in its own session, as shown.
    ```
+   docker exec rocketstocks-v2-timescaledb-1 dropdb -U postgres --force rocketstocks
+   docker exec rocketstocks-v2-timescaledb-1 createdb -U postgres rocketstocks
+   psql -X -At -c "CREATE EXTENSION IF NOT EXISTS timescaledb"
    psql -X -At -c "SELECT timescaledb_pre_restore()"
-   $COMPOSE exec -T timescaledb pg_restore -U postgres -d rocketstocks --no-owner --no-privileges < rocketstocks.dump
+   docker exec -i rocketstocks-v2-timescaledb-1 pg_restore -U postgres -d rocketstocks --no-owner --no-privileges < rocketstocks.dump
    psql -X -At -c "SELECT timescaledb_post_restore()"
    ```
    The image's Timescale version must be the same as or newer than the one that took the dump, and the Postgres major version must match.
    Read the `pg_restore` output: a clean restore prints nothing and exits 0.
-3. Re-apply the schema gate and the per-service database roles.
-   The dump leaves out role grants (`--no-privileges`), and roles belong to the cluster, not the database, so the migrate gate recreates them from the `RS_DB_PASSWORD_*` values in `.env`.
+3. Run the deployed version's migrate step again, then check the schema.
+   The dump leaves out role grants (`--no-privileges`), so the step reapplies them and the per-service roles' passwords from the stack's variables.
    If the dump is from an older release, it also upgrades the schema to head.
    ```
-   $COMPOSE run --rm migrate
-   $COMPOSE run --rm --no-deps migrate python -m rs_migrate current
-   $COMPOSE run --rm --no-deps migrate python -m rs_migrate check
+   docker start -a rocketstocks-v2-migrate-1
+   rs_run migrate "$(rs_image)" python -m rs_migrate current
+   rs_run migrate "$(rs_image)" python -m rs_migrate check
    ```
-   `current` must print the head revision and `check` must print nothing.
+   `current` must print the head revision and `check` must report no drift.
    Verify the restore now (see "Verify a restore"), before anything writes new rows.
-4. Start the stack and watch it come up healthy on the restored data:
+4. Start the services and watch them come up healthy on the restored data:
    ```
-   $COMPOSE up -d --wait
-   $COMPOSE ps
+   docker start rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1
+   docker ps
    ```
 5. Account for the gap between the backup and now.
    Popularity snapshots from that window are lost for good.
@@ -986,9 +1077,17 @@ Restore into a fresh, empty database: a new volume, with the stack down.
 
 ### Restore from a volume snapshot
 
-1. Restore the snapshot to the volume and start only the database: `$COMPOSE up -d timescaledb`.
-2. Confirm `database system is ready to accept connections` in `$COMPOSE logs timescaledb`.
-3. Run the migrate gate and the `current` and `check` commands from step 3 above, then start the stack.
+1. Stop all four running containers:
+   ```
+   docker stop rocketstocks-v2-ingest-1 rocketstocks-v2-bot-1 rocketstocks-v2-serve-1 rocketstocks-v2-timescaledb-1
+   ```
+   Do not use "Stop this stack" here: it removes the containers.
+   Then restore the snapshot to the volume, with your own tools, and only after that start the database alone:
+   ```
+   docker start rocketstocks-v2-timescaledb-1
+   ```
+2. Confirm `database system is ready to accept connections` in `docker logs rocketstocks-v2-timescaledb-1`.
+3. Run the migrate step and the `current` and `check` commands from step 3 above, then start the services as in step 4.
 
 ### Verify a restore
 
