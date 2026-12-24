@@ -4,6 +4,7 @@
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 import psycopg
 import pytest
@@ -18,11 +19,14 @@ from rs_domain import (
     IntradayBackfill,
     IntradayPoll,
     IntradayReading,
+    PaperFill,
     PopularityOrigin,
     PopularitySnapshot,
     ReadingOrigin,
     StoredDailyBar,
     TrackRecord,
+    TradeSide,
+    TradeState,
 )
 from rs_migrate.__main__ import main
 from rs_migrate.roles import (
@@ -43,6 +47,7 @@ from rs_persistence import (
     Base,
     DailyBarRepository,
     IntradayRepository,
+    PaperTradeRepository,
     PopularityRepository,
     ReportDeliveryRepository,
     ReportUseRepository,
@@ -114,7 +119,8 @@ def _clear_data(r: Roles) -> None:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
             " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
-            " intraday_reading, intraday_poll, intraday_backfill, schwab_budget RESTART IDENTITY"
+            " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill, paper_trade_request"
+            " RESTART IDENTITY"
         )
 
 
@@ -278,6 +284,28 @@ def test_bot_records_report_uses_and_can_change_only_whether_they_were_shared(ro
         with roles.connect(service) as conn:
             _denied(conn, "SELECT * FROM report_use")
             _denied(conn, "INSERT INTO report_use (discord_user_id, used_at) VALUES (1, now())")
+
+
+def test_bot_asks_for_paper_trades_but_cannot_write_a_fill(roles):
+    with roles.connect("bot") as conn:
+        conn.execute(
+            "INSERT INTO paper_trade_request (player_id, requested_at, symbol, side, shares)"
+            " VALUES (1, now(), 'AAA', 'buy', 1)"
+        )
+        conn.execute("UPDATE paper_trade_request SET state = 'cancelled', settled_at = now()")
+        conn.execute("SELECT * FROM paper_fill")
+        _denied(conn, "UPDATE paper_trade_request SET shares = 2")
+        _denied(conn, "DELETE FROM paper_trade_request")
+        _denied(
+            conn,
+            "INSERT INTO paper_fill (request_id, player_id, symbol, side, shares, price, traded_at, filled_at)"
+            " VALUES (1, 1, 'AAA', 'buy', 1, 1, now(), now())",
+        )
+        _denied(conn, "UPDATE paper_fill SET shares = 2")
+        _denied(conn, "DELETE FROM paper_fill")
+    with roles.connect("serve") as conn:
+        for table in ("paper_trade_request", "paper_fill"):
+            _denied(conn, f"SELECT * FROM {table}")
 
 
 def test_bot_reads_the_universe_but_writes_none_of_it(roles):
@@ -580,6 +608,27 @@ async def test_services_run_their_real_repositories_under_their_roles(roles):
         uses = ReportUseRepository(s)
         await uses.mark_shared(await uses.record(42, NOW))
         await s.commit()
+
+    # the paper trade path crosses them too: bot asks, ingest fills.
+    async with bot() as s:
+        request_id = await PaperTradeRepository(s).request(42, "AAA", TradeSide.BUY, 1, NOW)
+        await s.commit()
+    async with ingest() as s:
+        trades = PaperTradeRepository(s)
+        assert [r.id for r in await trades.open_requests()] == [request_id]
+        assert await trades.lock_open(request_id)
+        assert await trades.fills(42) == []
+        fill = PaperFill(
+            request_id=request_id, player_id=42, symbol="AAA", side=TradeSide.BUY, shares=1,
+            price=Decimal("1.5"), traded_at=NOW, filled_at=NOW,
+        )
+        assert await trades.fill(fill)
+        await s.commit()
+    async with bot() as s:
+        trades = PaperTradeRepository(s)
+        assert not await trades.cancel(request_id, NOW)
+        assert (await trades.get(request_id)).state is TradeState.FILLED
+        assert await trades.fill_of(request_id) == fill
 
     # ingest rewrites a Trigger version's Outcomes and Track record; the bot reads the Track record.
     async with ingest() as s:

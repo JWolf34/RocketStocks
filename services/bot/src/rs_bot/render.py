@@ -20,6 +20,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -152,7 +153,7 @@ def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.
         )
     if not lines:
         lines.append("It escalated; the details were not stored.")
-    lines.append(f"As of {_when(payload.polled_at)}")
+    lines.append(f"As of {when(payload.polled_at)}")
     embed = discord.Embed(
         title=f"{alert.symbol} · escalated",
         description=_clip("\n".join(lines), MAX_DESCRIPTION),
@@ -191,7 +192,7 @@ def _unavailable(fact: FactUnavailable) -> str:
     return f"unavailable: {fact.reason}"
 
 
-def _when(moment: datetime) -> str:
+def when(moment: datetime) -> str:
     """A moment as Discord timestamp markup, so each reader sees their own zone."""
     unix = int(moment.timestamp())
     return f"<t:{unix}:f> (<t:{unix}:R>)"
@@ -224,7 +225,7 @@ def _rule_text(payload: PopularitySurgePayload) -> str:
             lines.append(
                 f"- {_RULE_NAME[rule]}: #{payload.rank_24h_ago} to #{payload.rank} (gained {payload.rank_gain})"
             )
-    lines.append(f"Popularity as of {_when(payload.polled_at)}")
+    lines.append(f"Popularity as of {when(payload.polled_at)}")
     return "\n".join(lines)
 
 
@@ -234,7 +235,7 @@ def _price_text(payload: PopularitySurgePayload) -> str:
         return _unavailable(fact)
     return (
         f"${fact.last_price:,.2f} ({fact.change_pct:+.2f}% vs previous close ${fact.previous_close:,.2f})\n"
-        f"As of {_when(fact.quote_time)}"
+        f"As of {when(fact.quote_time)}"
     )
 
 
@@ -380,7 +381,7 @@ def alert_price_field(alert: Alert) -> tuple[str, str]:
     """The price saved with the Alert and its quote time, or why the Alert has none."""
     name = "Price at the Alert"
     if alert.alert_price is not None and alert.quote_time is not None:
-        return name, f"{_dollars(alert.alert_price)}\nAs of {_when(alert.quote_time)}"
+        return name, f"{dollars(alert.alert_price)}\nAs of {when(alert.quote_time)}"
     try:
         fact = PopularitySurgePayload.model_validate(alert.payload).facts.price_move
     except ValueError:  # another Trigger's payload, or one that no longer parses
@@ -403,7 +404,7 @@ def popularity_field(latest: LatestPopularity | None, normal: Normal | None) -> 
     polls say what that is."""
     if latest is None:
         return "Popularity", "No Popularity is stored for this stock."
-    lines = [f"As of {_when(latest.polled_at)}"]
+    lines = [f"As of {when(latest.polled_at)}"]
     if latest.listed:
         now = f"#{latest.last.rank:,} with {_mentions(latest.last.mentions)}"
         if normal is None:
@@ -414,7 +415,7 @@ def popularity_field(latest: LatestPopularity | None, normal: Normal | None) -> 
             lines.append(f"{now}, {latest.last.mentions / normal.mentions:.1f}x its normal {normal.mentions:,}")
     else:
         lines.append("Not listed at the latest poll.")
-        lines.append(f"Last listed {_when(latest.last.polled_at)}")
+        lines.append(f"Last listed {when(latest.last.polled_at)}")
         if normal is None:
             lines.append(f"{_NO_NORMAL.capitalize()}.")
         elif normal.mentions == 0:
@@ -463,7 +464,7 @@ def price_field(reading: PriceReading | None) -> tuple[str, str]:
     if reading.sessions_behind:
         plural = "" if reading.sessions_behind == 1 else "s"
         lines.append(f"Its last bar is {reading.sessions_behind} session{plural} behind {BENCHMARK}'s.")
-    return f"Price (closed {_day(reading.session)} at {_dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
+    return f"Price (closed {_day(reading.session)} at {dollars(reading.close)})", _clip("\n".join(lines), MAX_VALUE)
 
 
 def volume_field(reading: VolumeReading | None) -> tuple[str, str]:
@@ -597,7 +598,7 @@ def _percent(value: float | Gap | None) -> str:
     return f"{value * 100:+.1f}%" if isinstance(value, float) else "n/a"
 
 
-def _dollars(price: float) -> str:
+def dollars(price: float | Decimal) -> str:
     return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
 
 

@@ -17,6 +17,7 @@ from rs_bot.pings import NO_MAPPINGS, PingRoles
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FakeMember, FakeRoles, FixedClock
+from rs_bot.trade import TradeCommand
 from rs_domain import POPULARITY_SURGE
 from rs_persistence import TriggerRoleRepository
 
@@ -271,6 +272,7 @@ def tree(session_factory) -> app_commands.CommandTree:
         flow=SchwabAuthFlow(session_factory),
         pings=PingRoles(session_factory),
         reports=ReportCommand(session_factory, FixedClock(), new_counters()),
+        trades=TradeCommand(session_factory, FixedClock()),
         admin_user_id=None,
     )
     return tree

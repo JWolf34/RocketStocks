@@ -9,16 +9,14 @@ message to start again.
 Neither the callback URL nor a token is ever logged or put in a stored error.
 """
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from typing import Any, Protocol
 
-import psycopg
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_domain import AuthRequestState, Clock, SchwabAuthRequest
+from rs_ingest.wake_loop import run_on_notify
 from rs_persistence import (
     AUTH_NOTIFY_CHANNEL,
     AUTH_REQUEST_WINDOW,
@@ -59,27 +57,16 @@ class AuthRequestHandler:
         self._conninfo = conninfo
         self._poll_seconds = poll_seconds
         self._contexts: dict[int, Any] = {}
-        self._wake = asyncio.Event()
 
     async def run(self) -> None:
         """Handle requests until cancelled."""
-        listener = None
-        if self._conninfo is not None:
-            listener = asyncio.create_task(self._listen(self._conninfo), name="schwab-auth-listen")
-        try:
-            while True:
-                try:
-                    await self.process_once()
-                except Exception:
-                    logger.exception("schwab auth request pass failed")
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(self._wake.wait(), timeout=self._poll_seconds)
-                self._wake.clear()
-        finally:
-            if listener is not None:
-                listener.cancel()
-                with suppress(asyncio.CancelledError):
-                    await listener
+        await run_on_notify(
+            self.process_once,
+            name="schwab auth",
+            channel=AUTH_NOTIFY_CHANNEL,
+            conninfo=self._conninfo,
+            poll_seconds=self._poll_seconds,
+        )
 
     async def process_once(self) -> None:
         async with self._session_factory() as session:
@@ -147,18 +134,3 @@ class AuthRequestHandler:
         await repo.fail(request_id, error)
         await session.commit()
         logger.warning("schwab auth request %d failed: %s", request_id, error)
-
-    async def _listen(self, conninfo: str) -> None:
-        backoff = 1.0
-        while True:
-            try:
-                async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
-                    await conn.execute(f'LISTEN "{AUTH_NOTIFY_CHANNEL}"')
-                    backoff = 1.0
-                    self._wake.set()  # anything that arrived while disconnected
-                    async for _ in conn.notifies():
-                        self._wake.set()
-            except Exception:
-                logger.warning("schwab auth LISTEN lost - reconnecting in %.0fs", backoff, exc_info=True)
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 30.0)

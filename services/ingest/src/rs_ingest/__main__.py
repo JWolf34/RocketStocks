@@ -22,6 +22,8 @@ from rs_ingest.cron import CronTable
 from rs_ingest.daemon import Daemon, TokenGate
 from rs_ingest.jobs import Dependencies, register_jobs
 from rs_ingest.metrics import DaemonMetrics
+from rs_ingest.monitored import MonitoredBatchQuotes
+from rs_ingest.paper_trades import PaperTradeHandler
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
 from rs_ingest.settings import LOGIN_HINT, IngestSettings
@@ -40,7 +42,7 @@ from rs_persistence import (
     psycopg_conninfo,
 )
 from rs_sources import ExchangeCalendar
-from rs_sources.schwab import SchwabOAuth
+from rs_sources.schwab import SchwabMarketData, SchwabOAuth
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +53,7 @@ async def run_daemon(settings: IngestSettings) -> int:
     configure_ops(clock=clock)
     engine = build_engine(settings.rs_db_url)
     metrics_server = None
-    auth_task = None
+    handler_tasks: list[asyncio.Task[None]] = []
     session_factory = build_session_factory(engine)
     token_store = SchwabTokenStore(session_factory)
     try:
@@ -63,6 +65,8 @@ async def run_daemon(settings: IngestSettings) -> int:
         cron = CronTable()
         health = HealthTracker("ingest")
         http = httpx.AsyncClient(timeout=15.0)
+        limiter = RateLimiter(settings.schwab_calls_per_minute, shared=SchwabBudget(session_factory))
+        calendar = ExchangeCalendar()
         register_jobs(
             cron,
             Dependencies(
@@ -70,10 +74,8 @@ async def run_daemon(settings: IngestSettings) -> int:
                 db_url=settings.rs_db_url,
                 clock=clock,
                 schwab=schwab,
-                schwab_limiter=RateLimiter(
-                    settings.schwab_calls_per_minute, shared=SchwabBudget(session_factory)
-                ),
-                calendar=ExchangeCalendar(),
+                schwab_limiter=limiter,
+                calendar=calendar,
                 http=http,
                 edgar_user_agent=settings.rs_edgar_user_agent,
                 trip_token_gate=gate.trip,
@@ -117,7 +119,17 @@ async def run_daemon(settings: IngestSettings) -> int:
             conninfo=psycopg_conninfo(settings.rs_db_url),
             poll_seconds=settings.auth_poll_seconds,
         )
-        auth_task = asyncio.create_task(auth_handler.run(), name="schwab-auth")
+        handler_tasks.append(asyncio.create_task(auth_handler.run(), name="schwab-auth"))
+        trade_handler = PaperTradeHandler(
+            session_factory,
+            lambda: MonitoredBatchQuotes(SchwabMarketData(schwab.client, calendar), health),
+            gate,
+            limiter,
+            calendar,
+            clock,
+            conninfo=psycopg_conninfo(settings.rs_db_url),
+        )
+        handler_tasks.append(asyncio.create_task(trade_handler.run(), name="paper-trades"))
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, daemon.request_stop)
@@ -126,10 +138,10 @@ async def run_daemon(settings: IngestSettings) -> int:
         logger.info("rs_ingest daemon stopped")
         return 0
     finally:
-        if auth_task is not None:
-            auth_task.cancel()
+        for task in handler_tasks:
+            task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await auth_task
+                await task
         # The daemon drains on its own exit; this covers a failure before it started.
         await token_store.drain()
         if metrics_server is not None:

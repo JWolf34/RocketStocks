@@ -36,6 +36,15 @@ from rs_domain.models import (
     UnpricedSymbol,
     Verdict,
 )
+from rs_domain.paper import (
+    MAX_TRADE_AGE,
+    PaperFill,
+    PaperTradeRequest,
+    RefusalFacts,
+    TradeRefusal,
+    TradeSide,
+    TradeState,
+)
 from rs_domain.payloads import (
     EscalationPayload,
     FactUnavailable,
@@ -57,6 +66,7 @@ __all__ = [
     "BENCHMARK",
     "EASTERN",
     "INTRADAY_POLL_MINUTES",
+    "MAX_TRADE_AGE",
     "POPULARITY_SURGE",
     "Alert",
     "PopularitySurgePayload",
@@ -77,6 +87,12 @@ __all__ = [
     "NextEarningsFact",
     "OpenInterest",
     "OptionContract",
+    "PaperFill",
+    "PaperTradeRequest",
+    "RefusalFacts",
+    "TradeRefusal",
+    "TradeSide",
+    "TradeState",
     "Outcome",
     "IntradayBackfill",
     "IntradayPoll",

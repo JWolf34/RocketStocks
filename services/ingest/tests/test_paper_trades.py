@@ -1,0 +1,499 @@
+"""One pass of the trade handler, from stored requests and faked quotes to the stored result.
+
+The database is real, the clock fixed and the calendar the exchange's; Schwab is faked at
+`get_quotes`, so the adapter that reads the answer is real too.
+"""
+
+import asyncio
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from rs_analysis.paper import rebuild_account
+from rs_domain import (
+    EASTERN,
+    TradeRefusal,
+    TradeSide,
+    TradeState,
+    UniverseCounts,
+    UniverseListing,
+    UniverseSnapshot,
+)
+from rs_ingest.monitored import MonitoredBatchQuotes
+from rs_ingest.paper_trades import PaperTradeHandler
+from rs_ingest.rate_limit import RateLimiter
+from rs_observability import HealthTracker
+from rs_persistence import (
+    PaperFillRow,
+    PaperTradeRepository,
+    UniverseRepository,
+    psycopg_conninfo,
+)
+from rs_sources import ExchangeCalendar
+from rs_sources.schwab import SchwabAuthError, SchwabMarketData
+
+CALENDAR = ExchangeCalendar()
+
+
+def eastern(day: date, hour: int, minute: int, second: int = 0) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, minute, second, tzinfo=EASTERN).astimezone(UTC)
+
+
+MONDAY = date(2026, 10, 19)
+TEN = eastern(MONDAY, 10, 0)
+HALF_DAY = date(2026, 11, 27)  # closes 13:00 ET
+ALEX, SAM = 7, 8
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.current = TEN
+
+    def now(self) -> datetime:
+        return self.current
+
+
+class FakeResponse:
+    def __init__(self, payload, status_code=200) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+class FakeSchwab:
+    """schwab-py's get_quotes: `prices` are the stocks it knows, each last traded `age`
+    before the clock's now unless `traded` says when."""
+
+    def __init__(self, clock: FakeClock) -> None:
+        self.clock = clock
+        self.calls: list[list[str]] = []
+        self.prices: dict[str, float] = {"AAA": 20.5, "BBB": 1000.0, "SPY": 600.25}
+        self.age = timedelta(seconds=2)
+        self.traded: dict[str, datetime | None] = {}
+        self.unusable: set[str] = set()
+        self.failure: int | Exception | None = None
+        self.during_call = None  # awaited while the answer is on its way
+
+    async def get_quotes(self, symbols):
+        self.calls.append(list(symbols))
+        if self.during_call is not None:
+            await self.during_call()
+        if isinstance(self.failure, Exception):
+            raise self.failure
+        if self.failure is not None:
+            return FakeResponse({}, status_code=self.failure)
+        payload = {}
+        for symbol in symbols:
+            if symbol not in self.prices:
+                payload.setdefault("errors", {"invalidSymbols": []})["invalidSymbols"].append(symbol)
+                continue
+            traded = self.traded.get(symbol, self.clock.now() - self.age)
+            quote = {
+                "lastPrice": 0 if symbol in self.unusable else self.prices[symbol],
+                "closePrice": 19.0,
+                "totalVolume": 1_000,
+                "quoteTime": int(self.clock.now().timestamp() * 1000),
+            }
+            if traded is not None:
+                quote["tradeTime"] = int(traded.timestamp() * 1000)
+            payload[symbol] = {"quote": quote}
+        return FakeResponse(payload)
+
+
+class Gate:
+    def __init__(self) -> None:
+        self.dead = False
+        self.trips: list[str] = []
+
+    async def trip(self, reason: str, *, run_started: datetime | None = None) -> None:
+        self.dead = True
+        self.trips.append(reason)
+
+
+class Desk:
+    """The handler over a fake Schwab, and the requests and fills as the database has them."""
+
+    def __init__(self, session_factory, **handler) -> None:
+        self.session_factory = session_factory
+        self.clock = FakeClock()
+        self.schwab = FakeSchwab(self.clock)
+        self.gate = Gate()
+        self.handler = self.new_handler(**handler)
+
+    def new_handler(self, **kwargs) -> PaperTradeHandler:
+        health = HealthTracker("ingest")
+        return PaperTradeHandler(
+            self.session_factory,
+            lambda: MonitoredBatchQuotes(SchwabMarketData(self.schwab, CALENDAR), health, timeout=1.0),
+            self.gate,
+            RateLimiter(60_000),
+            CALENDAR,
+            self.clock,
+            **kwargs,
+        )
+
+    async def ask(
+        self, side: TradeSide, symbol: str, shares: int | None, *, player: int = ALEX
+    ) -> int:
+        async with self.session_factory() as session:
+            request_id = await PaperTradeRepository(session).request(
+                player, symbol, side, shares, self.clock.now()
+            )
+            await session.commit()
+        return request_id
+
+    async def request(self, request_id: int):
+        async with self.session_factory() as session:
+            return await PaperTradeRepository(session).get(request_id)
+
+    async def trade(self, side: TradeSide, symbol: str, shares: int | None, *, player: int = ALEX):
+        """Ask, run one pass, and return the settled request."""
+        request_id = await self.ask(side, symbol, shares, player=player)
+        await self.handler.process_once()
+        return await self.request(request_id)
+
+    async def buy(self, symbol: str, shares: int, **kwargs):
+        return await self.trade(TradeSide.BUY, symbol, shares, **kwargs)
+
+    async def sell(self, symbol: str, shares: int | None, **kwargs):
+        return await self.trade(TradeSide.SELL, symbol, shares, **kwargs)
+
+    async def fills(self, player: int = ALEX):
+        async with self.session_factory() as session:
+            return await PaperTradeRepository(session).fills(player)
+
+    async def all_fills(self) -> int:
+        async with self.session_factory() as session:
+            return len((await session.scalars(select(PaperFillRow))).all())
+
+
+async def list_stocks(session_factory, *symbols: str, day: date = date(2026, 10, 16)) -> None:
+    listings = tuple(
+        UniverseListing(
+            symbol=symbol,
+            security_name=symbol,
+            exchange="Q",
+            etf=symbol == "SPY",
+            financial_status="N",
+            cqs_symbol=None,
+            nasdaq_symbol=None,
+            optionable=False,
+        )
+        for symbol in symbols
+    )
+    async with session_factory() as session:
+        await UniverseRepository(session).save(
+            UniverseSnapshot(
+                snapshot_date=day,
+                as_of=eastern(day, 18, 5),
+                counts=UniverseCounts(
+                    nasdaq_listed=len(symbols), other_listed=0, options_symbols=0, cboe_symbols=0
+                ),
+                optionable_carried=False,
+                listings=listings,
+            )
+        )
+        await session.commit()
+
+
+@pytest.fixture
+async def desk(session_factory) -> Desk:
+    await list_stocks(session_factory, "AAA", "BBB", "SPY", "NEW")
+    return Desk(session_factory)
+
+
+def refused(request, refusal: TradeRefusal):
+    assert (request.state, request.refusal) == (TradeState.REFUSED, refusal)
+    return request.facts
+
+
+# --- fills -------------------------------------------------------------------
+
+
+async def test_a_buy_fills_at_the_last_trade_and_opens_the_account(desk):
+    request = await desk.buy("AAA", 10)
+
+    assert request.state is TradeState.FILLED and request.settled_at == TEN
+    (fill,) = await desk.fills()
+    assert (fill.symbol, fill.side, fill.shares, fill.price) == ("AAA", TradeSide.BUY, 10, Decimal("20.5"))
+    assert (fill.traded_at, fill.filled_at) == (TEN - timedelta(seconds=2), TEN)
+    assert fill.spy_price == Decimal("600.25")
+    assert desk.schwab.calls == [["AAA", "SPY"]]
+    assert rebuild_account([fill]).cash == Decimal("9795")
+
+
+async def test_spy_is_kept_with_the_first_fill_only(desk):
+    await desk.buy("AAA", 1)
+    await desk.buy("AAA", 1)
+
+    assert desk.schwab.calls == [["AAA", "SPY"]] * 2  # one call each
+    assert [fill.spy_price for fill in await desk.fills()] == [Decimal("600.25"), None]
+
+
+async def test_an_account_opened_by_buying_spy_asks_for_it_once(desk):
+    await desk.buy("SPY", 1)
+
+    assert desk.schwab.calls == [["SPY"]]
+    assert [fill.spy_price for fill in await desk.fills()] == [Decimal("600.25")]
+
+
+@pytest.mark.parametrize("why", ["unknown", "unusable"])
+async def test_an_account_does_not_open_without_spys_price(desk, why):
+    if why == "unknown":
+        del desk.schwab.prices["SPY"]
+    else:
+        desk.schwab.unusable = {"SPY"}
+
+    refused(await desk.buy("AAA", 1), TradeRefusal.SCHWAB_FAILING)
+    assert await desk.all_fills() == 0
+
+
+async def test_an_open_account_trades_without_spys_price(desk):
+    await desk.buy("AAA", 1)
+    del desk.schwab.prices["SPY"]
+
+    assert (await desk.buy("AAA", 1)).state is TradeState.FILLED
+
+
+async def test_a_sell_takes_shares_and_all_takes_the_rest(desk):
+    await desk.buy("AAA", 10)
+    desk.schwab.prices["AAA"] = 30.0
+
+    assert (await desk.sell("AAA", 4)).state is TradeState.FILLED
+    assert (await desk.sell("AAA", None)).state is TradeState.FILLED
+
+    fills = await desk.fills()
+    assert [(f.side, f.shares) for f in fills[1:]] == [(TradeSide.SELL, 4), (TradeSide.SELL, 6)]
+    account = rebuild_account(fills)
+    assert (account.cash, dict(account.holdings)) == (Decimal("10095"), {})
+
+
+async def test_the_whole_cash_can_go_into_one_stock(desk):
+    assert (await desk.buy("BBB", 10)).state is TradeState.FILLED
+    assert rebuild_account(await desk.fills()).cash == 0
+
+
+async def test_each_player_has_their_own_cash_and_shares(desk):
+    await desk.buy("BBB", 10, player=ALEX)
+
+    assert (await desk.buy("BBB", 10, player=SAM)).state is TradeState.FILLED
+    facts = refused(await desk.sell("AAA", 1, player=SAM), TradeRefusal.NOT_ENOUGH_SHARES)
+    assert facts.shares_held == 0
+
+
+# --- refusals ----------------------------------------------------------------
+
+
+async def test_a_buy_the_cash_cannot_cover_is_refused(desk):
+    facts = refused(await desk.buy("BBB", 11), TradeRefusal.NOT_ENOUGH_CASH)
+
+    assert (facts.cost, facts.cash) == (Decimal("11000"), Decimal("10000"))
+    assert await desk.all_fills() == 0
+
+
+@pytest.mark.parametrize("shares", [11, None])
+async def test_a_sell_of_more_than_is_held_is_refused(desk, shares):
+    if shares is not None:
+        await desk.buy("AAA", 10)
+
+    facts = refused(await desk.sell("AAA", shares), TradeRefusal.NOT_ENOUGH_SHARES)
+
+    assert facts.shares_held == (0 if shares is None else 10)
+    assert await desk.all_fills() == (0 if shares is None else 1)
+
+
+async def test_a_stock_outside_the_latest_universe_is_refused_without_asking_schwab(desk):
+    await list_stocks(desk.session_factory, "BBB", day=date(2026, 10, 18))
+
+    refused(await desk.buy("AAA", 1), TradeRefusal.UNKNOWN_STOCK)
+    refused(await desk.buy("ZZZ", 1), TradeRefusal.UNKNOWN_STOCK)
+    assert desk.schwab.calls == []
+
+
+async def test_a_stock_schwab_does_not_know_is_refused(desk):
+    refused(await desk.buy("NEW", 1), TradeRefusal.NO_QUOTE)
+
+
+@pytest.mark.parametrize("failure", [500, 429, ConnectionError("down"), "unusable", "hangs"])
+async def test_a_failing_schwab_refuses_the_trade(desk, failure):
+    if failure == "unusable":
+        desk.schwab.unusable = {"AAA"}
+    elif failure == "hangs":
+        desk.schwab.during_call = lambda: asyncio.sleep(30)
+    else:
+        desk.schwab.failure = failure
+
+    refused(await desk.buy("AAA", 1), TradeRefusal.SCHWAB_FAILING)
+    assert await desk.all_fills() == 0 and not desk.gate.dead
+
+
+async def test_a_rejected_token_refuses_the_trade_and_closes_the_gate(desk):
+    desk.schwab.failure = SchwabAuthError("refresh token rejected")
+
+    refused(await desk.buy("AAA", 1), TradeRefusal.SCHWAB_SIGNED_OUT)
+    assert len(desk.gate.trips) == 1
+
+
+async def test_a_dead_token_refuses_the_trade_without_asking_schwab(desk):
+    desk.gate.dead = True
+
+    refused(await desk.buy("AAA", 1), TradeRefusal.SCHWAB_SIGNED_OUT)
+    assert desk.schwab.calls == []
+
+
+async def test_a_stock_that_last_traded_over_15_minutes_ago_is_refused(desk):
+    desk.schwab.age = timedelta(minutes=15, seconds=1)
+    facts = refused(await desk.buy("AAA", 1), TradeRefusal.STALE_PRICE)
+    assert facts.traded_at == TEN - timedelta(minutes=15, seconds=1)
+
+    desk.schwab.age = timedelta(minutes=15)
+    assert (await desk.buy("AAA", 1)).state is TradeState.FILLED
+
+
+async def test_a_quote_with_no_trade_time_is_refused(desk):
+    desk.schwab.traded["AAA"] = None
+
+    assert refused(await desk.buy("AAA", 1), TradeRefusal.STALE_PRICE).traded_at is None
+
+
+async def test_a_trade_from_before_the_open_never_fills(desk):
+    desk.clock.current = eastern(MONDAY, 9, 31)
+    desk.schwab.traded["AAA"] = eastern(MONDAY, 9, 29)
+
+    refused(await desk.buy("AAA", 1), TradeRefusal.NOT_TRADED_TODAY)
+
+
+@pytest.mark.parametrize(
+    ("now", "opens"),
+    [
+        (eastern(MONDAY, 9, 29, 59), eastern(MONDAY, 9, 30)),
+        (eastern(MONDAY, 16, 0), eastern(date(2026, 10, 20), 9, 30)),
+        (eastern(date(2026, 10, 24), 12, 0), eastern(date(2026, 10, 26), 9, 30)),
+        (eastern(date(2026, 11, 26), 11, 0), eastern(HALF_DAY, 9, 30)),
+        (eastern(HALF_DAY, 13, 0), eastern(date(2026, 11, 30), 9, 30)),
+    ],
+    ids=["before the open", "the close", "weekend", "holiday", "after a half day's close"],
+)
+async def test_a_closed_market_refuses_and_says_when_it_opens(desk, now, opens):
+    desk.clock.current = now
+
+    assert refused(await desk.buy("AAA", 1), TradeRefusal.MARKET_CLOSED).opens_at == opens
+    assert desk.schwab.calls == []
+
+
+async def test_a_half_day_trades_until_its_close(desk):
+    desk.clock.current = eastern(HALF_DAY, 12, 59)
+
+    assert (await desk.buy("AAA", 1)).state is TradeState.FILLED
+
+
+# --- the minute, and one at a time -------------------------------------------
+
+
+async def test_a_request_a_minute_old_is_cancelled_and_never_fills(desk):
+    request_id = await desk.ask(TradeSide.BUY, "AAA", 1)
+    desk.clock.current += timedelta(seconds=60)
+
+    await desk.new_handler().process_once()  # as after a restart of ingest
+    await desk.handler.process_once()
+
+    request = await desk.request(request_id)
+    assert (request.state, request.settled_at) == (TradeState.CANCELLED, desk.clock.current)
+    assert desk.schwab.calls == [] and await desk.all_fills() == 0
+
+
+async def test_a_younger_request_still_fills_after_a_restart(desk):
+    request_id = await desk.ask(TradeSide.BUY, "AAA", 1)
+    desk.clock.current += timedelta(seconds=59)
+
+    await desk.new_handler().process_once()
+
+    assert (await desk.request(request_id)).state is TradeState.FILLED
+
+
+async def test_a_quote_that_arrives_after_the_minute_fills_nothing(desk):
+    async def slow() -> None:
+        desk.clock.current += timedelta(seconds=61)
+
+    desk.schwab.during_call = slow
+
+    assert (await desk.buy("AAA", 1)).state is TradeState.CANCELLED
+    assert await desk.all_fills() == 0
+
+
+async def test_a_request_cancelled_while_its_quote_is_fetched_fills_nothing(desk):
+    request_id = await desk.ask(TradeSide.BUY, "AAA", 1)
+
+    async def cancel() -> None:
+        async with desk.session_factory() as session:
+            assert await PaperTradeRepository(session).cancel(request_id, TEN)
+            await session.commit()
+
+    desk.schwab.during_call = cancel
+
+    await desk.handler.process_once()
+
+    assert (await desk.request(request_id)).state is TradeState.CANCELLED
+    assert await desk.all_fills() == 0
+
+
+async def test_two_requests_at_once_cannot_spend_the_same_cash(desk):
+    first = await desk.ask(TradeSide.BUY, "BBB", 6)
+    second = await desk.ask(TradeSide.BUY, "BBB", 6)
+
+    # Two handlers over the same rows, as an old and a new ingest would be.
+    await asyncio.gather(desk.handler.process_once(), desk.new_handler().process_once())
+
+    states = [(await desk.request(i)).state for i in (first, second)]
+    assert sorted(states) == [TradeState.FILLED, TradeState.REFUSED]
+    assert await desk.all_fills() == 1
+
+
+async def test_two_passes_over_one_request_fill_it_once(desk):
+    await desk.ask(TradeSide.BUY, "AAA", 1)
+
+    await asyncio.gather(desk.handler.process_once(), desk.new_handler().process_once())
+    await desk.handler.process_once()
+
+    assert await desk.all_fills() == 1
+
+
+async def test_requests_are_settled_in_the_order_they_were_made(desk):
+    bought = await desk.ask(TradeSide.BUY, "AAA", 5)
+    sold = await desk.ask(TradeSide.SELL, "AAA", 5)
+
+    await desk.handler.process_once()
+
+    assert [(await desk.request(i)).state for i in (bought, sold)] == [TradeState.FILLED] * 2
+
+
+async def test_a_new_request_wakes_the_handler_without_waiting_for_the_poll(desk, migrated_db_url):
+    handler = desk.new_handler(conninfo=psycopg_conninfo(migrated_db_url), poll_seconds=600)
+    task = asyncio.create_task(handler.run())
+    try:
+        await asyncio.sleep(0.5)  # listening, and past its first pass
+        request_id = await desk.ask(TradeSide.BUY, "AAA", 1)
+        async with asyncio.timeout(10):
+            while (await desk.request(request_id)).state is TradeState.REQUESTED:
+                await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+async def test_a_lost_wake_up_only_delays_the_trade(desk):
+    task = asyncio.create_task(desk.new_handler(poll_seconds=0.05).run())  # nothing listens
+    try:
+        request_id = await desk.ask(TradeSide.BUY, "AAA", 1)
+        async with asyncio.timeout(10):
+            while (await desk.request(request_id)).state is TradeState.REQUESTED:
+                await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

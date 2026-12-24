@@ -10,8 +10,10 @@ A dead or missing Schwab token is deliberately not reported: it already has its
 own Ops ping through the token gate.
 """
 
-from collections.abc import Awaitable
+import asyncio
+from collections.abc import Awaitable, Sequence
 from datetime import date, datetime
+from typing import Protocol
 
 from rs_ingest.daily_bars import DailyHistorySource
 from rs_ingest.popularity_poll import PopularitySource
@@ -25,9 +27,14 @@ from rs_sources.schwab import (
     TOKEN_ERRORS,
     DailyHistory,
     Quote,
+    QuoteBatch,
     SchwabFailure,
     schwab_failure,
 )
+
+
+class BatchQuoteSource(Protocol):
+    async def quotes(self, symbols: Sequence[str]) -> QuoteBatch: ...
 
 
 async def _observed[T](
@@ -78,6 +85,20 @@ class MonitoredQuotes:
 
     async def quote(self, symbol: str) -> Quote | None:
         return await _observed(self._health, Source.SCHWAB, self._quotes.quote(symbol))
+
+
+class MonitoredBatchQuotes:
+    """One batch quote a member is waiting on: a call that fails for a source-level reason, or
+    does not answer within `timeout` seconds, is Schwab failing."""
+
+    def __init__(self, quotes: BatchQuoteSource, health: HealthTracker, *, timeout: float = 20.0) -> None:
+        self._quotes = quotes
+        self._health = health
+        self._timeout = timeout
+
+    async def quotes(self, symbols: Sequence[str]) -> QuoteBatch:
+        call = asyncio.wait_for(self._quotes.quotes(symbols), self._timeout)
+        return await _observed(self._health, Source.SCHWAB, call)
 
 
 def tally_outcome(tally: SweepTally, failure: SchwabFailure | None) -> None:
