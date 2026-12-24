@@ -1,7 +1,8 @@
-"""Paper trades: a member's request to trade, and the fill of one.
+"""Paper trades: a member's request to trade, the fill of one, and what happened to it later.
 
-A request is settled once, as filled, refused or cancelled. Fills are the record an
-account is worked out from, so they are never changed.
+A request is settled once, as filled, refused or cancelled; one placed while the market is
+closed waits first. Fills are the record an account is worked out from, so they are never
+changed.
 """
 
 from datetime import timedelta
@@ -23,9 +24,10 @@ class TradeSide(StrEnum):
 
 class TradeState(StrEnum):
     REQUESTED = "requested"
+    WAITING = "waiting"  # placed while the market was closed; fills at the next open
     FILLED = "filled"
     REFUSED = "refused"
-    CANCELLED = "cancelled"  # not settled in time; it can never fill
+    CANCELLED = "cancelled"  # it can never fill
 
 
 class PaperView(StrEnum):
@@ -36,11 +38,11 @@ class PaperView(StrEnum):
 
 
 class TradeRefusal(StrEnum):
-    MARKET_CLOSED = "market_closed"
     UNKNOWN_STOCK = "unknown_stock"
     NOT_ENOUGH_CASH = "not_enough_cash"
     NOT_ENOUGH_SHARES = "not_enough_shares"
     NO_QUOTE = "no_quote"  # Schwab does not know the stock
+    NO_STORED_PRICE = "no_stored_price"  # nothing to judge a waiting buy by
     STALE_PRICE = "stale_price"
     NOT_TRADED_TODAY = "not_traded_today"
     SCHWAB_FAILING = "schwab_failing"
@@ -52,15 +54,17 @@ class RefusalFacts(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    opens_at: UtcDatetime | None = None
     cost: Decimal | None = None
-    cash: Decimal | None = None
+    cash: Decimal | None = None  # free to spend
+    set_aside: Decimal | None = None  # cash held for waiting buys
     shares_held: int | None = None
+    shares_set_aside: int | None = None  # held for waiting sells
     traded_at: UtcDatetime | None = None
 
 
 class PaperTradeRequest(BaseModel):
-    """`shares` is None for a sell of everything held."""
+    """`shares` is None for a sell of everything held, until it waits. A waiting trade has
+    `opens_at`, the open it waits for, and a waiting buy `set_aside`, the cash held for it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -74,6 +78,8 @@ class PaperTradeRequest(BaseModel):
     refusal: TradeRefusal | None = None
     facts: RefusalFacts = RefusalFacts()
     settled_at: UtcDatetime | None = None
+    opens_at: UtcDatetime | None = None
+    set_aside: Decimal | None = None
 
 
 class PaperFill(BaseModel):
@@ -91,3 +97,37 @@ class PaperFill(BaseModel):
     traded_at: UtcDatetime
     filled_at: UtcDatetime
     spy_price: Decimal | None = None
+
+
+class NoticeKind(StrEnum):
+    """What happened to an account without the player asking."""
+
+    WAITING_FILLED = "waiting_filled"
+    WAITING_NOT_ENOUGH_CASH = "waiting_not_enough_cash"
+    WAITING_NOT_ENOUGH_SHARES = "waiting_not_enough_shares"
+    WAITING_NO_PRICE = "waiting_no_price"  # none before the close
+
+
+class NoticeFacts(BaseModel):
+    """What a notice's wording needs; each kind fills only its own."""
+
+    model_config = ConfigDict(frozen=True)
+
+    side: TradeSide | None = None
+    shares: int | None = None
+    price: Decimal | None = None
+    traded_at: UtcDatetime | None = None
+    short_by: Decimal | None = None
+
+
+class PaperNotice(BaseModel):
+    """One change a player is told of by direct message and in their positions."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    player_id: int
+    kind: NoticeKind
+    symbol: str
+    happened_at: UtcDatetime
+    facts: NoticeFacts = NoticeFacts()

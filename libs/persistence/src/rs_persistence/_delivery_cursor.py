@@ -1,6 +1,6 @@
 """The guarded updates of a delivery row (`delivery`, `sending_at`, `post_attempts`),
-shared by Alerts, thread Reports and paper fills. A row only moves forward, from pending or sending to
-posted or stale: each update names the states it may leave."""
+shared by Alerts, thread Reports, paper fills and paper notices. A row only moves forward, from
+pending or sending to posted or stale: each update names the states it may leave."""
 
 from typing import Any
 
@@ -8,11 +8,16 @@ from sqlalchemy import ColumnElement, Update, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_domain import Delivery
-from rs_persistence.models import AlertRow, PaperFillRow, ReportDeliveryRow
+from rs_persistence.models import (
+    AlertRow,
+    PaperFillRow,
+    PaperNoticeRow,
+    ReportDeliveryRow,
+)
 
 UNDELIVERED = (Delivery.PENDING, Delivery.SENDING)
 
-DeliveryRow = type[AlertRow] | type[ReportDeliveryRow] | type[PaperFillRow]
+DeliveryRow = type[AlertRow] | type[ReportDeliveryRow] | type[PaperFillRow] | type[PaperNoticeRow]
 
 
 def update_undelivered(row: DeliveryRow, is_row: ColumnElement[bool], **values: Any) -> Update:

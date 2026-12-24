@@ -120,7 +120,7 @@ def _clear_data(r: Roles) -> None:
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
             " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
             " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill, paper_trade_request,"
-            " channel_setting"
+            " channel_setting, paper_notice"
             " RESTART IDENTITY"
         )
 
@@ -318,6 +318,29 @@ def test_bot_asks_for_paper_trades_but_cannot_write_a_fill(roles):
     with roles.connect("serve") as conn:
         for table in ("paper_trade_request", "paper_fill"):
             _denied(conn, f"SELECT * FROM {table}")
+
+
+def test_bot_sends_notices_but_cannot_write_one(roles):
+    with roles.connect("ingest") as conn:
+        conn.execute(
+            "INSERT INTO paper_notice (player_id, kind, symbol, happened_at, facts)"
+            " VALUES (1, 'waiting_filled', 'AAA', now(), '{}')"
+        )
+    with roles.connect("bot") as conn:
+        conn.execute(
+            "UPDATE paper_notice SET delivery = 'sending', sending_at = now(), posted_at = now(), message_id = 1,"
+            " post_attempts = 1, post_text = 'x'"
+        )
+        for column in ("kind", "symbol", "player_id", "facts", "happened_at"):
+            _denied(conn, f"UPDATE paper_notice SET {column} = {column}")
+        _denied(
+            conn,
+            "INSERT INTO paper_notice (player_id, kind, symbol, happened_at, facts)"
+            " VALUES (1, 'x', 'AAA', now(), '{}')",
+        )
+        _denied(conn, "DELETE FROM paper_notice")
+    with roles.connect("serve") as conn:
+        _denied(conn, "SELECT * FROM paper_notice")
 
 
 def test_bot_marks_fill_deliveries_and_sets_the_channel(roles):

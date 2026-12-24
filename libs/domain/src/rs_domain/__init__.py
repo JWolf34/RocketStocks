@@ -38,7 +38,10 @@ from rs_domain.models import (
 )
 from rs_domain.paper import (
     MAX_TRADE_AGE,
+    NoticeFacts,
+    NoticeKind,
     PaperFill,
+    PaperNotice,
     PaperTradeRequest,
     PaperView,
     RefusalFacts,
@@ -88,7 +91,10 @@ __all__ = [
     "NextEarningsFact",
     "OpenInterest",
     "OptionContract",
+    "NoticeFacts",
+    "NoticeKind",
     "PaperFill",
+    "PaperNotice",
     "PaperTradeRequest",
     "PaperView",
     "RefusalFacts",

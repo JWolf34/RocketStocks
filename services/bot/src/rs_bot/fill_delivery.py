@@ -22,7 +22,7 @@ from typing import Protocol
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS, HISTORY_MARGIN
+from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS, find_own_text
 from rs_bot.report import report_unless_refused
 from rs_bot.retry_gate import RetryGate
 from rs_bot.trade import posted_text
@@ -79,10 +79,7 @@ class DiscordFillSender:
         self, channel_id: int, text: str, since: datetime, recorded: Collection[int]
     ) -> int | None:
         channel = await self._channel(channel_id)
-        async for message in channel.history(limit=None, after=since - HISTORY_MARGIN):
-            if message.author.id == self._bot_user_id and message.content == text and message.id not in recorded:
-                return message.id
-        return None
+        return await find_own_text(channel, self._bot_user_id, text, since, recorded)
 
     async def _channel(self, channel_id: int) -> discord.TextChannel:
         channel = self._client.get_channel(channel_id) or await self._client.fetch_channel(channel_id)
