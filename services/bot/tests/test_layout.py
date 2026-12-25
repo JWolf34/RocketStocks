@@ -6,6 +6,7 @@ import discord
 import pytest
 
 from rs_bot.layout import (
+    GRAPH_REFUSED,
     Layout,
     OverLimit,
     PostImage,
@@ -48,6 +49,21 @@ def test_the_rows_are_sent_as_discords_collapsible_all_closed():
         ],
     }
     assert view.has_components_v2() and not view.is_dispatchable()
+
+
+def test_a_rows_graph_is_sent_above_its_text_and_said_to_be_refused_without_images():
+    image = PostImage("today.png", b"png", "shares so far")
+    layout = replace(_layout(1), rows=(Row("Activity", "found", "figures", image),))
+
+    (row,) = layout.view().to_components()[3]["items"]
+    gallery, text = row["components"]
+
+    assert gallery["items"][0]["media"]["url"] == "attachment://today.png"
+    assert text == {"type": 10, "content": "figures"}
+    assert layout.images == (image,) and layout.view().total_children_count == 8
+    bare = layout.without_images()
+    assert bare.images == () and bare.rows[0].graph == GRAPH_REFUSED
+    check_finished(layout)
 
 
 def test_a_post_at_the_limits_passes():

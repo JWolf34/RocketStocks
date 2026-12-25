@@ -30,6 +30,14 @@ def dollars(price: float | Decimal) -> str:
     return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
 
 
+def short_shares(count: float) -> str:
+    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        # 999,960 rounds to 1.0M, not 1000.0K.
+        if count >= size * 0.99995:
+            return f"{count / size:.1f}{unit}"
+    return f"{count:,.0f}"
+
+
 def source_marker(components: Sequence[object]) -> str | None:
     """The marker closing the source line, the last part of a layout; None where there is none.
     `components` is a post's top level, as built or as Discord holds it: the rows, which are
@@ -60,6 +68,8 @@ class Row:
     label: str
     finding: str  # what the closed row already says, in plain text
     text: str  # what the open row holds
+    # Above the text: a graph, the line saying why it is missing, or nothing for a row with none.
+    graph: PostImage | str | None = None
 
 
 @dataclass(frozen=True)
@@ -77,11 +87,16 @@ class Layout:
     @property
     def images(self) -> tuple[PostImage, ...]:
         """The images the post shows, which are sent with it."""
-        return (self.graph,) if isinstance(self.graph, PostImage) else ()
+        graphs = (self.graph, *(row.graph for row in self.rows))
+        return tuple(graph for graph in graphs if isinstance(graph, PostImage))
 
     def without_images(self) -> "Layout":
         """The same post saying, where each image was, that Discord refused it."""
-        return replace(self, graph=GRAPH_REFUSED) if self.images else self
+        def refused[G](graph: G) -> G | str:
+            return GRAPH_REFUSED if isinstance(graph, PostImage) else graph
+
+        rows = tuple(replace(row, graph=refused(row.graph)) for row in self.rows)
+        return replace(self, graph=refused(self.graph), rows=rows)
 
     def view(self, role_ids: Sequence[int] = ()) -> discord.ui.LayoutView:
         """A new view of the post, its header line pinging `role_ids`."""
@@ -89,16 +104,26 @@ class Layout:
         view = discord.ui.LayoutView(timeout=None)
         view.add_item(discord.ui.TextDisplay(header))
         view.add_item(discord.ui.Container(discord.ui.TextDisplay(self.panel), accent_colour=self.colour))
-        if isinstance(self.graph, PostImage):
-            item = discord.MediaGalleryItem(f"attachment://{self.graph.filename}", description=self.graph.description)
-            view.add_item(discord.ui.MediaGallery(item))
-        elif self.graph is not None:
-            view.add_item(discord.ui.TextDisplay(self.graph))
+        if self.graph is not None:
+            view.add_item(_graph_item(self.graph))
         view.add_item(discord.ui.TextDisplay(self.note))
         view.add_item(Collapsible(self.rows))
         view.add_item(discord.ui.TextDisplay(_SOURCE_PREFIX + _SEPARATOR.join([*self.as_of, self.marker])))
         view.stop()  # only drawn: nothing in it is pressed
         return view
+
+
+def _graph_item(graph: PostImage | str) -> discord.ui.Item[discord.ui.LayoutView]:
+    """The image, or the line saying why there is none."""
+    if isinstance(graph, str):
+        return discord.ui.TextDisplay(graph)
+    item = discord.MediaGalleryItem(f"attachment://{graph.filename}", description=graph.description)
+    return discord.ui.MediaGallery(item)
+
+
+def _row_items(row: Row) -> list[discord.ui.Item[discord.ui.LayoutView]]:
+    shown = [] if row.graph is None else [_graph_item(row.graph)]
+    return [*shown, discord.ui.TextDisplay(row.text)]
 
 
 class Collapsible(discord.ui.Item[discord.ui.LayoutView]):
@@ -117,7 +142,7 @@ class Collapsible(discord.ui.Item[discord.ui.LayoutView]):
 
     @property
     def _total_count(self) -> int:
-        return 1 + len(self.rows)  # itself and the text of each row
+        return 1 + sum(len(_row_items(row)) for row in self.rows)  # itself and what each row holds
 
     def to_component_dict(self) -> dict[str, Any]:
         return {
@@ -127,7 +152,7 @@ class Collapsible(discord.ui.Item[discord.ui.LayoutView]):
                     "label": row.label,
                     "description": row.finding,
                     "expanded": False,
-                    "components": [discord.ui.TextDisplay(row.text).to_component_dict()],
+                    "components": [item.to_component_dict() for item in _row_items(row)],
                 }
                 for row in self.rows
             ],

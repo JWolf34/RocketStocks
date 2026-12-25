@@ -448,10 +448,10 @@ async def test_a_volume_surge_alert_posts_with_the_track_record_of_its_kind(sess
     await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=5))).sweep()
 
     (message,) = [m for m in fake.history if m.where == 0]
-    shown = next(f.value for f in message.embed.fields if f.name == "Track record").split("\n")
+    (shown,) = [row.text.split("\n") for row in message.post.layout.rows if row.label == "Track record"]
     count = 57 if price_move else 41
     assert shown[:3] == [
-        f"({label})",
+        f"{label.capitalize()} cases",
         f"{count} cases, 3 live (the rest replayed from history)",
         f"Rest of that day: median +0.2% vs SPY, 60% beat it ({count} cases)",
     ]
@@ -833,7 +833,7 @@ async def test_a_volume_surge_alert_posts_with_its_report_as_of_the_reading_that
     await _worker(session_factory, fake, clock=FixedClock(later + timedelta(minutes=5))).sweep()
 
     (message,) = [m for m in fake.history if m.where == 0]
-    assert message.embed.title == "ABCD · Volume surge"
+    assert message.post.layout.header.startswith("**ABCD** volume at")
     (report,) = fake.reports
     values = [f.value for f in report.embed.fields]
     assert values[0].startswith(f"$20.14\nAs of <t:{int(HIT.timestamp())}:f>")

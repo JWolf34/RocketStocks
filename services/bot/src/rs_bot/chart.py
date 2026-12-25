@@ -1,18 +1,24 @@
-"""The images of a Report and a Popularity Alert: daily mentions as bars above, the closing
-price as a line below, on one date axis, drawn for Discord's dark theme and a phone's width.
+"""The images of Reports and Alerts, drawn for Discord's dark theme and a phone's width. A
+Report's and a Popularity Alert's have daily mentions as bars above and the closing price as
+a line below, on one date axis.
 
 A Report's chart marks past hits of every Trigger above the bars, solid when posted as an
 Alert and hollow otherwise. An Alert's graph shades the usual range of mentions, marks the
 latest values, holds the price axis to a minimum span and draws no price through a
 suspected split.
 
+A Volume surge Alert has two: the last sessions in 15-minute steps (price above shares
+traded, a typical day dashed), and today's shares so far against the usual full day and past
+surges, above the stock's and SPY's change. Their times are New York's.
+
 Drawing blocks, so callers run it off the event loop. matplotlib is not safe to use from
 two threads at once, hence the lock.
 """
 
 import io
+import math
 import threading
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from matplotlib.axes import Axes
 from matplotlib.dates import DateFormatter, MonthLocator, date2num
@@ -20,7 +26,10 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 from rs_analysis.popularity import ChartData, MentionsGraph
-from rs_bot.layout import dollars
+from rs_analysis.price import Gap, Missing
+from rs_analysis.volume_graph import GraphSession, SessionsGraph, TodayGraph
+from rs_bot.layout import dollars, short_shares
+from rs_domain import BENCHMARK, EASTERN
 
 _SURFACE = "#2b2d31"  # Discord's dark embed
 _INK = "#f2f3f5"
@@ -28,6 +37,8 @@ _MUTED = "#a5a8ae"
 _GRID = "#44464d"
 _BARS = "#3987e5"
 _LINE = "#d95926"
+_VOLUME = "#d28e05"  # Volume surge's amber
+_PAST = "#8e919c"
 
 # Inches and dots: a phone shows the image about a third this wide, so the type is large.
 _SIZE = (6.0, 5.4)
@@ -35,6 +46,10 @@ _DPI = 200
 _TEXT = 14
 # The least the graph's price axis spans, as a fraction of the price, so a small move looks small.
 MIN_PRICE_SPAN = 0.2
+# The same over a few sessions, which move far less than three months.
+MIN_INTRADAY_SPAN = 0.05
+# The least the price change today spans either side of zero.
+MIN_CHANGE = 0.01
 # Behind a label drawn over data, so it stays readable.
 _BACKING = {"facecolor": _SURFACE, "edgecolor": "none", "alpha": 0.85, "pad": 1.5}
 
@@ -122,12 +137,25 @@ def _usual_range(panel: Axes, graph: MentionsGraph) -> None:
 
 
 def _mark_latest(panel: Axes, day: date, value: float, label: str) -> None:
-    x = date2num(day)
+    _mark(panel, date2num(day), value, label)
+
+
+def _mark(panel: Axes, x: float, value: float, label: str, *, after: bool = False) -> None:
+    """`after` puts the label to the right of its point, for one near the left edge."""
     panel.plot([x], [value], linestyle="none", marker="o", markersize=7, color=_INK, zorder=3)
     panel.annotate(
-        label, (x, value), xytext=(2, 7), textcoords="offset points", ha="right", va="bottom",
+        label, (x, value), xytext=(-2 if after else 2, 7), textcoords="offset points",
+        ha="left" if after else "right", va="bottom",
         color=_INK, fontsize=_TEXT - 1, fontweight="bold", bbox=_BACKING, zorder=4,
     )
+
+
+def _hold_span(panel: Axes, prices: list[float], fraction: float) -> None:
+    """Holds the price axis to at least `fraction` of the price."""
+    low, high = min(prices), max(prices)
+    middle = (low + high) / 2
+    span = max((high - low) * 1.6, middle * fraction)
+    panel.set_ylim(middle - span / 2, middle + span / 2)
 
 
 def _latest_price(panel: Axes, data: ChartData) -> None:
@@ -135,10 +163,7 @@ def _latest_price(panel: Axes, data: ChartData) -> None:
     closes = data.priced
     if not closes:
         return
-    low, high = min(close for _, close in closes), max(close for _, close in closes)
-    middle = (low + high) / 2
-    span = max((high - low) * 1.6, middle * MIN_PRICE_SPAN)
-    panel.set_ylim(middle - span / 2, middle + span / 2)
+    _hold_span(panel, [close for _, close in closes], MIN_PRICE_SPAN)
     day, close = closes[-1]
     _mark_latest(panel, day, close, f"{dollars(close)} on {day:%b} {day.day}")
 
@@ -195,3 +220,168 @@ def _price_panel(panel: Axes, data: ChartData) -> None:
     panel.plot(days, closes, color=_LINE, linewidth=2, marker="o", markersize=2.5)
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4))
     panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
+
+
+def draw_sessions_graph(symbol: str, graph: SessionsGraph) -> bytes:
+    """A Volume surge Alert's main graph as a PNG."""
+    with _lock:
+        return _png(sessions_figure(symbol, graph))
+
+
+def draw_today_graph(symbol: str, graph: TodayGraph) -> bytes:
+    """The graph of a Volume surge Alert's Activity row as a PNG."""
+    with _lock:
+        return _png(today_figure(symbol, graph))
+
+
+def _number(value: float | None) -> float:
+    return math.nan if value is None else value  # NaN breaks a line and draws no bar
+
+
+def sessions_figure(symbol: str, graph: SessionsGraph) -> Figure:
+    """One step of the x axis for each mark, a step apart between sessions, so a half day
+    is narrower than a full one."""
+    figure = Figure(figsize=_SIZE, facecolor=_SURFACE, layout="constrained")
+    price, shares = figure.subplots(2, 1, sharex=True, height_ratios=(2, 3))
+    _style(price, f"{symbol} price every 15 minutes")
+    missing = any(step.traded is None for session in graph.sessions for step in session.steps[: session.due])
+    _style(shares, "Shares per 15 minutes" + (" (hatched: no data)" if missing else ""))
+
+    start, middles = 0, []
+    points: list[tuple[int, float]] = []  # (x, price) of each step with a reading
+    latest_shares: tuple[int, int] | None = None
+    for number, session in enumerate(graph.sessions):
+        today = number == len(graph.sessions) - 1
+        at = [start + n for n in range(len(session.steps))]
+        if number:
+            for panel in (price, shares):
+                panel.axvline(start - 1, color=_GRID, linewidth=1.2)
+        if not graph.suspected_split:
+            prices = [_number(step.price) for step in session.steps]
+            price.plot(at, prices, color=_INK, linewidth=1.8, marker="o", markersize=1.5)
+            points.extend((x, step.price) for x, step in zip(at, session.steps, strict=True) if step.price is not None)
+        shares.bar(at, [_number(step.traded) for step in session.steps], width=0.8,
+                   color=_VOLUME if today else _MUTED)
+        if graph.no_typical is None:
+            shares.plot(at, [_number(step.typical) for step in session.steps], color=_INK,
+                        linewidth=1.2, linestyle="--", label="typical day", zorder=3)
+        for x, step in zip(at[: session.due], session.steps, strict=False):
+            if step.traded is None:
+                shares.axvspan(x - 0.5, x + 0.5, facecolor="none", edgecolor=_MUTED, hatch="////", linewidth=0)
+            elif today:
+                latest_shares = (x, step.traded)
+        middles.append(start + (len(session.steps) - 1) / 2)
+        start += len(session.steps) + 1
+
+    price.set_xlim(-1, start - 1)
+    price.set_xticks(middles, [f"{session.day:%a} {session.day.day}" for session in graph.sessions])
+    if graph.suspected_split:
+        _no_line(price, "No price line: the stored data\nholds a suspected split")
+    elif points:
+        _hold_span(price, [value for _, value in points], MIN_INTRADAY_SPAN)
+        price.yaxis.set_major_locator(MaxNLocator(nbins=3))
+        price.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
+        _mark(price, *points[-1], dollars(points[-1][1]))
+    shares.set_ylim(0, shares.get_ylim()[1] * 1.2)
+    shares.yaxis.set_major_locator(MaxNLocator(nbins=3))
+    shares.yaxis.set_major_formatter(FuncFormatter(lambda value, _: _axis_shares(value)))
+    if latest_shares is not None:
+        _mark(shares, *latest_shares, short_shares(latest_shares[1]))
+    note = "typical day dashed" if graph.no_typical is None else "No typical day: too little history"
+    shares.text(0.01, 0.96, note, transform=shares.transAxes, ha="left", va="top", color=_INK,
+                fontsize=_TEXT - 3, bbox=_BACKING, zorder=4)
+    return figure
+
+
+def _minutes(session: GraphSession, moment: datetime) -> float:
+    """Minutes from the session's open, the x axis of the graph of one day."""
+    return (moment - session.opens).total_seconds() / 60
+
+
+def _so_far(session: GraphSession) -> tuple[list[float], list[float]]:
+    """(minutes, shares so far) from nothing at the open, NaN where a reading gives none."""
+    x = [0.0, *(_minutes(session, step.mark) for step in session.steps)]
+    return x, [0.0, *(_number(step.total) for step in session.steps)]
+
+
+def today_figure(symbol: str, graph: TodayGraph) -> Figure:
+    today = graph.today
+    figure = Figure(figsize=_SIZE, facecolor=_SURFACE, layout="constrained")
+    shares, change = figure.subplots(2, 1, sharex=True, height_ratios=(3, 2))
+    _style(shares, f"Shares so far, {today.day:%a %b} {today.day.day}")
+    _style(change, "Price change today (New York time)")
+
+    at, totals = _so_far(today)
+    usual = graph.usual
+    if isinstance(usual, Gap):
+        note = "No usual range: " + ("suspected split" if usual.why is Missing.SUSPECTED_SPLIT else "too little history")
+    else:
+        share = [0.0, *(step.share for step in today.steps)]
+        shares.fill_between(at, [usual.low * s for s in share], [usual.high * s for s in share],
+                            color=_INK, alpha=0.2, linewidth=0, label="usual range")
+        note = "shaded: usual range"
+    for surge in graph.surges:
+        shares.plot(*_so_far(surge), color=_PAST, linewidth=1.5)
+    if graph.surges:
+        days = " and ".join(f"{surge.day:%b} {surge.day.day}" for surge in graph.surges)
+        note += f"\ngrey: past surge{'s' if len(graph.surges) > 1 else ''}, {days}"
+    x, totals = at[: today.due + 1], totals[: today.due + 1]
+    shares.plot(x, totals, color=_VOLUME, linewidth=3, marker="o", markersize=3)
+    shares.set_ylim(0, shares.get_ylim()[1] * 1.45)  # room for the note above the lines
+    shares.yaxis.set_major_locator(MaxNLocator(nbins=4))
+    shares.yaxis.set_major_formatter(FuncFormatter(lambda value, _: _axis_shares(value)))
+    latest = next(((mx, total) for mx, total in zip(reversed(x), reversed(totals), strict=True)
+                   if not math.isnan(total)), None)
+    if latest is not None and latest[0] > 0:
+        moment = today.opens + timedelta(minutes=latest[0])
+        _mark(shares, *latest, f"{short_shares(latest[1])} by {_clock(moment)}", after=latest[0] < at[-1] / 2)
+    shares.text(0.01, 0.98, note, transform=shares.transAxes, ha="left", va="top", color=_INK,
+                fontsize=_TEXT - 3, bbox=_BACKING, zorder=4)
+
+    _changes(change, symbol, today, graph.benchmark)
+    end = max([at[-1], *(_minutes(surge, surge.steps[-1].mark) for surge in graph.surges)])
+    change.set_xlim(0, end + 8)
+    ticks = [minute for minute in (0, 90, 210) if minute < end - 60] + [end]
+    change.set_xticks(ticks, [_clock(today.opens + timedelta(minutes=minute)) for minute in ticks])
+    return figure
+
+
+def _changes(panel: Axes, symbol: str, today: GraphSession, benchmark: GraphSession) -> None:
+    ends: list[tuple[str, str, float, float]] = []
+    drawn: list[float] = []
+    for name, session, colour in ((BENCHMARK, benchmark, _PAST), (symbol, today, _INK)):
+        x = [_minutes(session, step.mark) for step in session.steps[: session.due]]
+        values = [_number(step.change) for step in session.steps[: session.due]]
+        panel.plot(x, values, color=colour, linewidth=2, marker="o", markersize=2)
+        known = [(at, value) for at, value in zip(x, values, strict=True) if not math.isnan(value)]
+        if known:
+            ends.append((name, colour, *known[-1]))
+            drawn.extend(value for _, value in known)
+    if not ends:
+        _no_line(panel, "No price change: no previous close")
+        return
+    reach = max(MIN_CHANGE, *(abs(value) * 1.4 for value in drawn))
+    panel.set_ylim(-reach, reach)
+    panel.axhline(0, color=_MUTED, linewidth=1)
+    panel.yaxis.set_major_locator(MaxNLocator(nbins=4, symmetric=True))
+    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value * 100:+.10g}%" if value else "0%"))
+    # The higher of the two is labelled above its line's end and the other below.
+    highest = max(value for *_, value in ends)
+    for name, colour, at, value in ends:
+        above = value == highest
+        panel.annotate(
+            f"{name} {value:+.1%}", (at, value), xytext=(6, 6 if above else -6), textcoords="offset points",
+            ha="left", va="bottom" if above else "top", color=colour, fontsize=_TEXT - 2,
+            fontweight="bold", bbox=_BACKING, zorder=4,
+        )
+    if not any(name == symbol for name, *_ in ends):
+        panel.text(0.01, 0.96, f"{symbol}: no previous close", transform=panel.transAxes, ha="left",
+                   va="top", color=_INK, fontsize=_TEXT - 3, bbox=_BACKING)
+
+
+def _axis_shares(value: float) -> str:
+    return short_shares(value).replace(".0", "")
+
+
+def _clock(moment: datetime) -> str:
+    return f"{moment.astimezone(EASTERN):%I:%M}".lstrip("0")
