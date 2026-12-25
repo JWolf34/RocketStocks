@@ -58,6 +58,11 @@ from rs_sources.calendar import ExchangeCalendar
 
 logger = logging.getLogger(__name__)
 
+# Bounds only the lost-NOTIFY tail - 20% of one bar.
+SWEEP_SECONDS = 60.0
+# Failed sends allowed per alert before it is abandoned and ops is told.
+POST_MAX_ATTEMPTS = 5
+
 
 class AdminDirectMessenger:
     """DMs the admin user, or the application's owner when none is configured."""
@@ -147,9 +152,9 @@ async def run_bot(settings: BotSettings) -> int:
             ChannelSender(client, client.user.id),
             alert_channel_id=settings.alert_channel_id,
             clock=SystemClock(),
-            sweep_seconds=settings.sweep_seconds,
+            sweep_seconds=SWEEP_SECONDS,
             health=health,
-            max_attempts=settings.post_max_attempts,
+            max_attempts=POST_MAX_ATTEMPTS,
             counters=counters,
             roles=DiscordGuildRoles(lambda: client.get_guild(guild_id)),
             calendar=calendar,
@@ -165,10 +170,10 @@ async def run_bot(settings: BotSettings) -> int:
             session_factory,
             DiscordFillSender(client, client.user.id),
             clock=SystemClock(),
-            sweep_seconds=settings.sweep_seconds,
+            sweep_seconds=SWEEP_SECONDS,
             health=health,
             counters=counters,
-            max_attempts=settings.post_max_attempts,
+            max_attempts=POST_MAX_ATTEMPTS,
         )
         fill_listener = ListenLoop(
             psycopg_conninfo(settings.rs_db_url), fills.wake, counters=counters, channel=FILL_NOTIFY_CHANNEL
@@ -178,10 +183,10 @@ async def run_bot(settings: BotSettings) -> int:
             session_factory,
             DiscordNoticeSender(client, client.user.id),
             clock=SystemClock(),
-            sweep_seconds=settings.sweep_seconds,
+            sweep_seconds=SWEEP_SECONDS,
             health=health,
             counters=counters,
-            max_attempts=settings.post_max_attempts,
+            max_attempts=POST_MAX_ATTEMPTS,
         )
         dm_listener = ListenLoop(
             psycopg_conninfo(settings.rs_db_url), dms.wake, counters=counters, channel=NOTICE_NOTIFY_CHANNEL
@@ -251,7 +256,7 @@ def main() -> int:
     logger.info(
         "rs_bot starting: alert_channel_id=%d sweep=%.0fs listen_channel=%s",
         settings.alert_channel_id,
-        settings.sweep_seconds,
+        SWEEP_SECONDS,
         NOTIFY_CHANNEL,
     )
     return asyncio.run(run_bot(settings))

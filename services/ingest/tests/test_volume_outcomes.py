@@ -168,7 +168,7 @@ async def posted_alert(
 
 
 async def nightly(session_factory) -> None:
-    for measured_trigger in measured_triggers(CALENDAR, VolumeSurgeSettings(), EVEN_CURVE):
+    for measured_trigger in measured_triggers(CALENDAR, EVEN_CURVE):
         await refresh_outcomes(session_factory, CALENDAR, FakeClock(), measured_trigger)
 
 

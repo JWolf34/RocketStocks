@@ -29,6 +29,7 @@ from rs_analysis.intraday import VOLUME_CURVE, session_elapsed, share_traded
 from rs_analysis.price import LOOKBACK
 from rs_analysis.strength import REFERENCE_DAYS, ScoredHit
 from rs_analysis.volume_surge import (
+    START_AFTER_OPEN,
     VOLUME_MULTIPLE,
     Floors,
     SubRule,
@@ -59,7 +60,7 @@ from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.hit_path import AlertContent, HitPath
 from rs_ingest.scoring import ReferenceScorer
 from rs_ingest.selector import SHARED_BAR_TARGET, SHARED_BUDGET
-from rs_ingest.settings import VolumeSurgeVariables
+from rs_ingest.settings import IngestSettings
 from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_observability import HealthTracker
 from rs_persistence import (
@@ -85,7 +86,7 @@ RANKING_SUBJECT = "Volume surge ranking"
 class VolumeSurgeSettings:
     floors: Floors = Floors()
     # Judging begins this long after the open.
-    start: timedelta = timedelta(minutes=30)
+    start: timedelta = START_AFTER_OPEN
     posting: bool = False
     # Whether a hit without a price move may post, while posting is on.
     volume_only_posting: bool = True
@@ -94,10 +95,8 @@ class VolumeSurgeSettings:
         return self.posting and (self.volume_only_posting or SubRule.PRICE_MOVE in hit.fired)
 
     @classmethod
-    def of(cls, variables: VolumeSurgeVariables) -> "VolumeSurgeSettings":
+    def of(cls, variables: IngestSettings) -> "VolumeSurgeSettings":
         return cls(
-            floors=Floors(variables.volume_surge_min_price, variables.volume_surge_min_dollar_volume),
-            start=timedelta(minutes=variables.volume_surge_start_minutes),
             posting=variables.volume_surge_posting,
             volume_only_posting=variables.volume_surge_volume_only_posting,
         )
