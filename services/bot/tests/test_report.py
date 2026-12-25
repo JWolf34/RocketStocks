@@ -2168,13 +2168,13 @@ async def test_the_panel_the_note_and_the_closed_rows_state_the_findings(univers
         f"**Price:** ${close:,.2f}, +6.0% on Fri Dec 18, 4.0x its typical daily move",
         "**Options:** 150 contracts, 1.5x normal, on Fri Dec 18",
         "**Popularity:** 340 mentions, rank #12, 5.7x normal",
-        "**Past hits:** no Popularity surge since December, no Volume surge",
+        "**Past hits:** no Popularity surge since December, no Volume surge data",
     ]
     assert [(r.label, r.finding) for r in post.rows] == [
         ("Popularity", "#12 with 340 mentions, 5.7x normal"),
         ("Price and volume", "+6.0% on Fri Dec 18, volume 3.1x normal"),
         ("Options", "150 contracts, 1.5x normal"),
-        ("Past hits", "No Popularity surge, no Volume surge"),
+        ("Past hits", "No Popularity surge, no Volume surge data"),
     ]
     assert all("\n-# " in r.text for r in post.rows)  # each says how to read it
     assert post.as_of == (
@@ -2326,3 +2326,18 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve):
 
     assert len(layout_of(sent).rows) == 7
     assert_fits(sent)
+    # Too long with each table explained, so later ones point back; every row keeps a line on reading it.
+    last = [r.text.rsplit("\n", 1)[1] for r in layout_of(sent).rows]
+    assert last[-2:] == ["-# Read as above."] * 2 and all(line.startswith("-# ") for line in last)
+
+
+@pytest.mark.parametrize(
+    ("alert", "colour"),
+    [(volume_alert(), discord.Colour(0xD28E05)), (volume_alert().model_copy(update={"trigger": "popularity_surge"}), discord.Colour.blue())],
+)
+async def test_a_thread_reports_panel_is_its_triggers_colour(universe, alert, colour):
+    built = await rs_bot.report.build_report(
+        universe, "ABCD", NOW, counters=new_counters(), thread=(1, alert), calendar=ExchangeCalendar(),
+    )
+
+    assert built.layout.colour == colour

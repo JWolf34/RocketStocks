@@ -151,8 +151,8 @@ class AttachFilesPing:
         if isinstance(refusal, discord.Forbidden) and not self._sent:
             self._sent = True
             await notify_ops(
-                "The bot may not attach files, so Alerts post without their graphs and Reports "
-                "without their charts. Give its role the Attach Files permission in the Alert channel.",
+                "The bot may not attach files, so Alerts and Reports post without their graphs. "
+                "Give its role the Attach Files permission in the Alert channel.",
                 key="attach-files",
             )
 

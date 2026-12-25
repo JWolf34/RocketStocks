@@ -22,7 +22,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 from rs_analysis.popularity import ChartData, MentionDay, MentionsGraph, polled_days
 from rs_analysis.report import Candle, CandleGraph
-from rs_bot.layout import dollars, shares
+from rs_bot.layout import dollars, short_shares
 
 _SURFACE = "#2b2d31"  # Discord's dark embed
 _INK = "#f2f3f5"
@@ -199,7 +199,9 @@ def _candle_panel(panel: Axes, symbol: str, graph: CandleGraph) -> None:
         _no_line(panel, "No daily bars stored")
         return
     low, high = min(candle.low for candle in candles), max(candle.high for candle in candles)
-    _price_span(panel, low, high)
+    # The average reaches back before the graph, so it can lie outside the candles.
+    averages = [value for _, value in graph.average if value is not None]
+    _price_span(panel, min([low, *averages]), max([high, *averages]))
     bottom, top = panel.get_ylim()
     for candle in candles:
         _draw_candle(panel, candle, (top - bottom) / 500)
@@ -213,7 +215,7 @@ def _candle_panel(panel: Axes, symbol: str, graph: CandleGraph) -> None:
         panel.legend(loc="upper left", frameon=False, labelcolor=_INK, fontsize=_TEXT - 3)
     latest = candles[-1]
     label = f"{dollars(latest.close)} on {latest.day:%b} {latest.day.day}"
-    _mark_latest(panel, latest.day, latest.close, label, above=high)
+    _mark_latest(panel, latest.day, latest.close, label, above=max([high, *averages]))
     panel.yaxis.set_major_locator(MaxNLocator(nbins=5))
     panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
 
@@ -243,9 +245,9 @@ def _volume_panel(panel: Axes, graph: CandleGraph) -> None:
     panel.set_ylim(0, max(max(c.volume for c in candles), 1) * 1.3)
     latest = candles[-1]
     top = max(c.volume for c in candles)
-    _mark_latest(panel, latest.day, latest.volume, shares(latest.volume), above=top)
+    _mark_latest(panel, latest.day, latest.volume, short_shares(latest.volume), above=top)
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4))
-    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: shares(value)))
+    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: short_shares(value)))
 
 
 def _price_panel(panel: Axes, data: ChartData) -> None:

@@ -15,6 +15,7 @@ from typing import Any
 import discord
 
 COLLAPSIBLE_TYPE = 24
+VOLUME_COLOUR = 0xD28E05  # amber, for posts and graphs of Volume surge
 MAX_COMPONENTS = 40
 MAX_CHARACTERS = 4000
 MAX_IMAGES = 10
@@ -31,7 +32,7 @@ def dollars(price: float | Decimal) -> str:
     return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
 
 
-def shares(count: float) -> str:
+def short_shares(count: float) -> str:
     for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
         # 999,960 rounds to 1.0M, not 1000.0K.
         if count >= size * 0.99995:

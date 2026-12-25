@@ -22,8 +22,7 @@ from the end, so the same alert always renders the same embed.
 import io
 import logging
 import re
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -49,13 +48,14 @@ from rs_analysis.volume_surge import volume_kind
 from rs_bot.alert_facts import AlertFacts, MentionFacts, MoveFacts
 from rs_bot.layout import (
     MAX_ROW_TEXT,
+    VOLUME_COLOUR,
     Layout,
     OverLimit,
     PostImage,
     Row,
     check_finished,
     dollars,
-    shares,
+    short_shares,
     source_marker,
 )
 from rs_bot.triggers import TRIGGER_LABELS, TRIGGER_LETTERS
@@ -635,8 +635,8 @@ def _moved(figures: VolumeSurgeFigures) -> str:
 
 def _volume_rule_lines(figures: VolumeSurgeFigures) -> list[str]:
     lines = [
-        f"- {_RULE_NAME['unusual_volume']}: {shares(figures.volume)} shares by "
-        f"{_clock_time(figures.polled_at)} vs a normal {shares(figures.normal_by_time)}"
+        f"- {_RULE_NAME['unusual_volume']}: {short_shares(figures.volume)} shares by "
+        f"{_clock_time(figures.polled_at)} vs a normal {short_shares(figures.normal_by_time)}"
     ]
     change, against = figures.change, figures.benchmark_change
     if "price_move" in figures.fired and change is not None and against is not None:
@@ -777,8 +777,18 @@ def _table(records: Sequence[TrackRecord]) -> str:
     return "```\n" + "\n".join([header, *body]) + "\n```"
 
 
-def _track_record_text(track_record: Sequence[TrackRecord], failed: bool, *, explain: bool = True) -> str:
-    """`explain` includes the line on what the table's measures are."""
+_NA_NOTE = "n/a: not measurable (too little price history or missing bars)."
+_FEW_NOTE = f"few: too few cases ({TOO_FEW_CASES_BELOW} needed) with a known typical move."
+_NO_SIZE_NOTE = "no size: cases with too little price history to know the stock's typical move."
+# What explains a mark in a Track record's table, the same under every table that has it.
+_TABLE_NOTES = (_NA_NOTE, _FEW_NOTE, _NO_SIZE_NOTE)
+
+
+def _track_record_text(
+    track_record: Sequence[TrackRecord], failed: bool, *, explain: bool = True, said: Collection[str] = ()
+) -> str:
+    """`explain` includes the line on what the table's measures are, and `said` names the
+    table notes already given higher up, which are not repeated."""
     if failed:
         return "unavailable: the Track record could not be read"
     if not track_record:
@@ -796,12 +806,12 @@ def _track_record_text(track_record: Sequence[TrackRecord], failed: bool, *, exp
                 "move or more, against the same stocks' ordinary share. x typical: median multiple."
             )
         cells = [cell for r in enough for _, cell in _measures(r)]
-        if "n/a" in cells:
-            lines.append("n/a: not measurable (too little price history or missing bars).")
-        if "few" in cells:
-            lines.append(f"few: too few cases ({TOO_FEW_CASES_BELOW} needed) with a known typical move.")
-        if any(r.no_move_size for r in enough):
-            lines.append("no size: cases with too little price history to know the stock's typical move.")
+        marked = (
+            (_NA_NOTE, "n/a" in cells),
+            (_FEW_NOTE, "few" in cells),
+            (_NO_SIZE_NOTE, any(r.no_move_size for r in enough)),
+        )
+        lines.extend(note for note, needed in marked if needed and note not in said)
     lines.extend(
         f"{r.horizon}d: too few cases ({r.outcomes} Outcomes, {TOO_FEW_CASES_BELOW} needed)"
         for r in track_record
@@ -841,7 +851,10 @@ def alert_price_line(alert: Alert) -> str:
         change = payload.figures.change
     elif payload is not None and isinstance(payload.facts.price_move, PriceMoveFact):
         change = payload.facts.price_move.change_pct / 100
-    moved = "" if change is None else f", {change * 100:+.2f}% from the previous close"
+    if change is None:
+        moved = ", change from the previous close unavailable: the Alert saved none"
+    else:
+        moved = f", {change * 100:+.2f}% from the previous close"
     return f"{dollars(alert.alert_price)} at the Alert{moved}, as of {when(alert.quote_time)}"
 
 
@@ -953,11 +966,12 @@ class ReportData:
 
 _COULD_NOT_READ = "Could not be read"
 _SECTION_UNREADABLE = "This section could not be read."
-_HOW_POPULARITY = "Normal is the median reading of the 14 days before."
-_HOW_PRICE = "vs SPY: less SPY's move. x typical: against the usual move. Normal volume: median of 60 sessions."
-_HOW_OPTIONS = "Priced-in move: what at-the-money option prices imply by that date."
+_HOW_POPULARITY = "Normal: the median of the 14 days before."
+_HOW_PRICE = "vs SPY: less SPY's move. x typical: of its usual move. Normal volume: 60-session median."
+_HOW_OPTIONS = "Priced-in: the move option prices imply."
 _HOW_PAST_HITS = "What the stock did 1, 5 and 20 days after each hit."
-_HOW_TRACK_RECORD = "vs SPY: median excess return. 2x+: share that moved 2x typical. x typical: median multiple."
+_HOW_TRACK_RECORD = "vs SPY: median excess. 2x+: share moving 2x typical. x typical: median."
+_HOW_AS_ABOVE = "Read as above."
 
 
 def render_report(report: ReportData) -> Post:
@@ -976,8 +990,6 @@ def render_report(report: ReportData) -> Post:
         _options_row(report.options),
         _past_hits_row(report.history, symbol, report.as_of),
     ]
-    if thread is None:
-        rows.extend(_track_record_rows(report.history))
     note = [
         f"**{_report_conclusion(report)}.**",
         f"**Price:** {_price_summary(report.price)}",
@@ -985,10 +997,10 @@ def render_report(report: ReportData) -> Post:
         f"**Popularity:** {_popularity_summary(report.popularity)}",
         f"**Past hits:** {_past_hits_summary(report.history, symbol, report.as_of)}",
     ]
-    full = Layout(
+    layout = Layout(
         header=f"**{symbol}** Report",
         panel=_panel_text(symbol, report.name, quoted, report.earnings),
-        colour=discord.Colour.light_grey(),
+        colour=_report_colour(None if thread is None else thread[1]),
         note="\n".join(note),
         rows=tuple(rows),
         as_of=_report_as_of(report),
@@ -996,46 +1008,36 @@ def render_report(report: ReportData) -> Post:
         graph=report.graph,
         paper_trade=symbol,
     )
-    layout = _fitted(full)
+    if thread is None:
+        layout = _with_track_records(layout, report.history)
+    else:
+        check_finished(layout)
     post = Post(layout=layout, images=layout.images)
     if thread is not None and marked_report_id(post) != thread[0]:
         raise ValueError("the post's marker does not read back")
     return post
 
 
-_HOW_AS_ABOVE = "-# Read as the first Track record above."
-# The lines of a Track record that explain it, the same in every one.
-_EXPLAINING = ("-# ", "n/a: ", "few: ", "no size: ")
+def _with_track_records(layout: Layout, history: HistorySection | None) -> Layout:
+    """A `/report` with its Track record rows, inside Discord's limits. A stock with every kind
+    can run over, and then the tables are explained once rather than under each."""
+    full = replace(layout, rows=(*layout.rows, *_track_record_rows(history, brief=False)))
+    try:
+        check_finished(full)
+    except OverLimit:
+        full = replace(layout, rows=(*layout.rows, *_track_record_rows(history, brief=True)))
+        check_finished(full)
+    return full
 
 
-def _fitted(layout: Layout) -> Layout:
-    """`layout` inside Discord's limits. A `/report` of a stock with every kind of Track record
-    can run over: then the explaining lines the Track records share stay on the first alone, and
-    if that is not enough the rows lose their lines on how to read them. No figure is dropped."""
-    records = [row for row in layout.rows if row.label.startswith("Track record")]
-    once = layout
-    if len(records) > 1:
-        said = {line for line in records[0].text.split("\n") if line.startswith(_EXPLAINING)}
-        shorter = {
-            row.label: replace(
-                row, text="\n".join([*(line for line in row.text.split("\n") if line not in said), _HOW_AS_ABOVE])
-            )
-            for row in records[1:]
-        }
-        once = replace(layout, rows=tuple(shorter.get(row.label, row) for row in layout.rows))
-    bare = replace(
-        once,
-        rows=tuple(
-            replace(row, text="\n".join(line for line in row.text.split("\n") if not line.startswith("-# ")))
-            for row in once.rows
-        ),
-    )
-    for candidate in (layout, once):
-        with suppress(OverLimit):
-            check_finished(candidate)
-            return candidate
-    check_finished(bare)
-    return bare
+def _report_colour(alert: Alert | None) -> discord.Colour:
+    """A thread Report's panel is its Trigger's colour; `/report` belongs to none."""
+    trigger = None if alert is None else alert.trigger
+    if trigger == POPULARITY_SURGE:
+        return discord.Colour.blue()
+    if trigger == VOLUME_SURGE:
+        return discord.Colour(VOLUME_COLOUR)
+    return discord.Colour.light_grey()
 
 
 def _report_as_of(report: ReportData) -> tuple[str, ...]:
@@ -1214,6 +1216,8 @@ def _past_hits_summary(section: HistorySection | None, symbol: str, as_of: datet
 
 def _hits_of(section: HistorySection, trigger: str) -> str:
     total = sum(hit.trigger == trigger for hit in section.hits)
+    if total == 0 and section.since[trigger] is None:
+        return f"no {TRIGGER_LABELS[trigger]} data"  # nothing stored to have hit in
     return f"{total or 'no'} {TRIGGER_LABELS[trigger]}"
 
 
@@ -1294,16 +1298,22 @@ def _past_hits_row(section: HistorySection | None, symbol: str, as_of: datetime)
     return _row("Past hits", finding[0].upper() + finding[1:], list(lines), _HOW_PAST_HITS)
 
 
-def _track_record_rows(history: HistorySection | None) -> list[Row]:
+def _track_record_rows(history: HistorySection | None, *, brief: bool) -> list[Row]:
+    """A `brief` list explains its tables once: later rows point back and repeat no note."""
     if history is None:
         return [_row("Track record", _COULD_NOT_READ, [_SECTION_UNREADABLE], _HOW_TRACK_RECORD)]
-    rows = []
+    rows: list[Row] = []
+    said: set[str] = set()
     for trigger, kind, records in history.records:
         label = f"Track record: {TRIGGER_LABELS[trigger]}"
         if kind:
             label += f" ({_KIND_LABELS[VolumeKind(kind)]})"
         finding, _ = _record_summary(records, False)
-        rows.append(_row(label, finding, [_track_record_text(records, False, explain=False)], _HOW_TRACK_RECORD))
+        text = _track_record_text(records, False, explain=False, said=said)
+        how_to_read = _HOW_AS_ABOVE if brief and rows else _HOW_TRACK_RECORD
+        rows.append(_row(label, finding, [text], how_to_read))
+        if brief:
+            said.update(note for note in _TABLE_NOTES if note in text)
     return rows
 
 
@@ -1372,7 +1382,7 @@ def price_today_line(day: date, reading: IntradayReading, today: PriceToday, *, 
 
 
 def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *, stale: bool) -> str:
-    text = f"{_today_head(day)}{shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
+    text = f"{_today_head(day)}{short_shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
     normal = today.normal
     if isinstance(normal, Gap):
         if normal.why in (Missing.SUSPECTED_SPLIT, Missing.NO_PREVIOUS_CLOSE, Missing.NO_SCALE_FACTOR):
@@ -1380,7 +1390,7 @@ def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *
         return f"{text}; {_why(normal)}"
     if normal == 0:
         return f"{text}; its normal by then is no shares at all, so there is no multiple"
-    return f"{text}, {today.volume / normal:.1f}x its normal {shares(normal)} by then"
+    return f"{text}, {today.volume / normal:.1f}x its normal {short_shares(normal)} by then"
 
 
 def no_reading_line(day: date, *, polled: bool) -> str:
@@ -1434,7 +1444,7 @@ def _lines(*lines: str | None) -> str:
 def volume_field(reading: VolumeReading | None, today: str | None = None) -> tuple[str, str]:
     if reading is None:
         return "Volume", _lines(_NO_BARS, today)
-    text = f"{shares(reading.volume)} shares"
+    text = f"{short_shares(reading.volume)} shares"
     normal = reading.normal
     if isinstance(normal, Gap):
         if normal.why is Missing.SHORT_VOLUME_HISTORY:
@@ -1444,7 +1454,7 @@ def volume_field(reading: VolumeReading | None, today: str | None = None) -> tup
     elif normal == 0:
         text += "; its normal is no shares at all, so there is no multiple"
     else:
-        text += f", {reading.volume / normal:.1f}x its normal {shares(normal)}"
+        text += f", {reading.volume / normal:.1f}x its normal {short_shares(normal)}"
     return f"Volume ({day_text(reading.session)})", _lines(text, today)
 
 

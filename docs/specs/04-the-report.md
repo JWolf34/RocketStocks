@@ -36,20 +36,20 @@ ABCD Report
 | $42.10 at the close of Mon Dec 21, +6.20% from the previous     |
 | close                                                           |
 | Next earnings: Feb 4, 2027 (after the close)                    |
-| [graph: daily candles with a 20-day average, volume, mentions]  |
-| Volume and mentions are 2x normal or more; the price is up 6.2% |
-| on Mon Dec 21.                                                  |
-| Price:  Options:  Popularity:  Past hits:                       |
-| > Popularity          #12 with 340 mentions, 5.7x normal        |
-| > Price and volume    +6.2% on Mon Dec 21, volume 3.1x normal   |
-| > Options             150 contracts, 1.5x normal                |
-| > Past hits           6 Popularity surge, no Volume surge       |
-| As-of times                                                     |
 +-----------------------------------------------------------------+
 [Share] [Paper trade]
+[graph: daily candles with a 20-day average, volume, mentions]
+Volume and mentions are 2x normal or more; the price is up 6.2%
+on Mon Dec 21.
+Price:  Options:  Popularity:  Past hits:
+> Popularity          #12 with 340 mentions, 5.7x normal
+> Price and volume    +6.2% on Mon Dec 21, volume 3.1x normal
+> Options             150 contracts, 1.5x normal
+> Past hits           6 Popularity surge, no Volume surge
+As-of times
 ```
 
-- The panel is grey for `/report` and takes its Trigger's colour nowhere: a Report belongs to no one Trigger.
+- A thread Report's panel is its Trigger's colour (Popularity blue, Volume amber); `/report`'s is grey.
 - The panel names the stock and its price with the change from the previous close: the latest reading of the session under way, or else the last close.
   A thread Report shows the price saved with its Alert, with its quote time, or the reason it is missing.
 - Next earnings: a thread Report repeats what its Alert saved; `/report` reads the latest nightly earnings snapshot, and says why there is none or that the calendar is out of date (more than two sessions old).
@@ -58,7 +58,7 @@ ABCD Report
   A measure that cannot be compared is not counted as normal: the conclusion says "that could be compared".
 - Each row is closed on a one-line finding; open, it holds the figures and a line on how to read them.
   `/report` adds a Track record row for each Trigger, or kind of hit, that has fired on the stock.
-- A `/report` too long for one post keeps the explanation on its first Track record only, and if still too long drops the how-to-read lines. No figure is dropped.
+- A `/report` too long for one post explains its Track record tables once: later ones say to read them as above. No figure is dropped.
 - Share and Paper trade sit inside the post, below the panel.
 - A section that cannot be read keeps its row and says so.
 - Moments use Discord timestamp markup; session dates are shown as dates.
