@@ -175,13 +175,13 @@ async def test_run_over_stored_history_scores_and_sets_the_bar_as_the_shipped_sc
 
     [result] = [r for r in results if r["day"] == day]
     bar, counts = result["settings"][(5, 0.05)]
-    scorer = PopularityScorer(session_factory, bar_target=5)
+    scorer = PopularityScorer(session_factory)
     events = [
         event
         for polled_at, ticker, *_ in hits_by_day[day]
         if (event := evaluate_latest(_reading(ticker, polled_at))) is not None
     ]
-    shipped = await scorer.score(events)
+    shipped = await scorer.score(events, bar_target=5)
     assert result["ref"] == 30
     assert bar == pytest.approx(shipped[0].bar)
     assert sorted(round(score, 9) for *_, score in hits_by_day[day]) == pytest.approx(

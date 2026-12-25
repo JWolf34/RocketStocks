@@ -34,7 +34,6 @@ from rs_ingest.paper_trades import PaperTradeHandler
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
 from rs_ingest.settings import LOGIN_HINT, IngestSettings
-from rs_ingest.volume_surge import VolumeSurgeSettings
 from rs_observability import (
     HealthTracker,
     configure_logging,
@@ -91,7 +90,6 @@ async def run_daemon(
                 edgar_user_agent=settings.rs_edgar_user_agent,
                 trip_token_gate=gate.trip,
                 health=health,
-                volume_surge=VolumeSurgeSettings.of(settings),
             ),
         )
         daemon = Daemon(

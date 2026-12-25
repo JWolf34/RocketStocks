@@ -30,8 +30,8 @@ from rs_domain import (
 )
 from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.hit_path import AlertContent, HitPath
+from rs_ingest.posting import read_posting
 from rs_ingest.scoring import Scorer
-from rs_ingest.selector import Budget
 from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_persistence import CandidateRepository, PopularityRepository
 from rs_sources import ApeWisdomRow
@@ -97,28 +97,28 @@ class PopularityPoll:
         writer: AlertWriter,
         gatherer: GathererFactory,
         scorer: Scorer[SurgeEvent],
-        budget: Budget | None = None,
     ) -> None:
         self._source = source
         self._session_factory = session_factory
         self._clock = clock
         self._new_gatherer = gatherer
-        self._hit_path = HitPath(
-            session_factory=session_factory, clock=clock, writer=writer, scorer=scorer, budget=budget
-        )
+        self._hit_path = HitPath(session_factory=session_factory, clock=clock, writer=writer, scorer=scorer)
 
     async def run(self) -> None:
         fetched_at = self._clock.now()
         polled_at = poll_boundary(fetched_at)
         rows = await self._source.fetch_all()
         inserted = await self._store(rows, polled_at, fetched_at)
+        # Read after the snapshot is stored: should it fail, the next poll still judges this one.
+        posting = await read_posting(self._session_factory, POPULARITY_SURGE)
         events = await self._detect(polled_at)
-        async with self._hit_path.decide(events, POPULARITY_SURGE) as (decisions, unranked):
+        async with self._hit_path.decide(events, POPULARITY_SURGE, posting) as (decisions, unranked):
             logger.info(
-                "popularity poll %s: %d rows fetched, %d stored, %d new surge hit(s), %d posted, %d repl(ies)",
+                "popularity poll %s: %d rows fetched, %d stored, %d new surge hit(s), %d posted, %d repl(ies), %d withheld",
                 polled_at.isoformat(), len(rows), inserted, len(decisions),
                 sum(d.verdict is Verdict.POSTED for d in decisions),
                 sum(d.verdict is Verdict.REPLY for d in decisions),
+                sum(d.verdict is Verdict.WITHHELD for d in decisions),
             )
             await self._hit_path.write(
                 decisions, PopularityAlertParts(self._new_gatherer(), self._clock), polled_at

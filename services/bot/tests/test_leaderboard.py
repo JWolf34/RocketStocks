@@ -27,6 +27,7 @@ from rs_bot.paper_render import (
 )
 from rs_bot.pings import PingRoles
 from rs_bot.positions import PositionsCommand
+from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FixedClock
@@ -455,6 +456,7 @@ async def test_leaderboard_is_a_trade_subcommand_for_every_member(session_factor
         reports=ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(session_factory, FixedClock(NOW)),
         channels=ChannelSettings(session_factory, FixedClock(NOW)),
+        posting=PostingSettings(session_factory),
         admin_user_id=None,
     )
     command = tree.get_command("trade").get_command("leaderboard")

@@ -14,7 +14,7 @@ A hit its Trigger does not post is scored and stored the same way, withheld.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -35,9 +35,9 @@ from rs_domain import (
     eastern_day,
 )
 from rs_ingest.alert_writer import AlertWriter
+from rs_ingest.posting import Posting
 from rs_ingest.scoring import Scored, Scorer
 from rs_ingest.selector import (
-    Budget,
     DayState,
     Escalation,
     Hit,
@@ -105,22 +105,18 @@ class HitPath[H: Hit]:
         clock: Clock,
         writer: AlertWriter,
         scorer: Scorer[H],
-        budget: Budget | None = None,
-        posts: Callable[[H], bool] = lambda _: True,
     ) -> None:
         self._session_factory = session_factory
         self._clock = clock
         self._writer = writer
         self._scorer = scorer
-        self._budget = budget
-        self._posts = posts
 
     @asynccontextmanager
     async def decide(
-        self, events: Sequence[H], trigger: str
+        self, events: Sequence[H], trigger: str, posting: Posting
     ) -> AsyncIterator[tuple[list[Decision[H]], ReferenceUnavailable | None]]:
-        """The selector's verdict for each hit of `trigger`, to be written inside the block:
-        no other Trigger is decided until it ends. Hits go oldest boundary first and, within
+        """The selector's verdict for each hit of `trigger` under the run's `posting`, to be
+        written inside the block: no other Trigger is decided until it ends. Hits go oldest boundary first and, within
         a boundary, strongest first, so a budget that runs out goes to the strongest
         and not to the alphabet; each hit sees what the hits before it would announce.
         With no reference to rank against, every hit is unranked (so below the bar) and
@@ -129,18 +125,18 @@ class HitPath[H: Hit]:
             yield [], None
             return
         # Scored before the turn: replaying the history can take a minute.
-        ranked, unranked = await self._rank(events)
+        ranked, unranked = await self._rank(events, posting.bar_target)
         async with self._session_factory() as turn:
             repo = CandidateRepository(turn)
             # Hits that are all withheld change nothing another Trigger decides on.
-            if any(self._posts(event) for event in events):
+            if any(posting.posts(event) for event in events):
                 await repo.take_turn()
-            yield await self._select(ranked, trigger, repo), unranked
+            yield await self._select(ranked, trigger, repo, posting), unranked
 
-    async def _rank(self, events: Sequence[H]) -> tuple[list[tuple[H, Scored]], ReferenceUnavailable | None]:
+    async def _rank(self, events: Sequence[H], bar_target: int) -> tuple[list[tuple[H, Scored]], ReferenceUnavailable | None]:
         unranked = None
         try:
-            scored = await self._scorer.score(events)
+            scored = await self._scorer.score(events, bar_target=bar_target)
         except ReferenceUnavailable as exc:
             unranked = exc
             raw_scores = exc.raw_scores or [None] * len(events)
@@ -152,7 +148,11 @@ class HitPath[H: Hit]:
         return ranked, unranked
 
     async def _select(
-        self, ranked: Sequence[tuple[H, Scored]], trigger: str, repo: CandidateRepository
+        self,
+        ranked: Sequence[tuple[H, Scored]],
+        trigger: str,
+        repo: CandidateRepository,
+        posting: Posting,
     ) -> list[Decision[H]]:
         budget_used: dict[date, int] = {}
         trigger_used: dict[date, int] = {}
@@ -179,7 +179,7 @@ class HitPath[H: Hit]:
             now = self._clock.now()
             verdict = (
                 Verdict.WITHHELD
-                if not self._posts(event)
+                if not posting.posts(event)
                 else select(
                     event,
                     trigger=trigger,
@@ -189,7 +189,7 @@ class HitPath[H: Hit]:
                         alerts_posted=budget_used[day], stock=stock, trigger_posted=trigger_used[day]
                     ),
                     decided_at=now,
-                    budget=self._budget,
+                    budget=posting.budget,
                 )
             )
             if verdict is Verdict.POSTED:
