@@ -159,11 +159,11 @@ def _mark(
 
 
 def _hold_span(panel: Axes, prices: list[float], fraction: float) -> None:
-    """Holds the price axis to at least `fraction` of the price."""
+    """Holds the price axis to at least `fraction` of the price, never reaching below zero."""
     low, high = min(prices), max(prices)
     middle = (low + high) / 2
     span = max((high - low) * 1.6, middle * fraction)
-    panel.set_ylim(middle - span / 2, middle + span / 2)
+    panel.set_ylim(max(middle - span / 2, 0), middle + span / 2)
 
 
 def _latest_price(panel: Axes, data: ChartData) -> None:

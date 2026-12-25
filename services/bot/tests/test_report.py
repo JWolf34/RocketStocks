@@ -689,6 +689,16 @@ async def test_the_graph_draws_daily_candles_above_volume_and_mentions(universe,
     )
 
 
+async def test_a_graph_of_a_wide_price_range_has_no_price_below_zero(universe, figures):
+    await store_bars(universe, series("ABCD", [1.0] * 29 + [20.0]), series("SPY", [100.0] * 30))
+
+    await report(universe, "ABCD")
+
+    [figure] = figures
+    bottom, top = figure.axes[0].get_ylim()
+    assert bottom == 0 and top > 20
+
+
 async def test_a_graph_holding_a_suspected_split_has_no_price(universe, figures):
     await store_bars(
         universe,
