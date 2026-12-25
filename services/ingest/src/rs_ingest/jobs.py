@@ -34,7 +34,6 @@ from rs_ingest.schwab_session import SchwabSession
 from rs_ingest.scoring import PopularityScorer
 from rs_ingest.selector import BAR_TARGET_PER_DAY, SHARED_BAR_TARGET, SHARED_BUDGET
 from rs_ingest.sessions import (
-    BARS_STOP_AT,
     EVENING_STARTS_AT,
     MORNING_STARTS_AT,
     bars_stop_time,
@@ -273,7 +272,7 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
     async def popularity_poll() -> None:
         # The hold ping rides here: this job runs all day and needs no Schwab, so a signed-out
         # Schwab or an evening with no bars pass does not keep the ping back.
-        await ping_unsettled_holds(deps.session_factory, deps.calendar, deps.clock.now(), BARS_STOP_AT)
+        await ping_unsettled_holds(deps.session_factory, deps.calendar, deps.clock.now())
         await poll.run()
 
     # Runs at startup too: a restart mid-boundary finishes that boundary's alerts.

@@ -31,6 +31,7 @@ from rs_analysis.outcomes import BIG_MOVE, HORIZONS
 from rs_analysis.volume_surge import (
     MOVE_MULTIPLE,
     RULE_VERSION,
+    START_AFTER_OPEN,
     VOLUME_MULTIPLE,
     SubRule,
     is_price_move,
@@ -57,7 +58,7 @@ from rs_sources import ExchangeCalendar
 # The values tried beside the rule's own.
 VOLUME_MULTIPLES = (2.0, VOLUME_MULTIPLE, 4.0, 5.0)
 MOVE_MULTIPLES = (1.5, MOVE_MULTIPLE, 2.5, 3.0)
-STARTS = (timedelta(minutes=15), timedelta(minutes=30))
+STARTS = (timedelta(minutes=15), START_AFTER_OPEN)
 NEXT_MARK = timedelta(minutes=INTRADAY_POLL_MINUTES)
 
 KIND_NAMES = {VolumeKind.VOLUME_ONLY: "volume only", VolumeKind.PRICE_MOVE: "price move"}

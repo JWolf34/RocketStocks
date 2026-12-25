@@ -69,7 +69,6 @@ from rs_domain import (
 from rs_ingest.daily_bars import BENCHMARK
 from rs_ingest.measured_triggers import MeasuredTrigger, measured_triggers
 from rs_ingest.sessions import last_settled_session
-from rs_ingest.volume_surge import VolumeSurgeSettings
 from rs_observability import configure_logging
 from rs_persistence import (
     AlertRepository,
@@ -311,7 +310,7 @@ async def _run(dsn: str) -> None:
     engine = build_engine(dsn)
     try:
         session_factory, calendar = build_session_factory(engine), ExchangeCalendar()
-        for measured_trigger in measured_triggers(calendar, VolumeSurgeSettings()):
+        for measured_trigger in measured_triggers(calendar):
             await refresh_outcomes(session_factory, calendar, SystemClock(), measured_trigger)
     finally:
         await engine.dispose()

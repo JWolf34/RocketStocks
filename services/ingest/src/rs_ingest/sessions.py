@@ -80,9 +80,9 @@ def morning_slot(calendar: TradingCalendar, now: datetime) -> tuple[date, dateti
     raise RuntimeError(f"no session morning has started in the {SESSION_SEARCH.days} days before {today}")
 
 
-def bars_stop_time(now: datetime, at: time = BARS_STOP_AT) -> datetime:
-    """The next `at` Central after `now`: when the daily bars pass begun at `now` stops."""
-    today = datetime.combine(now.astimezone(BARS_STOP_ZONE).date(), at, tzinfo=BARS_STOP_ZONE)
+def bars_stop_time(now: datetime) -> datetime:
+    """The next BARS_STOP_AT Central after `now`: when the daily bars pass begun at `now` stops."""
+    today = datetime.combine(now.astimezone(BARS_STOP_ZONE).date(), BARS_STOP_AT, tzinfo=BARS_STOP_ZONE)
     return today if today > now else today + timedelta(days=1)
 
 
