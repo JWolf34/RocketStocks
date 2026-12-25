@@ -454,14 +454,15 @@ Done when a real Popularity Alert posts and carries a Track record.
    psql -c "SELECT id, symbol, rule_version, alert_price, quote_time, triggered_at, delivery, message_id, thread_id, post_attempts FROM alerts WHERE trigger = 'popularity_surge' ORDER BY id DESC LIMIT 5"
    ```
 3. Confirm in Discord that the message reads well on a phone and was never edited:
-   a one-line talking point naming the mentions multiple and the rank move;
-   the reasons (the Trigger and the sub-rules that fired);
-   the price with its As-of time, as a timestamp in your own zone;
-   the Track record as a small table per horizon (1, 5 and 20 days), with its case count and how many are live, and "too few cases" for a horizon under 30 Outcomes (the shares and the median multiple show "few" when fewer than 30 of them have a move size, and a "no size" row counts those without one);
-   and the next Catalyst, an earnings date marked estimated when it is.
+   a header line naming the finding, which carries the role ping;
+   a panel with the company name, the price with its change and the next earnings date, marked estimated when it is;
+   a note with one bold conclusion and the facts Activity, Price response and Track record;
+   four rows that start closed, Activity, Price response, Track record and Trigger criteria, each stating its finding and, opened, ending with a line on how to read it;
+   and a small source line with the As-of times as timestamps in your own zone.
+   The Track record row holds a small table per horizon (1, 5 and 20 days), with its case count and how many are live, and "too few cases" for a horizon under 30 Outcomes (the shares and the median multiple show "few" when fewer than 30 of them have a move size, and a "no size" row counts those without one).
    A fact that could not be gathered shows as `unavailable:` with its reason.
    It sends no Ops ping of its own: one stock without a fact (an ETF has no earnings date) is not a source failing, and a failing source has its own ping ("Ops pings to expect").
-   The footer opens with `alert #<id>` and names the Trigger version.
+   The source line ends with `alert #<id>`, and the Trigger criteria row names the Trigger version.
    Volume does not appear: it moves to the Report.
 4. Confirm which Track record it showed:
    ```

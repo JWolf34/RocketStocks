@@ -104,7 +104,7 @@ Track record: Popularity surge (the table the Alert shows)
 - Recording an Alert as posted also queues its Report, in the same transaction, so Alerts posted before this ships get none.
 - Reports have their own delivery table keyed by Alert, with the same states, sending mark and attempt count as Alerts.
 - The sweep delivers every waiting Alert and reply before any Report, so a Report never holds one up.
-- After a crash, the bot looks in the thread for its own Report for that Alert before sending, so a Report never posts twice. Its footer marker and nonce cannot be confused with an Alert's.
+- After a crash, the bot looks in the thread for its own Report for that Alert before sending, so a Report never posts twice. Its marker and nonce cannot be confused with an Alert's.
 - A Report still unposted an hour after the Trigger hit, or out of attempts, is given up with one Ops ping, unless Discord is already reported failing.
 - A Report pings nobody. An escalation reply brings no second Report.
 
