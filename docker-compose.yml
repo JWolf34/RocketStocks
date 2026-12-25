@@ -7,7 +7,7 @@
 # local tools), RS_DB_PASSWORD_INGEST / _BOT / _SERVE (per-service
 # roles, created by migrate; URL-safe because they are interpolated into DSNs
 # unencoded), SCHWAB_API_KEY, SCHWAB_API_SECRET, RS_EDGAR_USER_AGENT,
-# RS_BOT_DISCORD_TOKEN, RS_BOT_ALERT_CHANNEL_ID, RS_BOT_ADMIN_USER_ID,
+# RS_BOT_DISCORD_TOKEN, RS_BOT_ADMIN_USER_ID,
 # RS_OPS_WEBHOOK_URL, RS_SERVE_API_KEY, RS_SERVE_BIND. Optional tunables
 # (RS_LOG_*, RS_INGEST_*) are listed with no value: they reach a container only when set in
 # .env or the shell, otherwise the service default applies.
@@ -120,7 +120,6 @@ services:
       <<: *app-env
       RS_DB_URL: postgresql+psycopg://rs_bot:${RS_DB_PASSWORD_BOT}@timescaledb:5432/rocketstocks
       RS_BOT_DISCORD_TOKEN: ${RS_BOT_DISCORD_TOKEN}
-      RS_BOT_ALERT_CHANNEL_ID: ${RS_BOT_ALERT_CHANNEL_ID}
       RS_BOT_ADMIN_USER_ID: ${RS_BOT_ADMIN_USER_ID:-}
       RS_OPS_WEBHOOK_URL: ${RS_OPS_WEBHOOK_URL:-}
     ports:

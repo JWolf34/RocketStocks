@@ -82,6 +82,12 @@ class DiscordGuildRoles:
         return None if role is None else role_info(role)
 
 
+def channel_guild_roles(client: discord.Client, channel_id: int) -> DiscordGuildRoles:
+    """The roles of the server the channel is in: the channel is chosen while the bot runs,
+    so its server is looked up with each use."""
+    return DiscordGuildRoles(lambda: getattr(client.get_channel(channel_id), "guild", None))
+
+
 @dataclass(frozen=True)
 class PingChoice:
     trigger: str

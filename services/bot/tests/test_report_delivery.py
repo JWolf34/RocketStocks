@@ -19,10 +19,11 @@ from rs_bot.discord_sender import report_nonce
 from rs_bot.render import CHART_UNAVAILABLE, report_marker
 from rs_bot.sweep import SweepWorker
 from rs_bot.testing import (
-    CHANNEL,
     HIT,
     FakeDiscord,
     FixedClock,
+    choose_alert_channel,
+    refusal,
     volume_alert,
     volume_figures,
 )
@@ -58,9 +59,13 @@ from rs_sources.calendar import ExchangeCalendar
 SOON = HIT + timedelta(minutes=5)
 
 
+@pytest.fixture(autouse=True)
+async def _alert_channel(session_factory) -> None:
+    await choose_alert_channel(session_factory)
+
+
 def _worker(session_factory, fake: FakeDiscord, *, clock: FixedClock | None = None, **overrides) -> SweepWorker:
     options = {
-        "alert_channel_id": CHANNEL,
         "sweep_seconds": 60,
         "health": HealthTracker("bot"),
         "counters": new_counters(),
@@ -104,10 +109,6 @@ def _planted(fake: FakeDiscord, alert_id: int):
     """The Report a killed process sent for `alert_id` and never recorded."""
     embed = discord.Embed(title="AAA").set_footer(text=report_marker(alert_id))
     return fake.plant(embed, report_nonce(alert_id), where=500 + alert_id)
-
-
-def _refusal(cls: type[discord.HTTPException], status: int) -> discord.HTTPException:
-    return cls(SimpleNamespace(status=status, reason="test"), "test")
 
 
 # -- queueing and order ---------------------------------------------------------------------
@@ -238,7 +239,7 @@ async def test_a_report_sent_but_not_recorded_is_no_failed_attempt(session_facto
 async def test_a_refused_thread_post_is_not_discord_failing(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
-    fake.send_failures = [_refusal(discord.Forbidden, 403)] * 2  # with the chart, then without
+    fake.send_failures = [refusal(discord.Forbidden, 403)] * 2  # with the chart, then without
     health = HealthTracker("bot")
 
     await _worker(session_factory, fake, health=health, max_attempts=1).sweep()
@@ -591,7 +592,7 @@ async def test_no_report_ping_while_discord_is_reported_failing(session_factory,
 async def test_a_deleted_thread_is_not_discord_failing_and_still_pings(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
-    fake.send_failures = [_refusal(discord.NotFound, 404)] * 2  # with the chart, then without
+    fake.send_failures = [refusal(discord.NotFound, 404)] * 2  # with the chart, then without
     health = HealthTracker("bot")
 
     await _worker(session_factory, fake, health=health, max_attempts=1).sweep()
@@ -657,7 +658,7 @@ async def test_without_attach_files_the_text_posts_and_the_operator_is_pinged_on
     first = await _posted_alert(session_factory, "AAA")
     second = await _posted_alert(session_factory, "BBB")
     fake = FakeDiscord()
-    fake.attach_failure = _refusal(discord.Forbidden, 403)
+    fake.attach_failure = refusal(discord.Forbidden, 403)
 
     await _worker(session_factory, fake).sweep()
 
@@ -675,7 +676,7 @@ async def test_a_text_only_report_left_unrecorded_is_found_not_sent_again(sessio
 
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
-    fake.attach_failure = _refusal(discord.HTTPException, 413)
+    fake.attach_failure = refusal(discord.HTTPException, 413)
     worker = _worker(session_factory, fake)
     with monkeypatch.context() as patched:
         patched.setattr(ReportDeliveryRepository, "mark_posted", broken)
@@ -690,7 +691,7 @@ async def test_a_text_only_report_left_unrecorded_is_found_not_sent_again(sessio
 async def test_any_other_refused_chart_posts_the_text_without_a_ping(session_factory, notices):
     await _posted_alert(session_factory)
     fake = FakeDiscord()
-    fake.attach_failure = _refusal(discord.HTTPException, 413)
+    fake.attach_failure = refusal(discord.HTTPException, 413)
 
     await _worker(session_factory, fake).sweep()
 
@@ -707,7 +708,7 @@ async def test_a_slow_refusal_leaves_the_text_its_own_time_to_send(session_facto
     async def slow(thread_id, report, *, alert_id):
         await asyncio.sleep(0.6)  # each send is within the limit, the two together are not
         if report.image is not None:
-            raise _refusal(discord.HTTPException, 413)
+            raise refusal(discord.HTTPException, 413)
         return await send(thread_id, report, alert_id=alert_id)
 
     fake.send_report = slow
@@ -722,7 +723,7 @@ async def test_a_slow_refusal_leaves_the_text_its_own_time_to_send(session_facto
 async def test_a_server_error_on_the_chart_is_retried_with_it(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
-    fake.attach_failure = _refusal(discord.DiscordServerError, 503)
+    fake.attach_failure = refusal(discord.DiscordServerError, 503)
     worker = _worker(session_factory, fake)
 
     await worker.sweep()

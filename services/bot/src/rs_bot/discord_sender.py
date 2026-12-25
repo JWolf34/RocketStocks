@@ -9,6 +9,7 @@ history for the bot's own message whose footer names the row (`render.marked_row
 history reads do not reliably carry it. A Report's nonce is text, so it never equals a row id.
 """
 
+import asyncio
 import logging
 from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timedelta
@@ -16,8 +17,11 @@ from datetime import datetime, timedelta
 import aiohttp
 import discord
 
+from rs_bot.channels import channel_info
+from rs_bot.pings import GuildUnavailable
 from rs_bot.render import Report, marked_report_id, marked_row_id
 from rs_observability import HealthTracker, Source
+from rs_persistence import ALERT_CHANNEL
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +85,24 @@ class ChannelSender:
     def __init__(self, client: discord.Client, bot_user_id: int) -> None:
         self._client = client
         self._bot_user_id = bot_user_id
+
+    async def channel_problem(self, channel_id: int) -> str | None:
+        """Why Alerts cannot post in this channel, or None when they can. Raises when that
+        cannot be told: Discord is failing, or the server is not known to the gateway."""
+        try:
+            async with asyncio.timeout(DISCORD_TIMEOUT_SECONDS):
+                channel = await text_channel(self._client, channel_id)
+        except discord.NotFound:
+            return "it no longer exists"
+        except discord.Forbidden:
+            return "I am missing: View Channel"
+        except TypeError:
+            return "it is not a text channel"
+        # An unavailable server's cache cannot be judged, and one not cached has no member.
+        if channel.guild.unavailable or channel.guild.me is None:
+            raise GuildUnavailable
+        missing = channel_info(channel, ALERT_CHANNEL).missing
+        return f"I am missing: {', '.join(missing)}" if missing else None
 
     async def send_alert(
         self, embed: discord.Embed, *, channel_id: int, nonce: int, role_ids: Sequence[int] = ()

@@ -21,7 +21,6 @@ class BotSettings(BaseSettings):
 
     rs_db_url: str
     discord_token: SecretStr = Field(validation_alias="RS_BOT_DISCORD_TOKEN")
-    alert_channel_id: int = Field(validation_alias="RS_BOT_ALERT_CHANNEL_ID")
     # Who may run /setup schwab (besides the guild owner) and gets token-expiry DMs;
     # unset, only the guild owner may and the DMs go to the application's owner.
     admin_user_id: int | None = Field(None, validation_alias="RS_BOT_ADMIN_USER_ID")

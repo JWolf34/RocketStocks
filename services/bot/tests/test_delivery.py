@@ -7,12 +7,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import discord
+import pytest
 from sqlalchemy import text
 
 from rs_bot.counters import new_counters
 from rs_bot.render import render
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import CHANNEL, HIT, FakeDiscord, FixedClock
+from rs_bot.testing import CHANNEL, HIT, FakeDiscord, FixedClock, choose_alert_channel
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_domain import (
@@ -30,9 +31,13 @@ from rs_sources.calendar import ExchangeCalendar
 MARKETS_OPEN = datetime(2026, 7, 6, 14, 35, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+async def _alert_channel(session_factory) -> None:
+    await choose_alert_channel(session_factory)
+
+
 def _worker(session_factory, fake: FakeDiscord, *, now: datetime = MARKETS_OPEN, **overrides) -> SweepWorker:
     options = {
-        "alert_channel_id": CHANNEL,
         "sweep_seconds": 60,
         "health": HealthTracker("bot"),
         "counters": new_counters(),
@@ -299,7 +304,8 @@ async def test_the_channel_is_committed_with_the_sending_mark_before_the_send(se
 
     fake.before_send = read_the_row_from_another_connection
 
-    await _worker(session_factory, fake, alert_channel_id=LATER).sweep()
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
 
     assert seen[0] == (Delivery.SENDING, LATER)
     assert [m.where for m in fake.messages] == [LATER]
@@ -313,7 +319,8 @@ async def test_a_crash_followed_by_a_change_of_channel_looks_where_the_alert_was
     fake = FakeDiscord()
     posted = _as_posted_before_the_crash(fake, row_id, alert)
 
-    await _worker(session_factory, fake, alert_channel_id=LATER).sweep()
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
 
     assert fake.messages == [posted]  # found in the old channel, not sent to the new one
     row = await _row(session_factory, row_id)
@@ -326,7 +333,8 @@ async def test_an_alert_never_sent_goes_to_the_current_channel_and_stores_it(ses
     await _mark_sending(session_factory, row_id, CHANNEL)
     fake = FakeDiscord()
 
-    await _worker(session_factory, fake, alert_channel_id=LATER).sweep()
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
 
     assert [where for where, _ in fake.history_reads] == [CHANNEL]
     assert [m.where for m in fake.messages] == [LATER]
@@ -340,7 +348,8 @@ async def test_a_thread_that_failed_to_open_is_retried_in_the_channel_of_its_ale
     await _worker(session_factory, fake).sweep()
     assert fake.thread_channels == {}
 
-    await _worker(session_factory, fake, alert_channel_id=LATER).sweep()
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
 
     assert fake.thread_channels == {fake.messages[0].id: CHANNEL}
 
@@ -353,7 +362,8 @@ async def test_a_reply_after_a_change_of_channel_opens_the_thread_on_its_alert(s
     await _worker(session_factory, fake).sweep()
     (reply_id,) = await _insert(session_factory, _reply("AAA", alert_id))
 
-    await _worker(session_factory, fake, alert_channel_id=LATER).sweep()
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
 
     message = next(m for m in fake.messages if m.nonce == alert_id)
     assert fake.thread_channels == {message.id: CHANNEL}
@@ -372,7 +382,8 @@ async def test_an_alert_with_no_stored_channel_is_checked_and_threaded_in_the_cu
     fake = FakeDiscord()
     found = fake.plant(render(PendingAlert(id=sending_id, alert=alert)), nonce=sending_id, where=LATER)
 
-    await _worker(session_factory, fake, alert_channel_id=LATER).sweep()
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
 
     assert fake.messages == [found]
     assert fake.thread_channels == {found.id: LATER, 77: LATER}
@@ -390,7 +401,8 @@ async def test_a_deleted_channel_does_not_hold_an_alert_mid_send_forever(session
 
     fake = Deleted()
 
-    await _worker(session_factory, fake, alert_channel_id=LATER).sweep()
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
 
     assert [m.where for m in fake.messages] == [LATER]
     row = await _row(session_factory, row_id)

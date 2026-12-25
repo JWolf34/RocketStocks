@@ -14,6 +14,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import discord
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import report_nonce
 from rs_bot.pings import GuildUnavailable, RoleInfo
@@ -27,9 +28,19 @@ from rs_domain import (
     VolumeSurgeFigures,
     VolumeSurgePayload,
 )
+from rs_persistence import ALERT_CHANNEL, ChannelSettingRepository
 
 HIT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)  # five minutes before the clock's default now
-CHANNEL = 0  # the Alert channel the tests' bot is given: the `where` of a message posted in it
+CHANNEL = 0  # the Alert channel the tests choose: the `where` of a message posted in it
+
+
+async def choose_alert_channel(
+    session_factory: async_sessionmaker[AsyncSession], channel_id: int = CHANNEL
+) -> None:
+    """Choose the Alert channel, as `/setup channels add` stores it."""
+    async with session_factory() as session:
+        await ChannelSettingRepository(session).set(ALERT_CHANNEL, channel_id, HIT)
+        await session.commit()
 
 
 @dataclass
@@ -61,6 +72,9 @@ class FakeDiscord:
         self.before_send: Callable[[], Awaitable[None]] | None = None
         self.history_reads: list[tuple[int, datetime]] = []
         self.attach_failure: Exception | None = None  # raised for every send that carries an image
+        # Channels Alerts cannot post in, with why, and a failure to tell for any channel.
+        self.channel_problems: dict[int, str] = {}
+        self.channel_check_failure: Exception | None = None
         self._next_id = 1000
 
     @property
@@ -88,6 +102,11 @@ class FakeDiscord:
 
     def in_thread(self, thread_id: int) -> list[Message]:
         return [m for m in self.messages if m.where == thread_id]
+
+    async def channel_problem(self, channel_id: int) -> str | None:
+        if self.channel_check_failure is not None:
+            raise self.channel_check_failure
+        return self.channel_problems.get(channel_id)
 
     async def send_alert(
         self, embed: discord.Embed, *, channel_id: int, nonce: int, role_ids: Sequence[int] = ()
@@ -170,6 +189,11 @@ class FakeDiscord:
     def _mint(self) -> int:
         self._next_id += 1
         return self._next_id
+
+
+def refusal(kind: type[discord.HTTPException], status: int) -> discord.HTTPException:
+    """Discord's error answer with this status, as discord.py raises it."""
+    return kind(SimpleNamespace(status=status, reason="test"), "test")
 
 
 class FakeRoles:
