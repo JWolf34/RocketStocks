@@ -3,7 +3,7 @@ OR the sweep interval), then drains every undelivered Alert and reply in id orde
 NOTIFY never posts - the LISTEN loop only sets the wake event, so the correctness
 mechanism (cursor sweep) runs on every post and cannot rot unnoticed.
 
-Per row: read track record and an Alert's facts, render, commit a sending mark, send with the row id as the
+Per row: read track record and an Alert's facts and graph, render, commit a sending mark, send with the row id as the
 nonce, record the message id, commit. A crash inside the send-to-record gap leaves the
 row marked sending, so the next sweep looks the bot's own message for that row up in the
 channel's (an Alert's) or the thread's (a reply's) recent history before it sends
@@ -19,6 +19,8 @@ is told once, unless Discord itself is already reported failing.
 Strict id-order posting is a normal-operation property, not a failure-mode
 guarantee: a skipped poison row posts after its younger siblings once it
 heals.
+
+A post whose images Discord refuses goes once more without them, in the same attempt.
 
 The Reports owed to Alerts' threads go last (`report_delivery`): every waiting Alert and
 reply is tried first, and a new wake drops the Report pass so the new Alert goes first.
@@ -38,8 +40,11 @@ from rs_analysis.past_hits import hit_kind
 from rs_bot.alert_facts import AlertFacts, read_alert_facts
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
+from rs_bot.graphs import popularity_graph
+from rs_bot.layout import PostImage
 from rs_bot.pings import GuildRoles, GuildUnavailable
 from rs_bot.render import Post, render, render_generic
+from rs_bot.report import AttachFilesPing, send_with_fallback
 from rs_bot.report_delivery import ReportDelivery, ReportSender
 from rs_bot.retry_gate import RetryGate
 from rs_bot.triggers import TRIGGER_LABELS
@@ -116,6 +121,7 @@ class SweepWorker:
         # "sweep on reconnect" is not a special case.
         self.wake = asyncio.Event()
         self._stopping = asyncio.Event()
+        self._attach_files = AttachFilesPing()
         self._reports = ReportDelivery(
             session_factory,
             sender,
@@ -127,6 +133,7 @@ class SweepWorker:
             wake=self.wake,
             stopping=self._stopping,
             calendar=calendar,
+            attach_files=self._attach_files,
         )
 
     def request_stop(self) -> None:
@@ -168,15 +175,19 @@ class SweepWorker:
                 cache[key] = ([], True)
         return cache[key]
 
-    async def _alert_facts(self, alert: Alert) -> AlertFacts | None:
-        """What a Popularity Alert shows beyond its payload; None for any other post."""
+    async def _alert_parts(self, alert: Alert) -> tuple[AlertFacts | None, PostImage | str | None]:
+        """What a Popularity Alert shows beyond its payload, and its graph; neither for any
+        other post."""
         if alert.reply_to is not None or alert.trigger != POPULARITY_SURGE:
-            return None
+            return None, None
         try:
             payload = PopularitySurgePayload.model_validate(alert.payload)
         except ValueError:
-            return None  # the render falls back to the plain embed
-        return await read_alert_facts(self._session_factory, alert.symbol, payload, self._calendar)
+            return None, None  # the render falls back to the plain embed
+        return await asyncio.gather(
+            read_alert_facts(self._session_factory, alert.symbol, payload, self._calendar),
+            popularity_graph(self._session_factory, alert.symbol, payload.polled_at, counters=self.counters),
+        )
 
     async def sweep(self) -> None:
         """One drain pass over the cursor: every row still pending or sending, id
@@ -258,10 +269,10 @@ class SweepWorker:
             # Last try: the plain embed cannot be rejected for its shape.
             post = render_generic(item)
         else:
-            facts = await self._alert_facts(alert)
-            post = render(item, track_record, track_record_failed=track_record_failed, facts=facts)
+            facts, graph = await self._alert_parts(alert)
+            post = render(item, track_record, track_record_failed=track_record_failed, facts=facts, graph=graph)
         try:
-            message_id = await self._post(session, repo, item, post, parent, role_ids)
+            message_id, refusal = await self._post(session, repo, item, post, parent, role_ids)
         except Exception as exc:
             await self._send_failed(session, repo, item, exc)
             return
@@ -269,6 +280,7 @@ class SweepWorker:
             return  # settled meanwhile; nothing was sent
         await self._health.report_ok(Source.DISCORD)
         await self._record_posted(session, repo, item, message_id)
+        await self._attach_files.after(refusal)
         if missing_role is not None:
             await notify_ops(
                 f"Alert #{item.id} {alert.symbol} {alert.trigger} posted without its role ping: "
@@ -299,8 +311,9 @@ class SweepWorker:
         post: Post,
         parent: AlertDelivery | None,
         role_ids: Sequence[int],
-    ) -> int | None:
-        """Mark the row sending, commit the mark, then send; returns the Discord message id."""
+    ) -> tuple[int | None, discord.HTTPException | None]:
+        """Mark the row sending, commit the mark, then send; returns the Discord message id and
+        the refusal of its images, when it went without them."""
         alert = item.alert
         thread_id = None
         if alert.reply_to is not None:
@@ -313,11 +326,15 @@ class SweepWorker:
                 await repo.set_thread(alert.reply_to, thread_id)
                 await session.commit()
         if not await repo.mark_sending(item.id):
-            return None
+            return None, None
         await session.commit()  # the evidence a crash between send and record leaves
-        if thread_id is None:
-            return await self._sender.send_alert(post, nonce=item.id, role_ids=role_ids)
-        return await self._sender.send_reply(thread_id, post, nonce=item.id)
+
+        async def send(shown: Post) -> int:
+            if thread_id is None:
+                return await self._sender.send_alert(shown, nonce=item.id, role_ids=role_ids)
+            return await self._sender.send_reply(thread_id, shown, nonce=item.id)
+
+        return await send_with_fallback(post, send, refusal_log=f"Discord refused the images of alert id={item.id}")
 
     async def _find(self, item: PendingAlert, parent: AlertDelivery | None) -> int | None:
         """The bot's own message for a row marked sending, or None when it was never sent."""

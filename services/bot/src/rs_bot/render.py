@@ -3,7 +3,7 @@ its poll, and Report -> finished post (text and chart), from the readings of sto
 bot never calls a vendor: what a Trigger judged was written into the Alert's payload.
 
 A Popularity Alert is in Discord's component layout (`layout`): a header line, a panel with
-the price, a note with a conclusion and labelled facts, rows that open for the figures, and a
+the price, its main graph (read and drawn by `graphs`), a note with a conclusion and labelled facts, rows that open for the figures, and a
 source line. A Volume surge Alert is an embed of a templated talking point, the reasons, the
 price, the Track record and the next Catalyst; a reply in an Alert's thread (`reply_to` set)
 is a short embed saying which Trigger escalated and why. Every time is Discord timestamp
@@ -48,8 +48,10 @@ from rs_bot.chart import draw_chart
 from rs_bot.layout import (
     MAX_ROW_TEXT,
     Layout,
+    PostImage,
     Row,
     check_finished,
+    dollars,
     source_marker,
 )
 from rs_bot.triggers import TRIGGER_LABELS, TRIGGER_LETTERS
@@ -120,15 +122,6 @@ def paper_trade_view(symbol: str) -> discord.ui.View:
 
 
 @dataclass(frozen=True)
-class PostImage:
-    """One image of a post. `description` is its text description; None sends none."""
-
-    filename: str
-    data: bytes
-    description: str | None
-
-
-@dataclass(frozen=True)
 class Post:
     """A finished post: what delivery sends, looks for and records without knowing its shape.
     It is an `embed` or a `layout`."""
@@ -170,8 +163,10 @@ class Post:
         return message
 
     def without_images(self) -> "Post":
-        """The same text saying the chart is unavailable, with no image."""
-        assert self.embed is not None  # only a Report has images
+        """The same text saying the image is unavailable, with none."""
+        if self.layout is not None:
+            return replace(self, layout=self.layout.without_images(), images=())
+        assert self.embed is not None
         # A new embed: `Embed.copy` shares its list of fields with the original.
         embed = discord.Embed(title=self.embed.title, description=CHART_UNAVAILABLE)
         if self.embed.footer.text is not None:
@@ -238,12 +233,14 @@ def render(
     *,
     track_record_failed: bool = False,
     facts: AlertFacts | None = None,
+    graph: PostImage | str | None = None,
 ) -> Post:
     """`track_record` is the Trigger version's rows of the Alert's kind, one per horizon.
     `track_record_failed` says the read errored, so "none measured yet" is not claimed.
-    `facts` is what a Popularity Alert shows beyond its payload."""
+    `facts` is what a Popularity Alert shows beyond its payload, and `graph` its main graph or
+    the line saying why it is missing."""
     try:
-        return _render_full(pending, track_record, track_record_failed, facts or AlertFacts())
+        return _render_full(pending, track_record, track_record_failed, facts or AlertFacts(), graph)
     except Exception:
         logger.exception(
             "render failed for alert id=%d - posting the generic fallback embed", pending.id
@@ -256,6 +253,7 @@ def _render_full(
     track_record: Sequence[TrackRecord],
     track_record_failed: bool,
     facts: AlertFacts,
+    graph: PostImage | str | None,
 ) -> Post:
     alert = pending.alert
     if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
@@ -266,14 +264,15 @@ def _render_full(
         volume = VolumeSurgePayload.model_validate(alert.payload)
         return Post(_render_volume_surge(pending, volume, track_record, track_record_failed))
     payload = PopularitySurgePayload.model_validate(alert.payload)
-    return _layout_post(_popularity_layout(pending, payload, track_record, track_record_failed, facts), pending.id)
+    layout = _popularity_layout(pending, payload, track_record, track_record_failed, facts)
+    return _layout_post(replace(layout, graph=graph), pending.id)
 
 
 def _layout_post(layout: Layout, row_id: int) -> Post:
     """The finished post of a layout, which every one goes through: inside Discord's limits
     and found by its row id, or an error."""
     check_finished(layout)
-    post = Post(layout=layout)
+    post = Post(layout=layout, images=layout.images)
     if marked_row_id(post) != row_id:
         raise ValueError("the post's marker does not read back")
     return post
@@ -1209,10 +1208,6 @@ def _percent(value: float | Gap | None) -> str:
 def eastern_time(moment: datetime) -> str:
     """A time of day in New York, where a reader's own zone cannot be shown."""
     return f"{moment.astimezone(EASTERN):%I:%M %p} ET".lstrip("0")
-
-
-def dollars(price: float | Decimal) -> str:
-    return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
 
 
 def cents(amount: Decimal, rounding: str = ROUND_HALF_UP) -> str:

@@ -1,9 +1,18 @@
 """The component layout: what is sent for the rows, and the check on Discord's limits."""
 
+from dataclasses import replace
+
 import discord
 import pytest
 
-from rs_bot.layout import Layout, OverLimit, Row, check_layout
+from rs_bot.layout import (
+    Layout,
+    OverLimit,
+    PostImage,
+    Row,
+    check_finished,
+    check_layout,
+)
 
 
 def _layout(rows: int = 4, *, label: str = "Activity", finding: str = "150 mentions", text: str = "open") -> Layout:
@@ -71,3 +80,12 @@ def test_what_is_inside_the_rows_is_counted_among_the_components():
 def test_forty_components_are_allowed():
     # Header, container and its text, note, collapsible and source: six besides the rows' texts.
     _check(_layout(34, label="l", finding="f", text="t"))
+
+
+def test_a_post_that_would_be_over_without_its_image_is_refused():
+    # Inside the limit until the line saying the image was refused stands in its place.
+    layout = replace(_layout(1), note="n" * 3900, graph=PostImage("graph.png", b"png", "a graph"))
+    _check(layout, images=1)
+
+    with pytest.raises(OverLimit, match="characters"):
+        check_finished(layout)

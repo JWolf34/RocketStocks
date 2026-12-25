@@ -240,9 +240,9 @@ Running `migrate` again covers a migration that needed the newer extension and f
 The bot needs these permissions, granted by its role in the server (and not denied in the Alert channel):
 
 - View Channels, Send Messages, Embed Links and Read Message History, to post Alerts and to check the channel before a resend.
-- Attach Files, for a Report's chart: in an Alert's thread, in a `/report` answer and when one is shared.
-  Without it a Report goes out as text alone, saying the chart is unavailable.
-  A thread Report also sends the operator one Ops ping per bot run; `/report` and Share only log it.
+- Attach Files, for an Alert's graph, and for a Report's chart in an Alert's thread, in a `/report` answer and when one is shared.
+  Without it an Alert or Report goes out as text alone, saying the graph or chart is unavailable.
+  An Alert or thread Report also sends the operator one Ops ping per bot run; `/report` and Share only log it.
 - Create Public Threads and Send Messages in Threads, for the thread under each Alert, its Report and its replies.
 - Manage Roles, so `/pings` can give and take the Alert roles on a member's behalf.
   The member needs no permission of their own.
@@ -1331,7 +1331,7 @@ Which pings to expect, by cause:
   The trade itself is filled.
   Check the bot's permissions in the paper trading channel (see "The paper trading channel").
 - `Paper trading: <stock> has been on hold since <day> ...`: see "Splits and holds".
-- `The bot may not attach files, so Reports post without their charts. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
+- `The bot may not attach files, so Alerts post without their graphs and Reports without their charts. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
 - The evening sweep or the morning pass failing for a reason that is not Schwab (`Ingest job evening_sweep is failing ...`, `Ingest job morning_open_interest is failing ...`).
   When the Outcomes stage is what failed, the stored Track record stays as it was until the next successful run.
   A few bar symbols failing fails the run without a ping of its own, because one stock never pings.

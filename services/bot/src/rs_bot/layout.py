@@ -1,5 +1,6 @@
-"""Posts in Discord's component layout: the header line, the panel, the note, the expandable
-rows and the source line, and the check that a finished post is inside Discord's limits.
+"""Posts in Discord's component layout: the header line, the panel, the main graph, the note,
+the expandable rows and the source line, and the check that a finished post is inside
+Discord's limits.
 
 discord.py has no class for Discord's Collapsible, so this module carries a small one. When
 a message is read back discord.py drops the component it does not know, so nothing a post
@@ -7,7 +8,8 @@ must be found by can sit inside the rows.
 """
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Any
 
 import discord
@@ -24,6 +26,10 @@ _SEPARATOR = " · "
 _ANY_ROLE = 10**19
 
 
+def dollars(price: float | Decimal) -> str:
+    return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
+
+
 def source_marker(components: Sequence[object]) -> str | None:
     """The marker closing the source line, the last part of a layout; None where there is none.
     `components` is a post's top level, as built or as Discord holds it: the rows, which are
@@ -32,6 +38,21 @@ def source_marker(components: Sequence[object]) -> str | None:
     if not isinstance(text, str) or not text.startswith(_SOURCE_PREFIX):
         return None
     return text.removeprefix(_SOURCE_PREFIX).rsplit(_SEPARATOR, 1)[-1]
+
+
+# The lines that stand where a graph would be, saying why it is not.
+GRAPH_FAILED = "The graph is unavailable: it could not be read or drawn."
+GRAPH_LATE = "The graph is unavailable: it was not ready in time."
+GRAPH_REFUSED = "The graph is unavailable: Discord would not take the image."
+
+
+@dataclass(frozen=True)
+class PostImage:
+    """One image of a post. `description` is its text description; None sends none."""
+
+    filename: str
+    data: bytes
+    description: str | None
 
 
 @dataclass(frozen=True)
@@ -50,6 +71,17 @@ class Layout:
     rows: tuple[Row, ...]
     as_of: tuple[str, ...]  # the source line's times
     marker: str  # closes the source line; what the post is found by
+    # The main graph, the line saying why it is missing, or nothing for a post with none.
+    graph: PostImage | str | None = None
+
+    @property
+    def images(self) -> tuple[PostImage, ...]:
+        """The images the post shows, which are sent with it."""
+        return (self.graph,) if isinstance(self.graph, PostImage) else ()
+
+    def without_images(self) -> "Layout":
+        """The same post saying, where each image was, that Discord refused it."""
+        return replace(self, graph=GRAPH_REFUSED) if self.images else self
 
     def view(self, role_ids: Sequence[int] = ()) -> discord.ui.LayoutView:
         """A new view of the post, its header line pinging `role_ids`."""
@@ -57,6 +89,11 @@ class Layout:
         view = discord.ui.LayoutView(timeout=None)
         view.add_item(discord.ui.TextDisplay(header))
         view.add_item(discord.ui.Container(discord.ui.TextDisplay(self.panel), accent_colour=self.colour))
+        if isinstance(self.graph, PostImage):
+            item = discord.MediaGalleryItem(f"attachment://{self.graph.filename}", description=self.graph.description)
+            view.add_item(discord.ui.MediaGallery(item))
+        elif self.graph is not None:
+            view.add_item(discord.ui.TextDisplay(self.graph))
         view.add_item(discord.ui.TextDisplay(self.note))
         view.add_item(Collapsible(self.rows))
         view.add_item(discord.ui.TextDisplay(_SOURCE_PREFIX + _SEPARATOR.join([*self.as_of, self.marker])))
@@ -133,6 +170,8 @@ def check_layout(components: list[dict[str, Any]], *, images: int) -> None:
         raise OverLimit(f"{images} images, over {MAX_IMAGES}")
 
 
-def check_finished(layout: Layout, *, images: int = 0) -> None:
-    """`check_layout` on a layout as it will be sent, with room for its role ping."""
-    check_layout(layout.view([_ANY_ROLE]).to_components(), images=images)
+def check_finished(layout: Layout) -> None:
+    """`check_layout` on a layout as it will be sent, with room for its role ping, and as it
+    goes again if Discord refuses its images."""
+    for shown in (layout, layout.without_images()):
+        check_layout(shown.view([_ANY_ROLE]).to_components(), images=len(shown.images))

@@ -10,8 +10,8 @@ Price and Volume each add a line on the session under way, from the latest intra
 at or before the as-of time: from the first mark of a session until that session's daily bar
 is stored, and never on another day.
 
-Every way of sending one goes through `send_with_fallback`, so a refused chart never costs
-the text.
+Every way of sending one goes through `send_with_fallback`, as an Alert does, so a refused
+image never costs the text.
 """
 
 import asyncio
@@ -83,7 +83,7 @@ from rs_domain import (
     previous_session,
     session_marks,
 )
-from rs_observability import HealthTracker
+from rs_observability import HealthTracker, notify_ops
 from rs_query import (
     announcements,
     bars_with_benchmark,
@@ -140,6 +140,24 @@ async def send_with_fallback[T](
         failure = exc
     logger.warning("%s: sending the text alone", refusal_log, exc_info=failure)
     return await send(post.without_images()), failure
+
+
+class AttachFilesPing:
+    """One Ops ping per bot run for a missing Attach Files permission, whichever post met it."""
+
+    def __init__(self) -> None:
+        self._sent = False
+
+    async def after(self, refusal: discord.HTTPException | None) -> None:
+        """Call once a post has gone without its images, with what refused them."""
+        # The text went where the image did not, so a 403 is the permission to attach.
+        if isinstance(refusal, discord.Forbidden) and not self._sent:
+            self._sent = True
+            await notify_ops(
+                "The bot may not attach files, so Alerts post without their graphs and Reports "
+                "without their charts. Give its role the Attach Files permission in the Alert channel.",
+                key="attach-files",
+            )
 
 
 async def _popularity(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
@@ -328,15 +346,23 @@ async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> _Hist
     return _History(tuple(hits), fired_records, since)
 
 
-async def _chart_data(
-    session: AsyncSession, symbol: str, as_of: datetime, hits: tuple[PastHit, ...]
-) -> ChartData:
+async def mention_history(
+    session: AsyncSession, symbol: str, as_of: datetime
+) -> tuple[date, dict[date, int], tuple[StoredDailyBar, ...], tuple[StoredDailyBar, ...]]:
+    """The last day of a chart or graph as of `as_of`, and each polled day's mentions, the
+    stock's bars and SPY's over the three months ending then."""
     last = eastern_day(as_of)
     first = chart_start(last)
     highs = await daily_mentions(session, symbol, first, as_of)
     stock = await daily_bars_as_of(session, symbol, as_of, since=first)
     benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=first)
-    return chart_data(last, highs, stock, benchmark, hits)
+    return last, highs, stock, benchmark
+
+
+async def _chart_data(
+    session: AsyncSession, symbol: str, as_of: datetime, hits: tuple[PastHit, ...]
+) -> ChartData:
+    return chart_data(*await mention_history(session, symbol, as_of), hits)
 
 
 async def build_report(
