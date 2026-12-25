@@ -4,6 +4,7 @@ the stale rule. A crash is planted by leaving the row marked sending and the mes
 the fake Discord, which is what a process killed between a send and its record leaves."""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import discord
 from sqlalchemy import text
@@ -375,6 +376,26 @@ async def test_an_alert_with_no_stored_channel_is_checked_and_threaded_in_the_cu
 
     assert fake.messages == [found]
     assert fake.thread_channels == {found.id: LATER, 77: LATER}
+    assert (await _row(session_factory, sending_id)).channel_id == LATER  # now known, so stored
+
+
+async def test_a_deleted_channel_does_not_hold_an_alert_mid_send_forever(session_factory, notices):
+    (row_id,) = await _insert(session_factory, _alert("AAA"))
+    await _mark_sending(session_factory, row_id, CHANNEL)
+
+    class Deleted(FakeDiscord):
+        async def find_alert(self, row_id: int, since: datetime, *, channel_id: int) -> int | None:
+            assert channel_id == CHANNEL
+            raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Channel")
+
+    fake = Deleted()
+
+    await _worker(session_factory, fake, alert_channel_id=LATER).sweep()
+
+    assert [m.where for m in fake.messages] == [LATER]
+    row = await _row(session_factory, row_id)
+    assert (row.delivery, row.channel_id) == (Delivery.POSTED, LATER)
+    assert notices == []
 
 
 # -- replies -------------------------------------------------------------------------------

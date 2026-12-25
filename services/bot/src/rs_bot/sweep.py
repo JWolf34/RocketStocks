@@ -219,13 +219,17 @@ class SweepWorker:
                     found,
                 )
                 self.counters["posts_reconciled_total"] += 1
+                channel_id = self._channel_of(item.channel_id)
+                if item.channel_id is None and alert.reply_to is None:
+                    # Now known to be where it is; committed with the record below.
+                    await repo.mark_sending(item.id, channel_id)
                 # The message's own creation time is when it was posted, however late this record is.
                 await self._record_posted(
                     session,
                     repo,
                     item,
                     found,
-                    channel_id=self._channel_of(item.channel_id),
+                    channel_id=channel_id,
                     sent_at=discord.utils.snowflake_time(found),
                 )
                 return
@@ -329,9 +333,13 @@ class SweepWorker:
         """The bot's own message for a row marked sending, or None when it was never sent."""
         assert item.sending_at is not None  # a row is marked sending with its stamp
         if item.alert.reply_to is None:
-            return await self._sender.find_alert(
-                item.id, item.sending_at, channel_id=self._channel_of(item.channel_id)
-            )
+            channel_id = self._channel_of(item.channel_id)
+            try:
+                return await self._sender.find_alert(item.id, item.sending_at, channel_id=channel_id)
+            except discord.NotFound:
+                # The channel is gone and any message with it, so there is nothing to post twice.
+                logger.warning("channel %d of alert id=%d no longer exists", channel_id, item.id)
+                return None
         if parent is None or parent.thread_id is None:
             return None  # a reply is only ever sent once its Alert has a thread
         return await self._sender.find_reply(parent.thread_id, item.id, item.sending_at)
