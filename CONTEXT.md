@@ -24,6 +24,10 @@ _Avoid_: symbol master, market
 A stock's own recent normal for a measure (its typical call volume, its typical Popularity rank).
 _Avoid_: threshold, average
 
+**Usual range**:
+The middle 80% of a stock's daily values over a stretch before the day shown (for mentions, 90 days), shaded on a graph; the **Baseline**, not this, decides what is Unusual.
+_Avoid_: normal range, band
+
 **Unusual**:
 Far from the stock's own Baseline; never a fixed cutoff shared by all stocks.
 _Avoid_: high, big
