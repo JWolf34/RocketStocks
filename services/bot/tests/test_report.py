@@ -625,6 +625,17 @@ def test_a_report_with_an_image_sends_it_as_a_fresh_file_each_time():
     assert Post(discord.Embed(), paper_trade="ABCD").message().keys() == {"embed", "view"}
 
 
+def test_a_post_sends_each_of_its_images_with_its_own_text_description():
+    images = (PostImage("one.png", b"one", "Mentions per day"), PostImage("two.png", b"two", "Price"))
+
+    files = Post(discord.Embed(), images).message()["files"]
+
+    assert [(file.filename, file.description, file.fp.read()) for file in files] == [
+        ("one.png", "Mentions per day", b"one"),
+        ("two.png", "Price", b"two"),
+    ]
+
+
 async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
     async with session_factory() as session:
         rows = await session.scalars(select(ReportUseRow).order_by(ReportUseRow.id))
