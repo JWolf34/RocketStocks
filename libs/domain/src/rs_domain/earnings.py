@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
 from rs_domain._types import UtcDatetime
 
+# Trading sessions the latest nightly snapshot is trusted for; an older one is not used.
+FRESH_FOR_SESSIONS = 2
+
 
 class EarningsTime(StrEnum):
     PRE_MARKET = "pre_market"

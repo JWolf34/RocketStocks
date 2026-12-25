@@ -35,6 +35,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_domain import (
+    FRESH_FOR_SESSIONS,
     Clock,
     EarningsOrigin,
     StoredEarnings,
@@ -56,8 +57,6 @@ PAST_DAYS = 7
 FORWARD_WEEKDAYS = 65
 # A day that fails is asked again after each of these pauses (seconds) before it counts as failed.
 RETRY_DELAYS = (30.0, 120.0)
-# A snapshot is trusted this many trading sessions after the one it was taken on.
-FRESH_FOR_SESSIONS = 2
 
 
 class DaySource(Protocol):

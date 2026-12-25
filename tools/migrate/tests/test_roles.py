@@ -407,9 +407,9 @@ def test_bot_marks_fill_deliveries_and_sets_the_channel(roles):
             _denied(conn, "SELECT * FROM channel_setting")
 
 
-def test_bot_reads_the_universe_but_writes_none_of_it(roles):
+def test_bot_reads_the_universe_and_the_earnings_calendar_but_writes_none_of_them(roles):
     with roles.connect("bot") as conn:
-        for table in ("universe_snapshot", "universe_listing"):
+        for table in ("universe_snapshot", "universe_listing", "earnings_snapshot"):
             conn.execute(f"SELECT * FROM {table}")
             _denied(conn, f"INSERT INTO {table} DEFAULT VALUES")
             _denied(conn, f"DELETE FROM {table}")
