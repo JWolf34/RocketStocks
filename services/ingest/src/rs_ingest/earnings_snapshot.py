@@ -40,6 +40,7 @@ from rs_domain import (
     EarningsOrigin,
     StoredEarnings,
     TradingCalendar,
+    sessions_old,
 )
 from rs_ingest.sessions import last_evening_session
 from rs_persistence import EarningsSnapshotRepository
@@ -212,7 +213,7 @@ class StoredEarningsCalendar:
                 latest = await repository.latest_snapshot_date(EarningsOrigin.NIGHTLY)
                 if latest is None:
                     return None
-                age = len(self._calendar.sessions_in_range(latest + timedelta(days=1), today))
+                age = sessions_old(latest, today, self._calendar.sessions_in_range)
                 if age > FRESH_FOR_SESSIONS:
                     logger.info("earnings snapshot of %s is %d sessions old; not used", latest, age)
                     return None

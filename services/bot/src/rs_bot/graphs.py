@@ -101,7 +101,7 @@ async def report_graph(
 def _candle_description(symbol: str, graph: CandleGraph) -> str:
     """What a Report's image shows, for a reader who cannot see it."""
     said = [f"{symbol}, three months to {day_text(graph.days[-1].day)}."]
-    candles = [candle for _, candle in graph.candles if candle is not None]
+    candles = graph.bars
     if graph.suspected_split:
         said.append("Top: no price candles, the stored prices hold a suspected split.")
     elif candles:

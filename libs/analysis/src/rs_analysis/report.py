@@ -6,8 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from rs_analysis.outcomes import SessionGrid, align, unadjusted_split
-from rs_analysis.popularity import MentionDay, chart_data
+from rs_analysis.popularity import MentionDay, holds_suspected_split, mention_days
 from rs_domain import StoredDailyBar
 
 # A measure at this multiple of its normal, or more, is named in a Report's conclusion.
@@ -60,6 +59,11 @@ class CandleGraph:
     # The stored prices hold what looks like a split, so no price is drawn through them.
     suspected_split: bool
 
+    @property
+    def bars(self) -> list[Candle]:
+        """The candles of the sessions that have a bar."""
+        return [candle for _, candle in self.candles if candle is not None]
+
 
 def candle_graph(
     last: date,
@@ -70,7 +74,7 @@ def candle_graph(
     """The graph ending on `last`. `highs` holds each polled day's highest mention reading;
     the bars reach back AVERAGE_LEAD before the graph, and the benchmark's say which
     sessions there were."""
-    days = chart_data(last, highs, (), ()).days
+    days = mention_days(last, highs)
     first = days[0].day
     bars = {bar.session_date: bar for bar in stock if bar.session_date <= last}
     sessions = sorted({bar.session_date for bar in (*stock, *benchmark) if bar.session_date <= last})
@@ -86,11 +90,8 @@ def candle_graph(
         window = [bars.get(earlier) for earlier in sessions[max(index - AVERAGE_SESSIONS + 1, 0) : index + 1]]
         closes = [found.close for found in window if found is not None]
         average.append((day, sum(closes) / len(closes) if len(closes) == AVERAGE_SESSIONS else None))
-    # The stock's own sessions, so a jump across a session with no bar is still seen. The
-    # average reaches back before the graph, so a split there withholds the price too.
+    # The average reaches back before the graph, so a split there withholds the price too.
     shown = [day for day in sessions if day >= first]
     reach = sessions[max(len(sessions) - len(shown) - AVERAGE_SESSIONS + 1, 0) :]
-    window_bars = [bars[day] for day in reach if day in bars]
-    grid = SessionGrid(tuple(bar.session_date for bar in window_bars))
-    split = unadjusted_split(align(grid, window_bars), slice(None))
+    split = holds_suspected_split([bars[day] for day in reach if day in bars])
     return CandleGraph(days, tuple(candles), tuple(average), split)

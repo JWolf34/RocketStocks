@@ -20,9 +20,9 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-from rs_analysis.popularity import ChartData, MentionDay, MentionsGraph
+from rs_analysis.popularity import ChartData, MentionDay, MentionsGraph, polled_days
 from rs_analysis.report import Candle, CandleGraph
-from rs_bot.layout import dollars
+from rs_bot.layout import dollars, shares
 
 _SURFACE = "#2b2d31"  # Discord's dark embed
 _INK = "#f2f3f5"
@@ -69,7 +69,7 @@ def candle_figure(symbol: str, graph: CandleGraph) -> Figure:
     _candle_panel(price, symbol, graph)
     _volume_panel(volume, graph)
     _mentions_panel(mentions, graph.days)
-    polled = [(entry.day, entry.mentions) for entry in graph.days if entry.mentions is not None]
+    polled = polled_days(graph.days)
     if polled:
         day, count = polled[-1]
         _mark_latest(mentions, day, count, f"{count:,}")
@@ -177,7 +177,7 @@ def _mentions_panel(panel: Axes, days: tuple[MentionDay, ...], symbol: str | Non
     unpolled = [entry.day for entry in days if entry.mentions is None]
     title = "Mentions per day" if symbol is None else f"{symbol} mentions per day"
     _style(panel, title + (" (hatched: no data)" if unpolled else ""))
-    polled = [(entry.day, entry.mentions) for entry in days if entry.mentions is not None]
+    polled = polled_days(days)
     panel.bar([date2num(day) for day, _ in polled], [count for _, count in polled], width=0.8, color=_BARS)
     for day in unpolled:
         x = date2num(day)
@@ -191,7 +191,7 @@ def _mentions_panel(panel: Axes, days: tuple[MentionDay, ...], symbol: str | Non
 
 def _candle_panel(panel: Axes, symbol: str, graph: CandleGraph) -> None:
     _style(panel, f"{symbol} daily price")
-    candles = [candle for _, candle in graph.candles if candle is not None]
+    candles = graph.bars
     if graph.suspected_split:
         _no_line(panel, "No price candles: the stored prices\nhold a suspected split")
         return
@@ -235,7 +235,7 @@ def _draw_candle(panel: Axes, candle: Candle, least: float) -> None:
 
 def _volume_panel(panel: Axes, graph: CandleGraph) -> None:
     _style(panel, "Daily volume")
-    candles = [candle for _, candle in graph.candles if candle is not None]
+    candles = graph.bars
     if not candles:
         _no_line(panel, "No daily volume stored")
         return
@@ -243,16 +243,9 @@ def _volume_panel(panel: Axes, graph: CandleGraph) -> None:
     panel.set_ylim(0, max(max(c.volume for c in candles), 1) * 1.3)
     latest = candles[-1]
     top = max(c.volume for c in candles)
-    _mark_latest(panel, latest.day, latest.volume, _volume_label(latest.volume), above=top)
+    _mark_latest(panel, latest.day, latest.volume, shares(latest.volume), above=top)
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4))
-    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: _volume_label(value)))
-
-
-def _volume_label(volume: float) -> str:
-    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
-        if volume >= size:
-            return f"{volume / size:.3g}{unit}"
-    return f"{volume:,.0f}"
+    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: shares(value)))
 
 
 def _price_panel(panel: Axes, data: ChartData) -> None:

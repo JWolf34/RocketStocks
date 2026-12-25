@@ -55,6 +55,7 @@ from rs_bot.layout import (
     Row,
     check_finished,
     dollars,
+    shares,
     source_marker,
 )
 from rs_bot.triggers import TRIGGER_LABELS, TRIGGER_LETTERS
@@ -634,8 +635,8 @@ def _moved(figures: VolumeSurgeFigures) -> str:
 
 def _volume_rule_lines(figures: VolumeSurgeFigures) -> list[str]:
     lines = [
-        f"- {_RULE_NAME['unusual_volume']}: {_shares(figures.volume)} shares by "
-        f"{_clock_time(figures.polled_at)} vs a normal {_shares(figures.normal_by_time)}"
+        f"- {_RULE_NAME['unusual_volume']}: {shares(figures.volume)} shares by "
+        f"{_clock_time(figures.polled_at)} vs a normal {shares(figures.normal_by_time)}"
     ]
     change, against = figures.change, figures.benchmark_change
     if "price_move" in figures.fired and change is not None and against is not None:
@@ -1109,13 +1110,24 @@ def _mentions_multiple(section: PopularitySection | None) -> float | None:
         return None
     if section.normal.mentions == 0:
         return float("inf")
-    return section.latest.last.mentions / section.normal.mentions
+    return _times_normal(section.latest, section.normal)
+
+
+def _times_normal(latest: LatestPopularity, normal: Normal | None) -> float | None:
+    """A listed reading's mentions as a multiple of their normal; None with no multiple."""
+    if not latest.listed or normal is None or not normal.mentions:
+        return None
+    return latest.last.mentions / normal.mentions
 
 
 def _options_multiple(section: OptionsSection | None) -> float | None:
     if section is None or not isinstance(section.found, OptionsActivity) or not section.found.normal:
         return None
-    return (section.found.traded.calls + section.found.traded.puts) / section.found.normal
+    return _contracts(section.found) / section.found.normal
+
+
+def _contracts(activity: OptionsActivity) -> int:
+    return activity.traded.calls + activity.traded.puts
 
 
 def _report_conclusion(report: ReportData) -> str:
@@ -1157,7 +1169,7 @@ def _price_summary(section: PriceSection | None) -> str:
 
 
 def _options_counts(activity: OptionsActivity) -> str:
-    total = activity.traded.calls + activity.traded.puts
+    total = _contracts(activity)
     said = f"{total:,} contract{'' if total == 1 else 's'}"
     if activity.normal:
         return f"{said}, {total / activity.normal:.1f}x normal"
@@ -1185,7 +1197,7 @@ def _popularity_summary(section: PopularitySection | None) -> str:
         return f"{said}; {_NO_NORMAL}"
     if section.normal.mentions == 0:
         return f"{said}; not normally discussed"
-    return f"{said}, {latest.last.mentions / section.normal.mentions:.1f}x normal"
+    return f"{said}, {_times_normal(latest, section.normal):.1f}x normal"
 
 
 def _past_hits_summary(section: HistorySection | None, symbol: str, as_of: datetime) -> str:
@@ -1195,10 +1207,14 @@ def _past_hits_summary(section: HistorySection | None, symbol: str, as_of: datet
         return f"not measured for {BENCHMARK}, the benchmark"
     said = []
     for trigger, begins in section.since.items():
-        total = sum(hit.trigger == trigger for hit in section.hits)
         since = "" if begins is None else f" since {_month_text(begins, as_of)}"
-        said.append(f"{total or 'no'} {TRIGGER_LABELS[trigger]}{since}")
+        said.append(f"{_hits_of(section, trigger)}{since}")
     return ", ".join(said)
+
+
+def _hits_of(section: HistorySection, trigger: str) -> str:
+    total = sum(hit.trigger == trigger for hit in section.hits)
+    return f"{total or 'no'} {TRIGGER_LABELS[trigger]}"
 
 
 def _popularity_row(section: PopularitySection | None) -> Row:
@@ -1211,8 +1227,9 @@ def _popularity_row(section: PopularitySection | None) -> Row:
         finding = "Not listed at the latest poll"
     else:
         finding = f"#{latest.last.rank:,} with {_mentions(latest.last.mentions)}"
-        if normal is not None and normal.mentions:
-            finding += f", {latest.last.mentions / normal.mentions:.1f}x normal"
+        multiple = _times_normal(latest, normal)
+        if multiple is not None:
+            finding += f", {multiple:.1f}x normal"
     return _row("Popularity", finding, [popularity_field(latest, normal)[1]], _HOW_POPULARITY)
 
 
@@ -1272,10 +1289,7 @@ def _past_hits_row(section: HistorySection | None, symbol: str, as_of: datetime)
     if symbol == BENCHMARK:
         finding = f"Not measured for {BENCHMARK}, the benchmark"
     else:
-        finding = ", ".join(
-            f"{sum(hit.trigger == trigger for hit in section.hits) or 'no'} {TRIGGER_LABELS[trigger]}"
-            for trigger in section.since
-        )
+        finding = ", ".join(_hits_of(section, trigger) for trigger in section.since)
     lines = past_hits_field(section.hits, section.since, as_of, is_benchmark=symbol == BENCHMARK)
     return _row("Past hits", finding[0].upper() + finding[1:], list(lines), _HOW_PAST_HITS)
 
@@ -1358,7 +1372,7 @@ def price_today_line(day: date, reading: IntradayReading, today: PriceToday, *, 
 
 
 def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *, stale: bool) -> str:
-    text = f"{_today_head(day)}{_shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
+    text = f"{_today_head(day)}{shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
     normal = today.normal
     if isinstance(normal, Gap):
         if normal.why in (Missing.SUSPECTED_SPLIT, Missing.NO_PREVIOUS_CLOSE, Missing.NO_SCALE_FACTOR):
@@ -1366,7 +1380,7 @@ def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *
         return f"{text}; {_why(normal)}"
     if normal == 0:
         return f"{text}; its normal by then is no shares at all, so there is no multiple"
-    return f"{text}, {today.volume / normal:.1f}x its normal {_shares(normal)} by then"
+    return f"{text}, {today.volume / normal:.1f}x its normal {shares(normal)} by then"
 
 
 def no_reading_line(day: date, *, polled: bool) -> str:
@@ -1420,7 +1434,7 @@ def _lines(*lines: str | None) -> str:
 def volume_field(reading: VolumeReading | None, today: str | None = None) -> tuple[str, str]:
     if reading is None:
         return "Volume", _lines(_NO_BARS, today)
-    text = f"{_shares(reading.volume)} shares"
+    text = f"{shares(reading.volume)} shares"
     normal = reading.normal
     if isinstance(normal, Gap):
         if normal.why is Missing.SHORT_VOLUME_HISTORY:
@@ -1430,7 +1444,7 @@ def volume_field(reading: VolumeReading | None, today: str | None = None) -> tup
     elif normal == 0:
         text += "; its normal is no shares at all, so there is no multiple"
     else:
-        text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
+        text += f", {reading.volume / normal:.1f}x its normal {shares(normal)}"
     return f"Volume ({day_text(reading.session)})", _lines(text, today)
 
 
@@ -1636,11 +1650,3 @@ def day_text(day: date | None) -> str:
     """A session date as a date, never as timestamp markup."""
     assert day is not None
     return f"{day:%a %b} {day.day}"
-
-
-def _shares(count: float) -> str:
-    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
-        # 999,960 rounds to 1.0M, not 1000.0K.
-        if count >= size * 0.99995:
-            return f"{count / size:.1f}{unit}"
-    return f"{count:,.0f}"

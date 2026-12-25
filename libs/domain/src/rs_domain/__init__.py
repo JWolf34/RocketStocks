@@ -22,6 +22,7 @@ from rs_domain.earnings import (
     EarningsOrigin,
     EarningsTime,
     StoredEarnings,
+    sessions_old,
 )
 from rs_domain.intraday import INTRADAY_POLL_MINUTES, session_marks
 from rs_domain.models import (
@@ -168,4 +169,5 @@ __all__ = [
     "eastern_day_start",
     "fired_rules",
     "session_marks",
+    "sessions_old",
 ]

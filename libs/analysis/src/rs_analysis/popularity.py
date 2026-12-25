@@ -59,7 +59,7 @@ class ChartData:
     @property
     def polled(self) -> list[tuple[date, int]]:
         """The days that had a poll, with their mentions."""
-        return [(entry.day, entry.mentions) for entry in self.days if entry.mentions is not None]
+        return polled_days(self.days)
 
     @property
     def priced(self) -> list[tuple[date, float]]:
@@ -71,6 +71,24 @@ def chart_start(last: date) -> date:
     return last - timedelta(days=CHART_DAYS - 1)
 
 
+def polled_days(days: Sequence[MentionDay]) -> list[tuple[date, int]]:
+    """The days that had a poll, with their mentions."""
+    return [(entry.day, entry.mentions) for entry in days if entry.mentions is not None]
+
+
+def mention_days(last: date, highs: Mapping[date, int]) -> tuple[MentionDay, ...]:
+    """Every day of the graph ending on `last`, from `highs`, each polled day's highest reading."""
+    first = chart_start(last)
+    return tuple(MentionDay(day, highs.get(day)) for day in (first + timedelta(days=n) for n in range(CHART_DAYS)))
+
+
+def holds_suspected_split(bars: Sequence[StoredDailyBar]) -> bool:
+    """Whether the stored prices of `bars`, one stock's in session order, hold what looks like
+    a split. Their own sessions are read, so a jump across a session with no bar is still seen."""
+    grid = SessionGrid(tuple(bar.session_date for bar in bars))
+    return unadjusted_split(align(grid, bars), slice(None))
+
+
 def chart_data(
     last: date,
     highs: Mapping[date, int],
@@ -80,14 +98,10 @@ def chart_data(
     """The chart ending on `last`. `highs` holds the stock's highest mention reading on
     each day that had any poll. The benchmark's bars say which sessions there were."""
     first = chart_start(last)
-    days = tuple(
-        MentionDay(day, highs.get(day))
-        for day in (first + timedelta(days=n) for n in range(CHART_DAYS))
-    )
     closes = {bar.session_date: bar.close for bar in stock}
     sessions = sorted({bar.session_date for bar in (*stock, *benchmark)})
     return ChartData(
-        days,
+        mention_days(last, highs),
         tuple((day, closes.get(day)) for day in sessions if first <= day <= last),
     )
 
@@ -130,7 +144,5 @@ def mentions_graph(
     """The graph ending on `day`, from the same history as `chart_data`."""
     data = chart_data(day, highs, stock, benchmark)
     first = data.days[0].day
-    # The stock's own sessions, so a jump across a session with no bar is still seen.
     window = sorted((bar for bar in stock if first <= bar.session_date <= day), key=lambda bar: bar.session_date)
-    grid = SessionGrid(tuple(bar.session_date for bar in window))
-    return MentionsGraph(data, usual_range(highs, day), unadjusted_split(align(grid, window), slice(None)))
+    return MentionsGraph(data, usual_range(highs, day), holds_suspected_split(window))

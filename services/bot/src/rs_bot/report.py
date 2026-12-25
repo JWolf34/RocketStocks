@@ -80,6 +80,7 @@ from rs_domain import (
     eastern_day,
     previous_session,
     session_marks,
+    sessions_old,
 )
 from rs_observability import HealthTracker, notify_ops
 from rs_query import (
@@ -341,8 +342,8 @@ async def _next_earnings(
     found = await upcoming_earnings(session, symbol, as_of)
     if found is None:
         return FactUnavailable(reason="no earnings calendar is stored")
-    age = calendar.sessions_in_range(found.snapshot_date + timedelta(days=1), eastern_day(as_of))
-    if len(age) > FRESH_FOR_SESSIONS:
+    age = sessions_old(found.snapshot_date, eastern_day(as_of), calendar.sessions_in_range)
+    if age > FRESH_FOR_SESSIONS:
         return FactUnavailable(reason="the stored earnings calendar is out of date")
     if found.report is None:
         return FactUnavailable(reason="the stored earnings calendar lists none")

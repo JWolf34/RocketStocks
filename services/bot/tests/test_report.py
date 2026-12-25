@@ -678,7 +678,7 @@ async def test_the_graph_draws_daily_candles_above_volume_and_mentions(universe,
     hatched = {num2date(p.get_x() + p.get_width() / 2).date() for p in mentions.patches if p.get_hatch()}
     assert hatched == set(days) - set(said)
     # The latest value of each panel is marked.
-    assert [panel.texts[-1].get_text() for panel in figure.axes] == ["$10.50 on Dec 17", "3K", "70"]
+    assert [panel.texts[-1].get_text() for panel in figure.axes] == ["$10.50 on Dec 17", "3.0K", "70"]
 
     assert sent["files"][0].fp.read().startswith(b"\x89PNG")
     assert layout_of(sent).graph.description == (

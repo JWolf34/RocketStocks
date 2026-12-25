@@ -31,6 +31,14 @@ def dollars(price: float | Decimal) -> str:
     return f"${price:,.2f}" if price >= 1 else f"${price:.4f}"
 
 
+def shares(count: float) -> str:
+    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        # 999,960 rounds to 1.0M, not 1000.0K.
+        if count >= size * 0.99995:
+            return f"{count / size:.1f}{unit}"
+    return f"{count:,.0f}"
+
+
 def source_marker(components: Sequence[object]) -> str | None:
     """The marker closing the source line, the last part of a layout; None where there is none.
     `components` is a post's top level, as built or as Discord holds it: the rows, which are
@@ -124,10 +132,12 @@ class Layout:
         items.append(discord.ui.TextDisplay(_SOURCE_PREFIX + _SEPARATOR.join(source)))
         return items
 
-    def view(self, role_ids: Sequence[int] = (), *, shared_by: str | None = None) -> discord.ui.LayoutView:
+    def view(
+        self, role_ids: Sequence[int] = (), *, shared_by: str | None = None, share: discord.ui.Button | None = None
+    ) -> discord.ui.LayoutView:
         """A new view of the post as `items` has it."""
         view = discord.ui.LayoutView(timeout=None)
-        for item in self.items(role_ids, shared_by=shared_by):
+        for item in self.items(role_ids, shared_by=shared_by, share=share):
             view.add_item(item)
         view.stop()  # only drawn: a Paper trade press is answered by its name (`trade_button`)
         return view
@@ -211,8 +221,5 @@ def check_finished(layout: Layout) -> None:
     shared_by = shared_by_line(f"<@{_ANY_ROLE}>") if report else None
     for shown in (layout, layout.without_images()):
         share: discord.ui.Button | None = discord.ui.Button(label="Share") if report else None
-        view = discord.ui.LayoutView(timeout=None)
-        for item in shown.items(roles, shared_by=shared_by, share=share):
-            view.add_item(item)
-        view.stop()
+        view = shown.view(roles, shared_by=shared_by, share=share)
         check_layout(view.to_components(), images=len(shown.images))

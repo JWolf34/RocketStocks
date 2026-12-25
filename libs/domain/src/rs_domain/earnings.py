@@ -6,7 +6,8 @@ of Nasdaq's forward window) from the one-time backfill of history; a reader of "
 latest snapshot" asks for the nightly origin only.
 """
 
-from datetime import date
+from collections.abc import Callable, Sized
+from datetime import date, timedelta
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, NonNegativeInt
@@ -15,6 +16,13 @@ from rs_domain._types import UtcDatetime
 
 # Trading sessions the latest nightly snapshot is trusted for; an older one is not used.
 FRESH_FOR_SESSIONS = 2
+
+
+def sessions_old(
+    snapshot_date: date, today: date, sessions_in_range: Callable[[date, date], Sized]
+) -> int:
+    """The trading sessions since a snapshot's day, to hold against FRESH_FOR_SESSIONS."""
+    return len(sessions_in_range(snapshot_date + timedelta(days=1), today))
 
 
 class EarningsTime(StrEnum):

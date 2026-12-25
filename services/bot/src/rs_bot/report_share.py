@@ -155,8 +155,8 @@ class ShareView(_Sharing, discord.ui.LayoutView):
 
     def _without_share(self) -> dict[str, Any]:
         # The images go with the edit again, so the post is sure to keep showing them.
-        files = self._report.message().get("files", [])
-        return {"view": self._layout.view(), "attachments": files}
+        message = self._report.message(self._layout.view())
+        return {"view": message["view"], "attachments": message.get("files", [])}
 
     async def _post(self, channel: discord.abc.Messageable, shared_by: str) -> None:
         """Posts the Report once, as text alone when Discord refuses its graph."""
