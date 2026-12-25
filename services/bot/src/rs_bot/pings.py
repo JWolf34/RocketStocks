@@ -116,6 +116,16 @@ class PingMenu:
         return "\n".join(lines)
 
 
+def _log_change(member_id: int, trigger: str, before: int | None, after: int | None) -> None:
+    logger.info(
+        "/setup roles: member %d changed %s from %s to %s",
+        member_id,
+        trigger,
+        "no role" if before is None else f"role {before}",
+        "no role" if after is None else f"role {after}",
+    )
+
+
 def _label(trigger: str) -> str:
     return TRIGGER_LABELS.get(trigger, trigger)
 
@@ -130,7 +140,7 @@ class PingRoles:
 
     # -- /setup roles ----------------------------------------------------------------------
 
-    async def add(self, trigger: str, role: RoleInfo) -> str:
+    async def add(self, trigger: str, role: RoleInfo, member_id: int) -> str:
         """Map `trigger` to `role`, unless the bot could not manage it for members."""
         if trigger not in TRIGGER_LABELS:
             return f"{trigger} is not a Trigger. Choose one from the list."
@@ -142,8 +152,11 @@ class PingRoles:
                 "cannot be mapped."
             )
         async with self._session_factory() as session:
-            await TriggerRoleRepository(session).set(trigger, role.id)
+            repo = TriggerRoleRepository(session)
+            before = await repo.get(trigger)
+            await repo.set(trigger, role.id)
             await session.commit()
+        _log_change(member_id, trigger, before, role.id)
         text = f"{_label(trigger)} Alerts now ping <@&{role.id}>."
         if not role.mentionable:
             text += (
@@ -152,12 +165,15 @@ class PingRoles:
             )
         return text
 
-    async def remove(self, trigger: str) -> str:
+    async def remove(self, trigger: str, member_id: int) -> str:
         async with self._session_factory() as session:
-            removed = await TriggerRoleRepository(session).remove(trigger)
+            repo = TriggerRoleRepository(session)
+            before = await repo.get(trigger)
+            removed = await repo.remove(trigger)
             await session.commit()
         if not removed:
             return f"{_label(trigger)} has no role mapped."
+        _log_change(member_id, trigger, before, None)
         return (
             f"{_label(trigger)} Alerts no longer ping a role. "
             "Members keep the role; nothing is removed from them."

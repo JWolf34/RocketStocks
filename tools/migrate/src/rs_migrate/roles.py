@@ -139,6 +139,11 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     "trigger_role": {
         "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     },
+    # What each Trigger posts; the bot's /setup posting writes it and ingest's Trigger jobs read it.
+    "trigger_posting": {
+        "ingest": _SELECT,
+        "bot": ("SELECT", "INSERT", "UPDATE"),
+    },
     # One row per Report `/report` showed; a share changes only that flag.
     "report_use": {
         "bot": ("SELECT", "INSERT", "UPDATE (shared)"),

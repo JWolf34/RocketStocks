@@ -693,7 +693,7 @@ The verdicts, in the order they are decided:
 - `below_bar`: the strength is under the bar, and either the stock has no Alert yet (it can still get its first later in the day) or this is a Trigger's first hit on a stock the other Trigger alerted.
 - `over_budget`: no Alert yet, the strength clears the bar, and the day already has 5 Alerts (`DAILY_BUDGET`).
   The budget never frees within a day, so this is final for the stock until the next Eastern day.
-  While Volume surge posts, the two Triggers share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`); see "Volume surge".
+  While two Triggers post (see "Volume surge"), they share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`).
 - `posted`: the rest.
 
 A day is the US Eastern calendar day.
@@ -809,41 +809,42 @@ psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, 
 The `volume_surge` job runs every minute and judges the live readings of each poll stored since its last run, from 30 minutes after the open to the close.
 Each hit is a `candidate` with `trigger` `volume_surge`; `inputs` holds the sub-rules that fired (`unusual_volume`, `price_move`) and the values it was judged on, and `price_missing` says why a price was not compared.
 
-Posting is off unless `RS_INGEST_VOLUME_SURGE_POSTING` is `true`.
-While it is off, every hit has the verdict `withheld`, and Popularity keeps its budget of 5 and its bar.
-While it is on, a hit posts as an Alert under the same rules as Popularity's, and:
+What each Trigger posts is chosen with `/setup posting`, as an administrator: pick the Trigger, then Off, On or, for Volume surge alone, Price moves only.
+With nothing chosen, Popularity surge is on and Volume surge is off.
+The stack variables that once chose this are no longer read, so after upgrading from a release that had them, run `/setup posting` for Volume surge.
+A change needs no restart: it applies from the Trigger's next run, within a minute for Volume surge and half an hour for Popularity surge, and the `bot` logs each change.
 
-- The two Triggers share at most 6 Alerts per Eastern day, at most 4 from either, and each bar is set for about 3 on a typical day.
-  Popularity's bar and budget change with the setting, even while Volume surge judges nothing.
+While Volume surge is off, every hit has the verdict `withheld`.
+While it posts, a hit posts as an Alert under the same rules as Popularity's, and:
+
+- While both Triggers post, they share at most 6 Alerts per Eastern day, at most 4 from either, and each bar is set for about 3 on a typical day.
+  A Trigger posting alone has at most 5 and a bar set for about 5.
+  Both change with the choices, even while Volume surge judges nothing.
 - On a stock already alerted that day, the other Trigger's hit replies in the thread only when it clears its own bar.
   A stock gets at most 3 replies a day in all.
-- With `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false`, a hit without a price move is withheld; the stock can still post later that day on a price move.
+- With Price moves only, a hit without a price move is withheld; the stock can still post later that day on a price move.
 - An Alert pings the role mapped to Volume surge: create the role, then `/setup roles add`, choose Volume surge and the role, and members opt in with `/pings` (see "Discord permissions and role pings").
 
-To turn posting off, without a release:
-
-1. Set the stack variable `RS_INGEST_VOLUME_SURGE_POSTING=false` in Portainer (see "Conventions").
-2. "Update the stack" (the file stays as it is), which recreates `ingest` with the new value (`docker restart` keeps the old one).
-
-Alerts already posted stay, later hits are stored `withheld`, and Popularity is back to its own bar and a budget of 5.
+To turn posting off, run `/setup posting`, choose Volume surge and Off.
+Alerts already posted stay, later hits are stored `withheld`, and Popularity surge, posting alone, is back to its own bar and a budget of 5.
 On the day itself, Alerts that Volume surge posted earlier still count against those 5.
 An Alert stored but not yet sent by the bot still posts, within an hour of its hit.
+Popularity surge is turned off the same way.
 
 The normal volume by a time of day comes from the curve in the code (`VOLUME_CURVE` in `rs_analysis/intraday.py`, see "The volume probe").
 Every hit is judged on that one curve, whatever the stock's size and the dollar volume floor; a Report's line on a stock under $1M a day uses a second one (`SMALL_STOCK_VOLUME_CURVE`).
 
 To launch, in this order:
 
-1. Deploy a release that holds the measured volume curve and scales backfilled volume (see "Upgrade to a new version"), with posting off.
+1. Deploy a release that holds the measured volume curve and scales backfilled volume (see "Upgrade to a new version"), with posting off (`/setup posting`; it is off until turned on).
 2. Run the backfill to the end (see "Backfill the intraday readings"), then `docker restart rocketstocks-v2-ingest-1`.
    Hits cannot be ranked, so none posts, without readings on at least 7 of the last 30 days.
 3. Check that new hits have a strength (the query under "Count today's hits").
-4. Create and map the Volume surge role, then set the stack variable `RS_INGEST_VOLUME_SURGE_POSTING=true` and update the stack.
+4. Create and map the Volume surge role, then run `/setup posting`, choose Volume surge and On.
 
 Volume surge launches before its launch test and is tuned afterwards (see "Volume surge Track records and the launch test").
 
-The settings are `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing the stack variable of one, update the stack.
-The rest of the rule is not a setting: a last price of at least $1, a normal of at least $1,000,000 traded a day, judging from 30 minutes after the open, and the multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move).
+What posts is all that is chosen. The rest of the rule is not a setting: a last price of at least $1, a normal of at least $1,000,000 traded a day, judging from 30 minutes after the open, and the multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move).
 
 `strength` ranks a hit against the rule replayed over the readings, live and backfilled, of the 30 days before.
 A day counts when SPY has a reading at half of its 15-minute marks or more.
@@ -863,7 +864,7 @@ A case's kind is that of the hit whose Alert posted, or of the day's first hit w
 A reply never times a case: a hit announced only as a reply on the other Trigger's Alert leaves the case at the day's first hit.
 Each row also holds the rest of the day: from the first reading after the case to that day's last, less SPY's (`rest_of_day_cases`, `rest_of_day_median_excess`, `rest_of_day_share_beating`).
 The job judges by the same price and dollar volume floors and start time as the daemon.
-The two posting settings do not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so they can change those: with volume only withheld, a later price move that posts makes it a price-move case.
+What `/setup posting` chose does not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so it can change those: with volume only withheld, a later price move that posts makes it a price-move case.
 A Volume surge Alert shows the Track record of its own kind with the rest-of-day line, and a Report shows each kind that has fired on the stock.
 
 The launch test says whether each kind is worth posting.
@@ -881,7 +882,7 @@ It reads only, and names no stock, so its output can be pasted into an issue.
 2. Then run it without `--hits-only`.
    It adds, per kind and for 1, 5 and 20 sessions, the share of cases that moved 2x the stock's typical move or more, the same stocks' ordinary share, and the 95% interval of the difference, resampled by day.
    A kind passes when the interval is wholly above zero at one horizon or more; a horizon with fewer than 30 cases, or with cases on one day only, cannot pass.
-   If volume only fails, set the stack variable `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false` and update the stack, so only price moves post.
+   If volume only fails, run `/setup posting`, choose Volume surge and Price moves only, so only price moves post.
    If both fail, turn posting off (see "Volume surge") and decide on the numbers.
 
 ### Backfill the intraday readings

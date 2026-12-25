@@ -59,6 +59,7 @@ from rs_persistence.models import (
     SchwabTokenNoticeRow,
     SchwabTokenRow,
     TrackRecordRow,
+    TriggerPostingRow,
     TriggerRoleRow,
     UniverseListingRow,
     UniverseSnapshotRow,
@@ -84,6 +85,7 @@ from rs_persistence.schwab_budget import SchwabBudget
 from rs_persistence.token_notices import TokenNoticeRepository
 from rs_persistence.token_store import SchwabTokenStore
 from rs_persistence.track_records import TrackRecordRepository
+from rs_persistence.trigger_posting import TriggerPostingRepository
 from rs_persistence.trigger_roles import TriggerRoleRepository
 from rs_persistence.universe import UniverseRepository
 
@@ -167,6 +169,8 @@ __all__ = [
     "SchwabTokenRow",
     "SchwabTokenStore",
     "TokenNoticeRepository",
+    "TriggerPostingRepository",
+    "TriggerPostingRow",
     "TriggerRoleRepository",
     "TriggerRoleRow",
     "UniverseListingRow",

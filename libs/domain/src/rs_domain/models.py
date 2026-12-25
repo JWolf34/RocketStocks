@@ -63,6 +63,19 @@ VOLUME_SURGE = "volume_surge"
 ALERT_STALE_AFTER = timedelta(hours=1)
 
 
+class PostingChoice(StrEnum):
+    """What a Trigger posts, as chosen with `/setup posting`. PRICE_MOVES posts only hits
+    with a price move, which only Volume surge has. Values are what is stored."""
+
+    OFF = "off"
+    ON = "on"
+    PRICE_MOVES = "price_moves"
+
+
+# What posts with nothing chosen. A Trigger not named here is off.
+DEFAULT_POSTING = {POPULARITY_SURGE: PostingChoice.ON}
+
+
 class VolumeKind(StrEnum):
     """The kinds of Volume surge hit, each with its own Track record: volume alone, or
     volume with a price move. Values are what is stored."""

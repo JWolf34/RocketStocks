@@ -27,6 +27,7 @@ from rs_bot.paper_render import (
     WAITING_CANCELLED,
 )
 from rs_bot.pings import PingRoles
+from rs_bot.posting import PostingSettings
 from rs_bot.render import Report
 from rs_bot.report_command import ReportCommand
 from rs_bot.report_share import ReportUses, ShareView
@@ -375,6 +376,7 @@ def registered(session_factory, ingest: FakeIngest) -> app_commands.CommandTree:
         reports=ReportCommand(session_factory, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         trades=command(session_factory, ingest),
         channels=ChannelSettings(session_factory, FixedClock(NOW)),
+        posting=PostingSettings(session_factory),
         admin_user_id=None,
     )
     return tree

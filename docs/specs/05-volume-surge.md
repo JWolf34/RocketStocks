@@ -23,7 +23,7 @@ The Report gains today's price and volume while the market is open, and an optio
 4. As a friend, I want to choose pings for Popularity, Volume surge or both.
 5. As a reader of a Report, I want today's price and volume and last night's options activity, so that it agrees with the Alert above it.
 6. As John, I want the 15-minute readings through the API, so that my research can see when in a day a move happened.
-7. As the operator, I want to turn Volume surge off without a release, so that a bad day is quickly ended.
+7. As the operator, I want to turn Volume surge off from Discord, so that a bad day is quickly ended.
 
 ## Implementation decisions
 
@@ -58,9 +58,10 @@ The Report gains today's price and volume while the market is open, and an optio
 ### Selection
 - The raw score is how rare the volume is for that stock: its distance from its own normal, measured against how much its daily volume usually varies. Price plays no part.
 - Strength and the bar work as for Popularity, replaying the current rule over stored readings of the 30 days before.
-- The budget is 6 Alerts per Eastern day, at most 4 from one Trigger, and each Trigger's bar is set for about 3 on a typical day.
+- While two or more Triggers post, the budget is 6 Alerts per Eastern day, at most 4 from one Trigger, and each Trigger's bar is set for about 3 on a typical day. A Trigger posting alone has a budget of 5 and a bar set for about 5, whichever Trigger it is.
 - On a stock already alerted that day, a hit from another Trigger replies only if it clears its own bar. Within one Trigger the existing rules stand, and strengths are compared only within a Trigger. The limit of 3 replies per stock per day covers all Triggers. Replies never ping.
-- Posting Volume surge is a setting. While it is off, its hits are stored with a verdict saying they were withheld, and Popularity keeps its present budget of 5 and its present bar.
+- An administrator chooses what a Trigger posts with `/setup posting`: Off, On, or for Volume surge alone Price moves only. With nothing chosen, Popularity surge is on and every other Trigger is off. The choice is read on each run of the Trigger's job, so a change needs no restart.
+- A hit that may not post is stored with a verdict saying it was withheld. If the choices cannot be read, the run fails and is retried; no choice is assumed.
 
 ### Outcomes and Track records
 - Volume surge has two Track records: volume only, and volume with a price move. An Alert shows the one it matches. Popularity keeps one.
@@ -70,7 +71,7 @@ The Report gains today's price and volume while the market is open, and an optio
 - Volume surge adds a rest-of-day line: from the first reading after the hit to that day's last, less SPY's, shown as the typical move and the share that beat SPY. It has no "x typical", and a hit on the last reading has none.
 - History comes from replaying the rule over the backfilled readings.
 - **Launch test, per kind,** run after launch: Volume surge posts once the curve is measured and the history backfilled, without waiting for it. After the hit, the share of cases moving 2x typical or more must exceed the same stocks' ordinary share at one or more of the three horizons, by more than chance (a 95% interval resampled by day).
-- If volume only fails, it is withheld and only price moves post. If both fail, posting is turned off and John decides on the numbers.
+- If volume only fails, it is withheld: posting is set to Price moves only. If both fail, posting is turned off and John decides on the numbers.
 
 ### Alert
 - Same layout as a Popularity Alert, in descriptive words only:

@@ -15,6 +15,7 @@ from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
+from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import (
     DENIED,
@@ -122,6 +123,7 @@ def _command(session_factory, ingest: FakeIngest, admin_user_id: int | None):
         reports=ReportCommand(session_factory, FixedClock(), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(session_factory, FixedClock()),
         channels=ChannelSettings(session_factory, FixedClock()),
+        posting=PostingSettings(session_factory),
         admin_user_id=admin_user_id,
     )
     return tree.get_command("setup").get_command("schwab")

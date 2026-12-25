@@ -5,6 +5,7 @@ in rs_bot.testing. The slash commands are driven through their callbacks with a 
 interaction, as test_schwab_auth does.
 """
 
+import logging
 from types import SimpleNamespace
 
 import discord
@@ -15,6 +16,7 @@ from rs_bot.channels import ChannelSettings
 from rs_bot.commands import SETUP_PERMISSIONS, register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import NO_MAPPINGS, PingRoles
+from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.testing import FakeMember, FakeRoles, FixedClock
@@ -25,6 +27,7 @@ from rs_sources.calendar import ExchangeCalendar
 
 SURGE_ROLE = 501
 OTHER_ROLE = 502
+ADMIN = 42
 
 
 @pytest.fixture
@@ -54,15 +57,15 @@ async def _map(session_factory, trigger: str = POPULARITY_SURGE, role_id: int = 
 async def test_add_maps_the_trigger_to_the_role_and_it_survives(pings, roles, session_factory):
     role = roles.add(SURGE_ROLE, "Surge watchers")
 
-    reply = await pings.add(POPULARITY_SURGE, role)
+    reply = await pings.add(POPULARITY_SURGE, role, ADMIN)
 
     assert f"<@&{SURGE_ROLE}>" in reply
     assert await _mapped(session_factory) == {POPULARITY_SURGE: SURGE_ROLE}
 
 
 async def test_add_again_replaces_the_role(pings, roles, session_factory):
-    await pings.add(POPULARITY_SURGE, roles.add(SURGE_ROLE))
-    await pings.add(POPULARITY_SURGE, roles.add(OTHER_ROLE))
+    await pings.add(POPULARITY_SURGE, roles.add(SURGE_ROLE), ADMIN)
+    await pings.add(POPULARITY_SURGE, roles.add(OTHER_ROLE), ADMIN)
 
     assert await _mapped(session_factory) == {POPULARITY_SURGE: OTHER_ROLE}
 
@@ -70,7 +73,7 @@ async def test_add_again_replaces_the_role(pings, roles, session_factory):
 async def test_add_refuses_a_role_the_bot_cannot_manage_and_stores_nothing(pings, roles, session_factory):
     above_the_bot = roles.add(SURGE_ROLE, "Mods", assignable=False)
 
-    reply = await pings.add(POPULARITY_SURGE, above_the_bot)
+    reply = await pings.add(POPULARITY_SURGE, above_the_bot, ADMIN)
 
     assert "I cannot manage" in reply
     assert "Manage Roles" in reply
@@ -78,14 +81,14 @@ async def test_add_refuses_a_role_the_bot_cannot_manage_and_stores_nothing(pings
 
 
 async def test_add_warns_when_the_role_cannot_be_mentioned(pings, roles, session_factory):
-    reply = await pings.add(POPULARITY_SURGE, roles.add(SURGE_ROLE, mentionable=False))
+    reply = await pings.add(POPULARITY_SURGE, roles.add(SURGE_ROLE, mentionable=False), ADMIN)
 
     assert "not mentionable" in reply
     assert await _mapped(session_factory) == {POPULARITY_SURGE: SURGE_ROLE}
 
 
 async def test_add_refuses_a_name_that_is_not_a_trigger(pings, roles, session_factory):
-    reply = await pings.add("volume_threshold", roles.add(SURGE_ROLE))
+    reply = await pings.add("volume_threshold", roles.add(SURGE_ROLE), ADMIN)
 
     assert "not a Trigger" in reply
     assert await _mapped(session_factory) == {}
@@ -94,9 +97,9 @@ async def test_add_refuses_a_name_that_is_not_a_trigger(pings, roles, session_fa
 async def test_remove_drops_the_mapping_and_says_when_there_was_none(pings, roles, session_factory):
     await _map(session_factory)
 
-    assert "no longer ping" in await pings.remove(POPULARITY_SURGE)
+    assert "no longer ping" in await pings.remove(POPULARITY_SURGE, ADMIN)
     assert await _mapped(session_factory) == {}
-    assert "no role mapped" in await pings.remove(POPULARITY_SURGE)
+    assert "no role mapped" in await pings.remove(POPULARITY_SURGE, ADMIN)
 
 
 async def test_show_lists_the_role_or_says_the_trigger_is_not_mapped(pings, roles, session_factory):
@@ -276,6 +279,7 @@ def tree(session_factory) -> app_commands.CommandTree:
         reports=ReportCommand(session_factory, FixedClock(), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(session_factory, FixedClock()),
         channels=ChannelSettings(session_factory, FixedClock()),
+        posting=PostingSettings(session_factory),
         admin_user_id=None,
     )
     return tree
@@ -287,7 +291,7 @@ def test_setup_is_hidden_from_members_and_pings_is_not(tree):
     assert SETUP_PERMISSIONS.administrator
     assert tree.get_command("pings").default_permissions is None
     assert setup.guild_only and tree.get_command("pings").guild_only
-    assert {c.name for c in setup.commands} == {"schwab", "roles", "channels"}
+    assert {c.name for c in setup.commands} == {"schwab", "roles", "channels", "posting"}
     assert {c.name for c in setup.get_command("roles").commands} == {"add", "remove", "show"}
 
 
@@ -377,3 +381,17 @@ async def test_pings_says_who_to_ask_when_nothing_is_mapped(tree):
     await tree.get_command("pings").callback(interaction)
 
     assert replies.sent == [{"content": NO_MAPPINGS, "ephemeral": True}]
+
+
+async def test_a_role_change_is_logged_with_the_member_and_the_old_and_new_role(pings, roles, caplog):
+    with caplog.at_level(logging.INFO, logger="rs_bot.pings"):
+        await pings.add(POPULARITY_SURGE, roles.add(SURGE_ROLE), ADMIN)
+        await pings.add(POPULARITY_SURGE, roles.add(OTHER_ROLE), ADMIN)
+        await pings.remove(POPULARITY_SURGE, ADMIN)
+        await pings.remove(POPULARITY_SURGE, ADMIN)  # nothing to change
+
+    assert [record.getMessage() for record in caplog.records] == [
+        f"/setup roles: member {ADMIN} changed popularity_surge from no role to role {SURGE_ROLE}",
+        f"/setup roles: member {ADMIN} changed popularity_surge from role {SURGE_ROLE} to role {OTHER_ROLE}",
+        f"/setup roles: member {ADMIN} changed popularity_surge from role {OTHER_ROLE} to no role",
+    ]

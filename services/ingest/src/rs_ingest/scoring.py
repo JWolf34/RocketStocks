@@ -65,7 +65,7 @@ class Scored:
 
 
 class Scorer[H: Hit](Protocol):
-    async def score(self, events: Sequence[H]) -> list[Scored]: ...
+    async def score(self, events: Sequence[H], *, bar_target: int) -> list[Scored]: ...
 
 
 class TriggerHistory[H: Hit](Protocol):
@@ -92,20 +92,18 @@ class TriggerHistory[H: Hit](Protocol):
 
 class ReferenceScorer[H: Hit]:
     """Scores one Trigger's hits against references replayed from its history, caching
-    each Eastern day's replay and reference."""
+    each Eastern day's replay, and its reference for each bar target asked."""
 
-    def __init__(
-        self, history: TriggerHistory[H], *, bar_target: int, keep_raw_scores: bool = False
-    ) -> None:
+    def __init__(self, history: TriggerHistory[H], *, keep_raw_scores: bool = False) -> None:
         self._history = history
-        self._bar_target = bar_target
         self._keep_raw_scores = keep_raw_scores
         self._lock = asyncio.Lock()
         self._replayed: dict[date, tuple[bool, list[ScoredHit]]] = {}
-        self._references: dict[date, Reference] = {}
+        self._references: dict[tuple[date, int], Reference] = {}
 
-    async def score(self, events: Sequence[H]) -> list[Scored]:
-        """One Scored per event, in order. Raises ReferenceUnavailable when the stored
+    async def score(self, events: Sequence[H], *, bar_target: int) -> list[Scored]:
+        """One Scored per event, in order, the bar set for `bar_target` stocks on a typical
+        day. Raises ReferenceUnavailable when the stored
         history is too thin to rank against, with the raw scores on it if they are kept."""
         async with self._lock:
             days = [eastern_day(event.polled_at) for event in events]
@@ -113,7 +111,7 @@ class ReferenceScorer[H: Hit]:
             scored = []
             try:
                 for day, score in zip(days, raw_scores, strict=True):
-                    reference = await self._reference(day)
+                    reference = await self._reference(day, bar_target)
                     strength = None if score is None else reference.strength(score)
                     scored.append(Scored(raw_score=score, strength=strength, bar=reference.bar))
             except ReferenceUnavailable as exc:
@@ -126,9 +124,9 @@ class ReferenceScorer[H: Hit]:
                     self._prune(max(days))
             return scored
 
-    async def _reference(self, day: date) -> Reference:
+    async def _reference(self, day: date, bar_target: int) -> Reference:
         """The reference for hits of `day`: the Trigger's hits of the 30 days before it."""
-        if day not in self._references:
+        if (day, bar_target) not in self._references:
             window = [day - timedelta(days=back) for back in range(REFERENCE_DAYS, 0, -1)]
             hits: list[ScoredHit] = []
             observed: list[date] = []
@@ -139,19 +137,19 @@ class ReferenceScorer[H: Hit]:
                 hits.extend(past_hits)
                 if was_observed:
                     observed.append(past)
-            reference = build_reference(hits, observed, self._bar_target, source=self._history.source)
+            reference = build_reference(hits, observed, bar_target, source=self._history.source)
             logger.info(
                 "%s reference for %s: %d hit(s) over %d polled day(s), bar %.3f (score %.2f)",
                 self._history.source, day, len(hits), len(observed), reference.bar, reference.bar_score,
             )
-            self._references[day] = reference
-        return self._references[day]
+            self._references[(day, bar_target)] = reference
+        return self._references[(day, bar_target)]
 
     def _prune(self, newest: date) -> None:
         """Forget what no reference of `newest` or a later day can use."""
         oldest = newest - timedelta(days=REFERENCE_DAYS + 1)
         self._replayed = {day: value for day, value in self._replayed.items() if day >= oldest}
-        self._references = {day: value for day, value in self._references.items() if day >= oldest}
+        self._references = {key: value for key, value in self._references.items() if key[0] >= oldest}
         self._history.prune(oldest)
 
 
@@ -226,5 +224,5 @@ def _score(event: SurgeEvent, stock: Baseline | None) -> float | None:
 class PopularityScorer(ReferenceScorer[SurgeEvent]):
     """Scores Popularity surge's hits against the stored Popularity."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession], *, bar_target: int) -> None:
-        super().__init__(PopularityHistory(session_factory), bar_target=bar_target)
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        super().__init__(PopularityHistory(session_factory))

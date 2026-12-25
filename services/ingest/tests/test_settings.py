@@ -29,19 +29,6 @@ def test_schwab_calls_per_minute_default_and_override(monkeypatch):
     assert IngestSettings(_env_file=None).schwab_calls_per_minute == 60
 
 
-def test_volume_surge_posting_defaults_and_env_overrides(monkeypatch):
-    _set_required(monkeypatch)
-    settings = IngestSettings(_env_file=None)
-    assert settings.volume_surge_posting is False
-    assert settings.volume_surge_volume_only_posting is True
-
-    monkeypatch.setenv("RS_INGEST_VOLUME_SURGE_POSTING", "true")
-    monkeypatch.setenv("RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING", "false")
-    settings = IngestSettings(_env_file=None)
-    assert settings.volume_surge_posting is True
-    assert settings.volume_surge_volume_only_posting is False
-
-
 def test_secret_not_leaked_in_repr(monkeypatch):
     _set_required(monkeypatch)
     settings = IngestSettings(_env_file=None)
