@@ -486,7 +486,7 @@ class SweepWorker:
                 message_id, _thread_name(symbol, alert_id), channel_id=channel_id
             )
         except Exception as exc:
-            await report_unless_refused(self._health, exc)
+            await report_discord_health(self._health, exc)
             self._retries.hold(alert_id)
             logger.error(
                 "could not start the thread for alert id=%d message_id=%d", alert_id, message_id, exc_info=True
@@ -527,6 +527,7 @@ class SweepWorker:
 
     async def _history_unreadable(self, item: PendingAlert, exc: Exception) -> None:
         """Without the history there is no telling whether the row posted, so it is not sent."""
+        # A channel or thread the bot may not read is not Discord failing: the ping below names the row.
         await report_unless_refused(self._health, exc)
         self._retries.hold(item.id)
         logger.error(
@@ -549,9 +550,7 @@ class SweepWorker:
         item: PendingAlert,
         exc: Exception,
     ) -> None:
-        # A refused reply is about its thread; calling that Discord failing would flap.
-        report = report_discord_health if item.alert.reply_to is None else report_unless_refused
-        await report(self._health, exc)
+        await report_discord_health(self._health, exc)
         self.counters["post_failures_total"] += 1
         attempts = await repo.increment_post_attempts(item.id)
         await session.commit()

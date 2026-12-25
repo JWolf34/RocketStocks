@@ -627,7 +627,7 @@ Find them:
 psql -c "SELECT id, symbol, reply_to, delivery, triggered_at, post_attempts FROM alerts WHERE delivery IN ('pending', 'sending') AND post_attempts >= 5 ORDER BY id"
 ```
 
-Fix the cause first (a Discord outage, an oversized field), then re-queue by resetting the counter:
+Fix the cause first (a Discord outage, an oversized field, or for a reply a permission in its Alert's thread), then re-queue by resetting the counter:
 ```
 psql -c "UPDATE alerts SET post_attempts = 0 WHERE id = <id>"
 ```
@@ -1324,6 +1324,7 @@ Which pings to expect, by cause:
 - `Nasdaq Trader is failing ...`, `Nasdaq options list is failing ...` and `Cboe is failing ...`: the Universe snapshot could not use the listing files, `options.txt` or the Cboe directory.
   See "The Universe snapshot" for what the night then uses.
 - `Discord is failing ...`: the bot's sends or history reads failed for a reason other than one Alert (a rejected embed is one Alert).
+  An Alert refused by its channel, or a history the bot may not read, is not this: see the `Alert channel` and `may or may not have posted` pings.
   Undelivered Alerts stay queued and the sweep retries them; one older than an hour when Discord returns is recorded as stale and not posted.
 - `Volume surge ranking is failing ...`: hits could not be ranked, because fewer than 7 of the 30 days before them count, or no replayed day holds a hit.
   They are stored with no strength, so none posts an Alert.

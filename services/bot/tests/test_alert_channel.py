@@ -258,6 +258,21 @@ async def test_a_crash_is_reconciled_in_the_alerts_own_channel_with_none_chosen_
     assert fake.thread_channels == {posted.id: CHANNEL}
 
 
+async def test_a_history_the_bot_may_not_read_is_not_discord_failing(session_factory, notices):
+    await choose_alert_channel(session_factory, LATER)
+    (row_id,) = await _insert(session_factory, _alert("AAA"))
+    await _mark_sending(session_factory, row_id, CHANNEL)
+    fake = FakeDiscord()
+    fake.history_failure = refusal(discord.Forbidden, 403)
+
+    await _worker(session_factory, fake).sweep()
+
+    assert (await _row(session_factory, row_id)).delivery == Delivery.SENDING
+    assert fake.messages == []  # it may have posted, so it is not sent to the chosen channel
+    (ping,) = notices
+    assert f"Alert #{row_id}" in ping and "may or may not have posted" in ping
+
+
 async def test_a_crash_with_no_channel_stored_or_chosen_waits_to_be_checked(session_factory):
     (row_id,) = await _insert(session_factory, _alert("AAA"))
     await _mark_sending(session_factory, row_id)
