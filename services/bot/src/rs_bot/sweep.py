@@ -38,7 +38,7 @@ from rs_analysis.past_hits import hit_kind
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
 from rs_bot.pings import GuildRoles, GuildUnavailable
-from rs_bot.render import render, render_generic
+from rs_bot.render import Post, render, render_generic
 from rs_bot.report_delivery import ReportDelivery, ReportSender
 from rs_bot.retry_gate import RetryGate
 from rs_bot.triggers import TRIGGER_LABELS
@@ -69,11 +69,9 @@ class AlertSender(ReportSender, Protocol):
     for a row sent at or after `since`, None when there is none, and raises when the
     history cannot be read."""
 
-    async def send_alert(
-        self, embed: discord.Embed, *, nonce: int, role_ids: Sequence[int] = ()
-    ) -> int: ...
+    async def send_alert(self, post: Post, *, nonce: int, role_ids: Sequence[int] = ()) -> int: ...
 
-    async def send_reply(self, thread_id: int, embed: discord.Embed, *, nonce: int) -> int: ...
+    async def send_reply(self, thread_id: int, post: Post, *, nonce: int) -> int: ...
 
     async def open_thread(self, message_id: int, name: str) -> int: ...
 
@@ -237,9 +235,9 @@ class SweepWorker:
         track_record, track_record_failed = await self._track_record(session, item, track_record_cache)
         if item.post_attempts + 1 >= self._max_attempts:
             # Last try: the plain embed cannot be rejected for its shape.
-            embed = render_generic(item)
+            post = render_generic(item)
         else:
-            embed = render(item, track_record, track_record_failed=track_record_failed)
+            post = render(item, track_record, track_record_failed=track_record_failed)
         try:
             role_ids, missing_role = await self._role_pings(session, alert)
         except GuildUnavailable:
@@ -248,7 +246,7 @@ class SweepWorker:
             logger.warning("server unknown to the gateway - alert id=%d waits to be pinged", item.id)
             return
         try:
-            message_id = await self._post(session, repo, item, embed, parent, role_ids)
+            message_id = await self._post(session, repo, item, post, parent, role_ids)
         except Exception as exc:
             await self._send_failed(session, repo, item, exc)
             return
@@ -283,7 +281,7 @@ class SweepWorker:
         session: AsyncSession,
         repo: AlertRepository,
         item: PendingAlert,
-        embed: discord.Embed,
+        post: Post,
         parent: AlertDelivery | None,
         role_ids: Sequence[int],
     ) -> int | None:
@@ -303,8 +301,8 @@ class SweepWorker:
             return None
         await session.commit()  # the evidence a crash between send and record leaves
         if thread_id is None:
-            return await self._sender.send_alert(embed, nonce=item.id, role_ids=role_ids)
-        return await self._sender.send_reply(thread_id, embed, nonce=item.id)
+            return await self._sender.send_alert(post, nonce=item.id, role_ids=role_ids)
+        return await self._sender.send_reply(thread_id, post, nonce=item.id)
 
     async def _find(self, item: PendingAlert, parent: AlertDelivery | None) -> int | None:
         """The bot's own message for a row marked sending, or None when it was never sent."""

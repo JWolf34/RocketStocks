@@ -2,7 +2,7 @@
 
 Messages are kept the way Discord keeps them, so a test can plant what a crashed process
 left behind. A second send with a nonce already used is answered with the first message
-(`enforce_nonce`), and history finds a message by the id in its embed footer, as the real
+(`enforce_nonce`), and history finds a message by the id in its marker, as the real
 sender does, unless the test hides it.
 
 Test-support only (the rs_persistence.testing pattern): runtime code must never import it.
@@ -17,7 +17,7 @@ import discord
 
 from rs_bot.discord_sender import report_nonce
 from rs_bot.pings import GuildUnavailable, RoleInfo
-from rs_bot.render import Report, marked_report_id, marked_row_id
+from rs_bot.render import Post, Posted, marked_report_id, marked_row_id
 from rs_domain import (
     Alert,
     FactUnavailable,
@@ -36,12 +36,15 @@ CHANNEL = 0  # the `where` of a message posted in the alert channel itself
 class Message:
     id: int
     where: int  # CHANNEL, or the id of the thread it was posted in
-    embed: discord.Embed
+    post: Post
     nonce: int | str | None
     from_bot: bool = True
     mentions_allowed: bool = True
     role_ids: tuple[int, ...] = ()  # the roles it pinged
-    image: bytes | None = None
+
+    @property
+    def embed(self) -> discord.Embed:
+        return self.post.embed
 
 
 class FakeDiscord:
@@ -55,7 +58,7 @@ class FakeDiscord:
         self.fail_after_posting: list[Exception] = []
         self.open_thread_failures: list[Exception] = []
         self.history_failure: Exception | None = None
-        self.fail_when: Callable[[discord.Embed], bool] | None = None
+        self.fail_when: Callable[[Post], bool] | None = None
         self.hide_from_history = False
         self.before_send: Callable[[], Awaitable[None]] | None = None
         self.history_reads: list[tuple[int, datetime]] = []
@@ -65,43 +68,37 @@ class FakeDiscord:
     @property
     def messages(self) -> list[Message]:
         """The Alerts and replies in the history."""
-        return [m for m in self.history if marked_report_id(m.embed) is None]
+        return [m for m in self.history if marked_report_id(m.post) is None]
 
     @property
     def reports(self) -> list[Message]:
         """The thread Reports in the history."""
-        return [m for m in self.history if marked_report_id(m.embed) is not None]
+        return [m for m in self.history if marked_report_id(m.post) is not None]
 
     @property
     def sent(self) -> list[discord.Embed]:
         return [m.embed for m in self.messages if m.from_bot]
 
     def plant(
-        self, embed: discord.Embed, nonce: int | str | None, *, where: int = CHANNEL, at: datetime | None = None
+        self, post: Post, nonce: int | str | None, *, where: int = CHANNEL, at: datetime | None = None
     ) -> Message:
         """A message already in Discord, as a previous run of the bot left it; `at` gives it a
         real snowflake id, so the time it was created can be read back from the id."""
-        message = Message(self._mint() if at is None else discord.utils.time_snowflake(at), where, embed, nonce)
+        message = Message(self._mint() if at is None else discord.utils.time_snowflake(at), where, post, nonce)
         self.history.append(message)
         return message
 
     def in_thread(self, thread_id: int) -> list[Message]:
         return [m for m in self.messages if m.where == thread_id]
 
-    async def send_alert(
-        self, embed: discord.Embed, *, nonce: int, role_ids: Sequence[int] = ()
-    ) -> int:
-        return await self._send(CHANNEL, embed, nonce, mentions_allowed=True, role_ids=tuple(role_ids))
+    async def send_alert(self, post: Post, *, nonce: int, role_ids: Sequence[int] = ()) -> int:
+        return await self._send(CHANNEL, post, nonce, mentions_allowed=True, role_ids=tuple(role_ids))
 
-    async def send_reply(self, thread_id: int, embed: discord.Embed, *, nonce: int) -> int:
-        return await self._send(thread_id, embed, nonce, mentions_allowed=False)
+    async def send_reply(self, thread_id: int, post: Post, *, nonce: int) -> int:
+        return await self._send(thread_id, post, nonce, mentions_allowed=False)
 
-    async def send_report(self, thread_id: int, report: Report, *, alert_id: int) -> int:
-        if report.image is not None and self.attach_failure is not None:
-            raise self.attach_failure
-        return await self._send(
-            thread_id, report.embed, report_nonce(alert_id), mentions_allowed=False, image=report.image
-        )
+    async def send_report(self, thread_id: int, post: Post, *, alert_id: int) -> int:
+        return await self._send(thread_id, post, report_nonce(alert_id), mentions_allowed=False)
 
     async def open_thread(self, message_id: int, name: str) -> int:
         if self.open_thread_failures:
@@ -121,19 +118,20 @@ class FakeDiscord:
     async def _send(
         self,
         where: int,
-        embed: discord.Embed,
+        post: Post,
         nonce: int | str,
         *,
         mentions_allowed: bool,
         role_ids: tuple[int, ...] = (),
-        image: bytes | None = None,
     ) -> int:
+        if post.images and self.attach_failure is not None:
+            raise self.attach_failure
         if self.before_send is not None:
             await self.before_send()
         failure = self.send_failures.pop(0) if self.send_failures else None
         if failure is not None:
             raise failure
-        if self.fail_when is not None and self.fail_when(embed):
+        if self.fail_when is not None and self.fail_when(post):
             raise RuntimeError("planted send failure")
         for message in self.history:
             if message.from_bot and message.nonce == nonce and message.where == where:
@@ -141,11 +139,10 @@ class FakeDiscord:
         message = Message(
             self._mint(),
             where,
-            embed,
+            post,
             nonce,
             mentions_allowed=mentions_allowed,
             role_ids=role_ids,
-            image=image,
         )
         self.history.append(message)
         if self.fail_after_posting:
@@ -153,7 +150,7 @@ class FakeDiscord:
         return message.id
 
     def _find(
-        self, where: int, marked: Callable[[discord.Embed], int | None], row_id: int, since: datetime
+        self, where: int, marked: Callable[[Posted], int | None], row_id: int, since: datetime
     ) -> int | None:
         self.history_reads.append((where, since))
         if self.history_failure is not None:
@@ -161,7 +158,7 @@ class FakeDiscord:
         if self.hide_from_history:
             return None
         for message in self.history:
-            if message.where == where and message.from_bot and marked(message.embed) == row_id:
+            if message.where == where and message.from_bot and marked(message.post) == row_id:
                 return message.id
         return None
 

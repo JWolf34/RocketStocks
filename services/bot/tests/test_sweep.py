@@ -84,7 +84,7 @@ async def test_sweep_drains_backlog_in_id_order_and_stamps(session_factory):
 async def test_poison_send_skips_row_and_retries_next_sweep(session_factory):
     ids = await _insert(session_factory, _alert("AAA"), _alert("BAD"), _alert("CCC"))
     sender = FakeDiscord()
-    sender.fail_when = lambda e: "BAD" in e.title
+    sender.fail_when = lambda post: "BAD" in post.embed.title
     worker = _worker(session_factory, sender, retry_gap_seconds=0)
 
     await worker.sweep()
@@ -124,7 +124,7 @@ async def test_deterministic_failure_stops_at_the_cap_with_one_ops_notice(
 ):
     ids = await _insert(session_factory, _alert("BAD"), _alert("CCC"))
     sender = FakeDiscord()
-    sender.fail_when = lambda e: "BAD" in e.title
+    sender.fail_when = lambda post: "BAD" in post.embed.title
     worker = _worker(session_factory, sender, max_attempts=3, retry_gap_seconds=0)
 
     for _ in range(6):
@@ -157,7 +157,7 @@ async def test_a_discord_outage_pings_once_not_once_per_abandoned_alert(session_
 async def test_a_failed_row_is_not_retried_inside_the_retry_gap(session_factory):
     (alert_id,) = await _insert(session_factory, _alert("BAD"))
     sender = FakeDiscord()
-    sender.fail_when = lambda e: True
+    sender.fail_when = lambda post: True
     clock = FixedClock()
     worker = _worker(session_factory, sender, clock=clock)  # the gap is one sweep interval, 60s
 
@@ -180,11 +180,11 @@ async def test_last_attempt_posts_the_plain_embed(session_factory):
     shapes = []
 
     class Rejecting(FakeDiscord):
-        async def send_alert(self, embed, **sent):
-            shapes.append(bool(embed.fields))
-            if embed.fields:
+        async def send_alert(self, post, **sent):
+            shapes.append(bool(post.embed.fields))
+            if post.embed.fields:
                 raise RuntimeError("typed embed rejected")
-            return await super().send_alert(embed, **sent)
+            return await super().send_alert(post, **sent)
 
     worker = _worker(session_factory, Rejecting(), max_attempts=2, retry_gap_seconds=0)
     await worker.sweep()
@@ -266,9 +266,9 @@ class LoggingDiscord(FakeDiscord):
     """Logs like discord.py's internals do - the 'retry internals group under the
     alert' claim needs a third-party-style record emitted inside the attempt."""
 
-    async def send_alert(self, embed, **sent):
+    async def send_alert(self, post, **sent):
         logging.getLogger("discord.http").warning("rate limited, retrying")
-        return await super().send_alert(embed, **sent)
+        return await super().send_alert(post, **sent)
 
 
 async def test_posting_attempt_records_share_one_correlation_id(session_factory, json_stream):
@@ -302,7 +302,7 @@ async def test_each_posting_attempt_is_its_own_unit_of_work(session_factory, jso
 async def test_send_failure_record_is_correlated_too(session_factory, json_stream):
     (alert_id,) = await _insert(session_factory, _alert("SPY"))
     sender = FakeDiscord()
-    sender.fail_when = lambda embed: True
+    sender.fail_when = lambda post: True
     worker = _worker(session_factory, sender)
 
     await worker.sweep()

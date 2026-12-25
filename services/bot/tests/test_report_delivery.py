@@ -16,7 +16,7 @@ import rs_bot.render
 from rs_analysis.popularity import MentionDay
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_nonce
-from rs_bot.render import CHART_UNAVAILABLE, report_marker
+from rs_bot.render import CHART_UNAVAILABLE, Post, report_marker
 from rs_bot.sweep import SweepWorker
 from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert, volume_figures
 from rs_bot.testing import alert as _alert
@@ -95,7 +95,7 @@ async def _mark_sending(session_factory, alert_id: int) -> None:
 def _planted(fake: FakeDiscord, alert_id: int):
     """The Report a killed process sent for `alert_id` and never recorded."""
     embed = discord.Embed(title="AAA").set_footer(text=report_marker(alert_id))
-    return fake.plant(embed, report_nonce(alert_id), where=500 + alert_id)
+    return fake.plant(Post(embed), report_nonce(alert_id), where=500 + alert_id)
 
 
 def _refusal(cls: type[discord.HTTPException], status: int) -> discord.HTTPException:
@@ -242,7 +242,7 @@ async def test_a_refused_thread_post_is_not_discord_failing(session_factory, not
 
 async def test_a_failing_report_never_stops_or_delays_an_alert(session_factory, notices):
     fake = FakeDiscord()
-    fake.fail_when = lambda embed: (embed.footer.text or "").startswith("report for")
+    fake.fail_when = lambda post: (post.embed.footer.text or "").startswith("report for")
     worker = _worker(session_factory, fake)
     (first,) = await _insert(session_factory, _alert("AAA"))
     await worker.sweep()
@@ -556,7 +556,7 @@ async def test_a_report_still_unposted_after_an_hour_is_given_up_with_one_ping(s
 async def test_a_report_out_of_attempts_is_given_up_with_one_ping(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
-    fake.fail_when = lambda embed: True
+    fake.fail_when = lambda post: True
     worker = _worker(session_factory, fake, max_attempts=2)
 
     for _ in range(3):
@@ -623,7 +623,7 @@ async def test_a_thread_report_has_every_section_its_footer_and_the_chart(sessio
         "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past hits"
     ]
     assert report.embed.description is None
-    assert _is_png(report.image)
+    assert _is_png(report.post.images[0].data)
 
 
 async def test_a_chart_that_cannot_be_drawn_leaves_the_text_and_its_marker(session_factory, monkeypatch, notices):
@@ -639,7 +639,7 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text_and_its_marker(sessi
 
     assert worker.counters["report_part_failures_total"] == 1
     (report,) = fake.reports
-    assert (report.image, report.embed.description) == (None, CHART_UNAVAILABLE)
+    assert (report.post.images, report.embed.description) == ((), CHART_UNAVAILABLE)
     assert report.embed.footer.text == report_marker(alert_id)
     assert (await _row(session_factory, alert_id)).delivery == Delivery.POSTED
     assert notices == []
@@ -653,7 +653,7 @@ async def test_without_attach_files_the_text_posts_and_the_operator_is_pinged_on
 
     await _worker(session_factory, fake).sweep()
 
-    assert [(m.image, m.embed.description) for m in fake.reports] == [(None, CHART_UNAVAILABLE)] * 2
+    assert [(m.post.images, m.embed.description) for m in fake.reports] == [((), CHART_UNAVAILABLE)] * 2
     assert [m.embed.footer.text for m in fake.reports] == [report_marker(first), report_marker(second)]
     for alert_id in (first, second):
         assert (await _row(session_factory, alert_id)).delivery == Delivery.POSTED
@@ -698,7 +698,7 @@ async def test_a_slow_refusal_leaves_the_text_its_own_time_to_send(session_facto
 
     async def slow(thread_id, report, *, alert_id):
         await asyncio.sleep(0.6)  # each send is within the limit, the two together are not
-        if report.image is not None:
+        if report.images:
             raise _refusal(discord.HTTPException, 413)
         return await send(thread_id, report, alert_id=alert_id)
 
@@ -722,7 +722,7 @@ async def test_a_server_error_on_the_chart_is_retried_with_it(session_factory, n
 
     fake.attach_failure = None
     await worker.sweep()
-    assert _is_png(fake.reports[0].image)
+    assert _is_png(fake.reports[0].post.images[0].data)
     assert (await _row(session_factory, alert_id)).post_attempts == 1
 
 
@@ -760,7 +760,7 @@ async def test_a_new_alert_does_not_wait_for_a_chart_being_drawn(session_factory
         finish.set()
 
     assert [m.nonce for m in fake.reports] == [f"report-{first}", f"report-{second}"]
-    assert all(_is_png(m.image) for m in fake.reports)
+    assert all(_is_png(m.post.images[0].data) for m in fake.reports)
     for alert_id in (first, second):
         row = await _row(session_factory, alert_id)
         assert (row.delivery, row.post_attempts) == (Delivery.POSTED, 0)

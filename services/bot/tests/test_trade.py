@@ -27,7 +27,7 @@ from rs_bot.paper_render import (
     WAITING_CANCELLED,
 )
 from rs_bot.pings import PingRoles
-from rs_bot.render import Report
+from rs_bot.render import Post
 from rs_bot.report_command import ReportCommand
 from rs_bot.report_share import ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
@@ -382,7 +382,7 @@ def registered(session_factory, ingest: FakeIngest) -> app_commands.CommandTree:
 
 def posted(symbol: str = "NVDA") -> discord.ui.View:
     """The buttons of a Report as it was sent."""
-    return Report(discord.Embed(), symbol).message()["view"]
+    return Post(discord.Embed(), paper_trade=symbol).message()["view"]
 
 
 async def press(client: discord.Client, view: discord.ui.View, member: int = PLAYER) -> TradeForm:
@@ -462,7 +462,7 @@ async def test_the_button_works_any_number_of_times_and_a_sell_takes_all(session
 
 async def test_the_button_outlives_the_share_button_beside_it(session_factory):
     client = registered(session_factory, FakeIngest(session_factory)).client
-    view = ShareView(Report(discord.Embed(), "NVDA"), ReportUses(session_factory))
+    view = ShareView(Post(discord.Embed(), paper_trade="NVDA"), ReportUses(session_factory))
     client._connection.store_view(view, 1234)  # as sending the private answer does
 
     view.stop()  # as Share being used, or expiring, does
