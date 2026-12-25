@@ -8,7 +8,7 @@ sender does, unless the test hides it.
 Test-support only (the rs_persistence.testing pattern): runtime code must never import it.
 """
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -16,8 +16,16 @@ from types import SimpleNamespace
 import discord
 
 from rs_bot.discord_sender import report_nonce
+from rs_bot.layout import MAX_IMAGES, check_layout
 from rs_bot.pings import GuildUnavailable, RoleInfo
-from rs_bot.render import Post, Posted, marked_report_id, marked_row_id
+from rs_bot.render import (
+    MAX_FIELDS,
+    MAX_TOTAL,
+    Post,
+    Posted,
+    marked_report_id,
+    marked_row_id,
+)
 from rs_domain import (
     Alert,
     FactUnavailable,
@@ -44,7 +52,45 @@ class Message:
 
     @property
     def embed(self) -> discord.Embed:
+        assert self.post.embed is not None, "this message is a layout: read its `text`"
         return self.post.embed
+
+    @property
+    def text(self) -> str:
+        return post_text(self.post, self.role_ids)
+
+
+def _strings(node: object) -> Iterator[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict | list):
+        for key, child in node.items() if isinstance(node, dict) else enumerate(node):
+            if key != "type":
+                yield from _strings(child)
+
+
+def post_text(post: Post, role_ids: Sequence[int] = ()) -> str:
+    """Everything a post shows a reader, rows opened, one piece to a line."""
+    if post.layout is not None:
+        return "\n".join(_strings(post.layout.view(role_ids).to_components()))
+    embed = post.embed
+    assert embed is not None
+    parts = [embed.title, embed.description, *(f"{f.name}\n{f.value}" for f in embed.fields), embed.footer.text]
+    return "\n".join(part for part in parts if part)
+
+
+def check_post(post: Post, nonce: int | str, role_ids: Sequence[int] = ()) -> None:
+    """What Discord would hold every finished post to, and the marker delivery finds it by."""
+    if post.layout is not None:
+        check_layout(post.layout.view(role_ids).to_components(), images=len(post.images))
+    else:
+        assert post.embed is not None
+        assert len(post.embed) <= MAX_TOTAL and len(post.embed.fields) <= MAX_FIELDS
+        assert len(post.images) <= MAX_IMAGES
+    if isinstance(nonce, int):
+        assert marked_row_id(post) == nonce, "the marker does not read back"
+    else:
+        assert (alert_id := marked_report_id(post)) is not None and report_nonce(alert_id) == nonce
 
 
 class FakeDiscord:
@@ -77,7 +123,8 @@ class FakeDiscord:
 
     @property
     def sent(self) -> list[discord.Embed]:
-        return [m.embed for m in self.messages if m.from_bot]
+        """The embeds of the Alerts and replies that are embeds."""
+        return [m.post.embed for m in self.messages if m.from_bot and m.post.embed is not None]
 
     def plant(
         self, post: Post, nonce: int | str | None, *, where: int = CHANNEL, at: datetime | None = None
@@ -124,6 +171,7 @@ class FakeDiscord:
         mentions_allowed: bool,
         role_ids: tuple[int, ...] = (),
     ) -> int:
+        check_post(post, nonce, role_ids)
         if post.images and self.attach_failure is not None:
             raise self.attach_failure
         if self.before_send is not None:

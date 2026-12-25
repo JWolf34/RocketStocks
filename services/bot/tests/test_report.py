@@ -1184,9 +1184,12 @@ async def test_report_ends_with_the_track_record_the_alert_shows(universe):
             price_move=FactUnavailable(reason="x"), next_earnings=FactUnavailable(reason="x")
         ).model_dump(mode="json"),
     })
-    shown = render(PendingAlert(id=1, alert=alert), records).embed
+    post = render(PendingAlert(id=1, alert=alert), records)
+    assert post.layout is not None
+    shown = next(row.text for row in post.layout.rows if row.label == "Track record")
     assert sent["embed"].fields[-1].name == "Track record: Popularity surge"
-    assert sent["embed"].fields[-1].value == next(f.value for f in shown.fields if f.name == "Track record")
+    # The Alert's row ends with its own line on how to read the figures, the Report's field with another.
+    assert sent["embed"].fields[-1].value.startswith(shown.split("\nvs SPY")[0].split("\n-# ")[0])
 
 
 async def test_every_past_hit_in_the_charts_range_is_marked(universe, figures):

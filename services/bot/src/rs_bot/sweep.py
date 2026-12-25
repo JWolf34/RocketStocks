@@ -3,7 +3,7 @@ OR the sweep interval), then drains every undelivered Alert and reply in id orde
 NOTIFY never posts - the LISTEN loop only sets the wake event, so the correctness
 mechanism (cursor sweep) runs on every post and cannot rot unnoticed.
 
-Per row: read track record, render, commit a sending mark, send with the row id as the
+Per row: read track record and an Alert's facts, render, commit a sending mark, send with the row id as the
 nonce, record the message id, commit. A crash inside the send-to-record gap leaves the
 row marked sending, so the next sweep looks the bot's own message for that row up in the
 channel's (an Alert's) or the thread's (a reply's) recent history before it sends
@@ -35,6 +35,7 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.past_hits import hit_kind
+from rs_bot.alert_facts import AlertFacts, read_alert_facts
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
 from rs_bot.pings import GuildRoles, GuildUnavailable
@@ -44,9 +45,11 @@ from rs_bot.retry_gate import RetryGate
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
     ALERT_STALE_AFTER,
+    POPULARITY_SURGE,
     Alert,
     Clock,
     Delivery,
+    PopularitySurgePayload,
     TrackRecord,
     TradingCalendar,
     fired_rules,
@@ -99,6 +102,7 @@ class SweepWorker:
         self._sender = sender
         self._clock = clock
         self._health = health
+        self._calendar = calendar
         self._sweep_seconds = sweep_seconds
         self._max_attempts = max_attempts
         retry_gap = timedelta(seconds=sweep_seconds if retry_gap_seconds is None else retry_gap_seconds)
@@ -163,6 +167,16 @@ class SweepWorker:
                 await session.rollback()
                 cache[key] = ([], True)
         return cache[key]
+
+    async def _alert_facts(self, alert: Alert) -> AlertFacts | None:
+        """What a Popularity Alert shows beyond its payload; None for any other post."""
+        if alert.reply_to is not None or alert.trigger != POPULARITY_SURGE:
+            return None
+        try:
+            payload = PopularitySurgePayload.model_validate(alert.payload)
+        except ValueError:
+            return None  # the render falls back to the plain embed
+        return await read_alert_facts(self._session_factory, alert.symbol, payload, self._calendar)
 
     async def sweep(self) -> None:
         """One drain pass over the cursor: every row still pending or sending, id
@@ -232,12 +246,6 @@ class SweepWorker:
                 await self._record_stale(session, repo, item, "its Alert has no stored message")
                 return
 
-        track_record, track_record_failed = await self._track_record(session, item, track_record_cache)
-        if item.post_attempts + 1 >= self._max_attempts:
-            # Last try: the plain embed cannot be rejected for its shape.
-            post = render_generic(item)
-        else:
-            post = render(item, track_record, track_record_failed=track_record_failed)
         try:
             role_ids, missing_role = await self._role_pings(session, alert)
         except GuildUnavailable:
@@ -245,6 +253,13 @@ class SweepWorker:
             self._retries.hold(item.id)
             logger.warning("server unknown to the gateway - alert id=%d waits to be pinged", item.id)
             return
+        track_record, track_record_failed = await self._track_record(session, item, track_record_cache)
+        if item.post_attempts + 1 >= self._max_attempts:
+            # Last try: the plain embed cannot be rejected for its shape.
+            post = render_generic(item)
+        else:
+            facts = await self._alert_facts(alert)
+            post = render(item, track_record, track_record_failed=track_record_failed, facts=facts)
         try:
             message_id = await self._post(session, repo, item, post, parent, role_ids)
         except Exception as exc:

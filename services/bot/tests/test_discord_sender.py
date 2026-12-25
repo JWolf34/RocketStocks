@@ -7,8 +7,10 @@ from types import SimpleNamespace
 
 import discord
 import pytest
+from discord.components import _component_factory
 
 from rs_bot.discord_sender import HISTORY_MARGIN, ChannelSender
+from rs_bot.layout import Layout, Row
 from rs_bot.render import Post, PostImage, footer_marker, report_marker
 
 BOT_ID = 42
@@ -21,7 +23,7 @@ def _embed(row_id: int) -> discord.Embed:
 
 def _message(message_id: int, row_id: int | None, *, author: int = BOT_ID) -> SimpleNamespace:
     embeds = [] if row_id is None else [_embed(row_id)]
-    return SimpleNamespace(id=message_id, author=SimpleNamespace(id=author), embeds=embeds)
+    return SimpleNamespace(id=message_id, author=SimpleNamespace(id=author), embeds=embeds, components=[])
 
 
 class _Where:
@@ -211,6 +213,7 @@ async def test_a_report_and_a_reply_with_the_same_id_are_never_taken_for_each_ot
         id=1,
         author=SimpleNamespace(id=BOT_ID),
         embeds=[discord.Embed(title="x").set_footer(text=report_marker(8))],
+        components=[],
     )
     thread = _Thread(555, [report])
     sender = _sender(_Channel(), thread)
@@ -220,3 +223,17 @@ async def test_a_report_and_a_reply_with_the_same_id_are_never_taken_for_each_ot
 
     thread.planted = [_message(2, 8)]
     assert await sender.find_report(555, 8, SINCE) is None
+
+
+async def test_a_layout_post_is_found_by_its_marker_in_the_message_discord_holds():
+    layout = Layout("head", "panel", discord.Colour.blue(), "note", (Row("Activity", "f", "alert #9"),), ("as of",), "alert #7")
+    # As discord.py reads a message back: a component it does not know, the rows, is dropped.
+    read = [_component_factory(sent) for sent in Post(layout=layout).message()["view"].to_components()]
+    message = SimpleNamespace(
+        id=55, author=SimpleNamespace(id=BOT_ID), embeds=[], components=[c for c in read if c is not None]
+    )
+    channel = _Channel([message])
+
+    assert len(message.components) == 4
+    assert await _sender(channel).find_alert(7, SINCE) == 55
+    assert await _sender(channel).find_alert(9, SINCE) is None
