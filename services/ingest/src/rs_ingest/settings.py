@@ -30,12 +30,6 @@ class IngestSettings(BaseSettings):
     metrics_port: int = Field(9090, validation_alias="RS_INGEST_METRICS_PORT")
     # Shared by every Schwab job through one limiter; the default is Schwab's documented limit.
     schwab_calls_per_minute: int = Field(120, ge=1, validation_alias="RS_INGEST_SCHWAB_CALLS_PER_MINUTE")
-    # Whether Volume surge hits may post, and whether those without a price move may. While it
-    # posts, it shares the daily budget with Popularity surge.
-    volume_surge_posting: bool = Field(False, validation_alias="RS_INGEST_VOLUME_SURGE_POSTING")
-    volume_surge_volume_only_posting: bool = Field(
-        True, validation_alias="RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING"
-    )
     # The alert NOTIFY channel is intentionally NOT here: it is a fixed wire
     # contract shared with the bot, not a per-deployment tunable -
     # rs_persistence.NOTIFY_CHANNEL is its single source of truth.

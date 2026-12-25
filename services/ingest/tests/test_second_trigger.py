@@ -13,11 +13,12 @@ from sqlalchemy import select
 
 from rs_analysis.outcomes import HORIZONS
 from rs_analysis.strength import ScoredHit
-from rs_domain import EscalationPayload, StoredDailyBar, Verdict
+from rs_domain import EscalationPayload, PostingChoice, StoredDailyBar, Verdict
 from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.hit_path import AlertContent, HitPath
 from rs_ingest.measured_triggers import MeasuredTrigger
 from rs_ingest.outcomes import refresh_outcomes
+from rs_ingest.posting import Posting
 from rs_ingest.scoring import ReferenceScorer
 from rs_persistence import (
     AlertRepository,
@@ -118,11 +119,13 @@ async def test_a_second_triggers_hits_get_verdicts_alerts_and_a_track_record(ses
         session_factory=session_factory,
         clock=clock,
         writer=AlertWriter(session_factory),
-        scorer=ReferenceScorer(MadeUpHistory(), bar_target=2),
+        scorer=ReferenceScorer(MadeUpHistory()),
     )
+    # Sharing the budget, so the bar is set for 3 stocks a day.
+    posting = Posting(PostingChoice.ON, shared=True)
     for polled_at, hits in POLLS.items():
         clock.current = polled_at + timedelta(seconds=20)
-        async with path.decide(hits, TRIGGER) as (decisions, unranked):
+        async with path.decide(hits, TRIGGER, posting) as (decisions, unranked):
             assert unranked is None
             await path.write(decisions, MadeUpAlertParts(), polled_at)
 

@@ -7,7 +7,7 @@ never at registration, so a job picks up the client rebuilt after a re-login.
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 
 import httpx
@@ -32,7 +32,6 @@ from rs_ingest.popularity_poll import POLL_MINUTES, GathererFactory, PopularityP
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
 from rs_ingest.scoring import PopularityScorer
-from rs_ingest.selector import BAR_TARGET_PER_DAY, SHARED_BAR_TARGET, SHARED_BUDGET
 from rs_ingest.sessions import (
     EVENING_STARTS_AT,
     MORNING_STARTS_AT,
@@ -79,7 +78,6 @@ class Dependencies:
     health: HealthTracker
     # The Outcomes and Track record run, given the database URL; tests replace it.
     run_outcomes: Callable[[str], Awaitable[None]] = run_outcomes_subprocess
-    volume_surge: VolumeSurgeSettings = field(default_factory=VolumeSurgeSettings)
 
 
 def register_jobs(cron: CronTable, deps: Dependencies) -> None:
@@ -252,7 +250,7 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
         calendar=deps.calendar,
         clock=deps.clock,
         health=deps.health,
-        settings=deps.volume_surge,
+        settings=VolumeSurgeSettings(),
         gatherer=gatherer,
     )
     cron.register(
@@ -288,16 +286,11 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
 
 
 def _popularity_poll(deps: Dependencies, gatherer: GathererFactory) -> PopularityPoll:
-    # Popularity shares the daily budget only while Volume surge posts.
-    shared = deps.volume_surge.posting
     return PopularityPoll(
         source=MonitoredPopularitySource(ApeWisdomClient(deps.http), deps.health),
         session_factory=deps.session_factory,
         clock=deps.clock,
         writer=AlertWriter(deps.session_factory),
         gatherer=gatherer,
-        scorer=PopularityScorer(
-            deps.session_factory, bar_target=SHARED_BAR_TARGET if shared else BAR_TARGET_PER_DAY
-        ),
-        budget=SHARED_BUDGET if shared else None,
+        scorer=PopularityScorer(deps.session_factory),
     )

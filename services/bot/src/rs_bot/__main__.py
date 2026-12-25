@@ -31,6 +31,7 @@ from rs_bot.fill_delivery import DiscordFillSender, FillDelivery
 from rs_bot.listener import ListenLoop
 from rs_bot.notice_delivery import DiscordNoticeSender, NoticeDelivery
 from rs_bot.pings import DiscordGuildRoles, PingRoles
+from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.settings import BotSettings
@@ -108,6 +109,7 @@ async def run_bot(settings: BotSettings) -> int:
             reports=ReportCommand(session_factory, SystemClock(), counters, calendar=calendar),
             trades=TradeCommand(session_factory, SystemClock()),
             channels=ChannelSettings(session_factory, SystemClock()),
+            posting=PostingSettings(session_factory),
             admin_user_id=settings.admin_user_id,
         )
         try:

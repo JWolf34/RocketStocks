@@ -51,7 +51,7 @@ def test_the_subprocess_environment_is_an_allowlist_plus_the_database_url():
         "PATH": "/bin",
         "RS_LOG_LEVEL": "DEBUG",
         "RS_DB_URL": "postgresql+psycopg://stale@db/x",
-        "RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING": "false",
+        "RS_INGEST_SCHWAB_CALLS_PER_MINUTE": "60",
         "SCHWAB_API_SECRET": "s3cret",
     }
     assert subprocess_environment(source, DB_URL) == {

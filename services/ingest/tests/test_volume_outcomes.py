@@ -335,10 +335,10 @@ async def two_days(session_factory) -> None:
 
 
 async def report(
-    session_factory, *, hits_only: bool = False, settings: VolumeSurgeSettings | None = None
+    session_factory, *, hits_only: bool = False
 ) -> str:
     return await launch_report(
-        session_factory, CALENDAR, FakeClock(), settings or VolumeSurgeSettings(), EVEN_CURVE, hits_only=hits_only
+        session_factory, CALENDAR, FakeClock(), VolumeSurgeSettings(), EVEN_CURVE, hits_only=hits_only
     )
 
 
@@ -379,14 +379,6 @@ def test_a_price_move_after_a_volume_only_first_hit_is_counted_as_a_price_move_a
     assert replayed.per_day(replayed.first_hits(start), 2.0, VolumeKind.PRICE_MOVE) == [0]
     assert replayed.price_moved(start, 3.0, 2.0) == [1]
     assert replayed.price_moved(start, 3.0, 3.0) == [0]
-
-
-async def test_the_posting_settings_do_not_change_what_is_tested(session_factory):
-    await two_days(session_factory)
-
-    posting = VolumeSurgeSettings(posting=True, volume_only_posting=False)
-
-    assert await report(session_factory, settings=posting) == await report(session_factory)
 
 
 async def test_the_tuning_part_shows_no_outcomes(session_factory):

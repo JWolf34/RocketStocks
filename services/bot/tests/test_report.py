@@ -25,6 +25,7 @@ from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
+from rs_bot.posting import PostingSettings
 from rs_bot.render import Report, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
@@ -470,6 +471,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         reports=ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(universe, FixedClock(NOW)),
         channels=ChannelSettings(universe, FixedClock(NOW)),
+        posting=PostingSettings(universe),
         admin_user_id=None,
     )
     command = tree.get_command("report")

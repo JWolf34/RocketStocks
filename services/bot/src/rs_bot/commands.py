@@ -2,7 +2,7 @@
 the admin `/setup`.
 
 Handlers are thin: each hands its arguments to `ReportCommand`, `TradeCommand`, `PingRoles` or
-`ChannelSettings` or `SchwabAuthFlow` and sends the answer back. `/setup` is hidden from members who are not server administrators (Discord's
+`PostingSettings`, `ChannelSettings` or `SchwabAuthFlow` and sends the answer back. `/setup` is hidden from members who are not server administrators (Discord's
 default member permissions; the Schwab sign-in then checks the owner or configured admin on
 its own). Administrator is the one permission both John and the operator hold and no member
 has by default; a server admin can still widen or narrow it in Server Settings, Integrations.
@@ -23,6 +23,7 @@ from rs_bot.pings import (
     PingRoles,
     role_info,
 )
+from rs_bot.posting import CHOICE_LABELS, PostingSettings
 from rs_bot.report_command import ReportCommand, add_report_command
 from rs_bot.schwab_auth import SchwabAuthFlow, add_schwab_command
 from rs_bot.trade import TradeCommand, add_trade_commands
@@ -33,6 +34,7 @@ SETUP_PERMISSIONS = discord.Permissions(administrator=True)
 MENU_TIMEOUT_SECONDS = 300.0
 
 _TRIGGER_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in TRIGGER_LABELS.items()]
+_POSTING_CHOICES = [app_commands.Choice(name=label, value=key.value) for key, label in CHOICE_LABELS.items()]
 _PURPOSE_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in PURPOSE_LABELS.items()]
 
 
@@ -94,19 +96,31 @@ def add_roles_commands(setup: app_commands.Group, pings: PingRoles) -> None:
     @app_commands.choices(trigger=_TRIGGER_CHOICES)
     async def add(interaction: discord.Interaction, trigger: str, role: discord.Role) -> None:
         await interaction.response.send_message(
-            await pings.add(trigger, role_info(role)), ephemeral=True
+            await pings.add(trigger, role_info(role), interaction.user.id), ephemeral=True
         )
 
     @roles.command(name="remove", description="Stop a Trigger's Alerts pinging a role")
     @app_commands.describe(trigger="The Trigger")
     @app_commands.choices(trigger=_TRIGGER_CHOICES)
     async def remove(interaction: discord.Interaction, trigger: str) -> None:
-        await interaction.response.send_message(await pings.remove(trigger), ephemeral=True)
+        await interaction.response.send_message(
+            await pings.remove(trigger, interaction.user.id), ephemeral=True
+        )
 
     @roles.command(name="show", description="Show which role each Trigger pings")
     async def show(interaction: discord.Interaction) -> None:
         await interaction.response.send_message(
             await pings.show(_guild_roles(interaction)), ephemeral=True
+        )
+
+
+def add_posting_command(setup: app_commands.Group, posting: PostingSettings) -> None:
+    @setup.command(name="posting", description="Choose what a Trigger posts")
+    @app_commands.describe(trigger="The Trigger", choice="What it posts")
+    @app_commands.choices(trigger=_TRIGGER_CHOICES, choice=_POSTING_CHOICES)
+    async def posting_command(interaction: discord.Interaction, trigger: str, choice: str) -> None:
+        await interaction.response.send_message(
+            await posting.set(trigger, choice, interaction.user.id), ephemeral=True
         )
 
 
@@ -140,6 +154,7 @@ def register_commands(
     reports: ReportCommand,
     trades: TradeCommand,
     channels: ChannelSettings,
+    posting: PostingSettings,
     admin_user_id: int | None,
 ) -> None:
     setup = app_commands.Group(
@@ -151,6 +166,7 @@ def register_commands(
     add_schwab_command(setup, flow, admin_user_id)
     add_roles_commands(setup, pings)
     add_channels_commands(setup, channels)
+    add_posting_command(setup, posting)
     tree.add_command(setup)
     add_pings_command(tree, pings)
     add_report_command(tree, reports)

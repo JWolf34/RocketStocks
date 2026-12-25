@@ -473,6 +473,15 @@ class TriggerRoleRow(Base):
     role_id: Mapped[int] = mapped_column(BigInteger)
 
 
+class TriggerPostingRow(Base):
+    """trigger_posting: what an admin chose for a Trigger to post."""
+
+    __tablename__ = "trigger_posting"
+
+    trigger: Mapped[str] = mapped_column(Text, primary_key=True)
+    choice: Mapped[str] = mapped_column(Text)
+
+
 class ReportUseRow(Base):
     """report_use: one Report `/report` showed, and never which stock it was about."""
 

@@ -6,3 +6,5 @@ from rs_domain import POPULARITY_SURGE, VOLUME_SURGE
 TRIGGER_LABELS = {POPULARITY_SURGE: "Popularity surge", VOLUME_SURGE: "Volume surge"}
 # The letter that marks each one's past hits in a Report.
 TRIGGER_LETTERS = {POPULARITY_SURGE: "P", VOLUME_SURGE: "V"}
+# How soon each one's job next runs, as `/setup posting` says it.
+NEXT_RUN = {POPULARITY_SURGE: "within half an hour", VOLUME_SURGE: "within a minute"}
