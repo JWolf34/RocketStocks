@@ -18,7 +18,14 @@ from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_nonce
 from rs_bot.render import CHART_UNAVAILABLE, report_marker
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert, volume_figures
+from rs_bot.testing import (
+    CHANNEL,
+    HIT,
+    FakeDiscord,
+    FixedClock,
+    volume_alert,
+    volume_figures,
+)
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_bot.tools.stage_alert import stage
@@ -53,6 +60,7 @@ SOON = HIT + timedelta(minutes=5)
 
 def _worker(session_factory, fake: FakeDiscord, *, clock: FixedClock | None = None, **overrides) -> SweepWorker:
     options = {
+        "alert_channel_id": CHANNEL,
         "sweep_seconds": 60,
         "health": HealthTracker("bot"),
         "counters": new_counters(),

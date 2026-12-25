@@ -144,7 +144,8 @@ async def run_bot(settings: BotSettings) -> int:
         health = HealthTracker("bot")
         worker = SweepWorker(
             session_factory,
-            ChannelSender(client, channel, client.user.id),
+            ChannelSender(client, client.user.id),
+            alert_channel_id=settings.alert_channel_id,
             clock=SystemClock(),
             sweep_seconds=settings.sweep_seconds,
             health=health,

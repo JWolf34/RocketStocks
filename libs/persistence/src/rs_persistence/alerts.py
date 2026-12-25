@@ -32,6 +32,7 @@ class AlertDelivery(BaseModel):
     delivery: Delivery
     message_id: int | None = None
     thread_id: int | None = None
+    channel_id: int | None = None  # where it was sent; None until a send has started
 
 
 class PendingAlert(BaseModel):
@@ -45,6 +46,7 @@ class PendingAlert(BaseModel):
     post_attempts: int = 0
     delivery: Delivery = Delivery.PENDING
     sending_at: datetime | None = None
+    channel_id: int | None = None  # where an Alert's last send went; a reply stores none
 
 
 class AlertPost(BaseModel):
@@ -145,6 +147,7 @@ class AlertRepository:
                 post_attempts=row.post_attempts,
                 delivery=Delivery(row.delivery),
                 sending_at=None if row.sending_at is None else row.sending_at.astimezone(UTC),
+                channel_id=row.channel_id,
             )
             for row in (await self._session.scalars(query)).all()
         ]
@@ -156,15 +159,18 @@ class AlertRepository:
         if row is None:
             return None
         return AlertDelivery(
-            delivery=Delivery(row.delivery), message_id=row.message_id, thread_id=row.thread_id
+            delivery=Delivery(row.delivery),
+            message_id=row.message_id,
+            thread_id=row.thread_id,
+            channel_id=row.channel_id,
         )
 
-    async def list_unthreaded(self, posted_since: datetime) -> list[tuple[int, int, str]]:
-        """(id, message id, symbol) of each Alert posted at or after `posted_since` whose
+    async def list_unthreaded(self, posted_since: datetime) -> list[tuple[int, int, str, int | None]]:
+        """(id, message id, symbol, channel id) of each Alert posted at or after `posted_since` whose
         thread was never started, id order. A row posted before messages were stored has
         no message to start one from and is left out."""
         rows = await self._session.execute(
-            select(AlertRow.id, AlertRow.message_id, AlertRow.symbol)
+            select(AlertRow.id, AlertRow.message_id, AlertRow.symbol, AlertRow.channel_id)
             .where(
                 AlertRow.delivery == Delivery.POSTED,
                 AlertRow.reply_to.is_(None),
@@ -174,12 +180,17 @@ class AlertRepository:
             )
             .order_by(AlertRow.id)
         )
-        return [(alert_id, message_id, symbol) for alert_id, message_id, symbol in rows.all()]
+        return [
+            (alert_id, message_id, symbol, channel_id)
+            for alert_id, message_id, symbol, channel_id in rows.all()
+        ]
 
-    async def mark_sending(self, alert_id: int) -> bool:
+    async def mark_sending(self, alert_id: int, channel_id: int | None = None) -> bool:
         """Mark that a send is about to start, so a crash before its record leaves evidence.
-        False when the row is no longer undelivered."""
-        return await cursor.mark_sending(self._session, AlertRow, AlertRow.id == alert_id)
+        `channel_id` is the channel an Alert is being sent to; a reply, sent to a thread, gives
+        none. False when the row is no longer undelivered."""
+        values = {} if channel_id is None else {"channel_id": channel_id}
+        return await cursor.mark_sending(self._session, AlertRow, AlertRow.id == alert_id, **values)
 
     async def mark_posted(
         self, alert_id: int, message_id: int, posted_at: datetime | None = None

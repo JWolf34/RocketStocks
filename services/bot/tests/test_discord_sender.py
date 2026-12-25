@@ -12,6 +12,7 @@ from rs_bot.discord_sender import HISTORY_MARGIN, ChannelSender
 from rs_bot.render import Report, footer_marker, report_marker
 
 BOT_ID = 42
+CHANNEL_ID = 10
 SINCE = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)
 
 
@@ -63,9 +64,10 @@ class _PartialMessage:
         return SimpleNamespace(id=self._message_id)
 
 
-class _Channel(_Where):
-    def __init__(self, history: list[SimpleNamespace] | None = None) -> None:
-        super().__init__(history)
+class _Channel(_Where, discord.TextChannel):
+    def __init__(self, history: list[SimpleNamespace] | None = None, *, channel_id: int = CHANNEL_ID) -> None:
+        _Where.__init__(self, history)
+        self.id = channel_id
         self.thread_error: Exception | None = None
         self.thread_names: list[str] = []
 
@@ -74,15 +76,21 @@ class _Channel(_Where):
 
 
 class _Client:
-    def __init__(self, *threads: _Thread) -> None:
+    """Channels are in the gateway's cache; threads are fetched."""
+
+    def __init__(self, channels: list[_Channel], threads: list[_Thread]) -> None:
+        self._channels = {c.id: c for c in channels}
         self._threads = {t.id: t for t in threads}
+
+    def get_channel(self, channel_id: int):
+        return self._channels.get(channel_id)
 
     async def fetch_channel(self, channel_id: int):
         return self._threads[channel_id]
 
 
-def _sender(channel: _Channel, *threads: _Thread) -> ChannelSender:
-    return ChannelSender(_Client(*threads), channel, BOT_ID)  # type: ignore[arg-type]
+def _sender(channel: _Channel, *threads: _Thread, others: tuple[_Channel, ...] = ()) -> ChannelSender:
+    return ChannelSender(_Client([channel, *others], list(threads)), BOT_ID)  # type: ignore[arg-type]
 
 
 def _http_error(code: int) -> discord.HTTPException:
@@ -93,7 +101,7 @@ async def test_an_alert_is_sent_to_the_channel_with_the_row_id_as_its_nonce():
     channel = _Channel()
     embed = _embed(7)
 
-    message_id = await _sender(channel).send_alert(embed, nonce=7)
+    message_id = await _sender(channel).send_alert(embed, channel_id=CHANNEL_ID, nonce=7)
 
     assert message_id == 901
     (sent,) = channel.sent
@@ -106,13 +114,32 @@ async def test_an_alert_is_sent_to_the_channel_with_the_row_id_as_its_nonce():
 async def test_an_alert_names_its_roles_and_allows_exactly_those_mentions():
     channel = _Channel()
 
-    await _sender(channel).send_alert(_embed(7), nonce=7, role_ids=[111, 222])
+    await _sender(channel).send_alert(_embed(7), channel_id=CHANNEL_ID, nonce=7, role_ids=[111, 222])
 
     (sent,) = channel.sent
     assert sent["content"] == "<@&111> <@&222>"
     allowed = sent["allowed_mentions"]
     assert [role.id for role in allowed.roles] == [111, 222]
     assert (allowed.everyone, allowed.users, allowed.replied_user) == (False, False, False)
+
+
+async def test_what_concerns_an_alerts_message_goes_to_the_channel_named_for_it():
+    first = _Channel([_message(4, 7)])
+    second = _Channel(channel_id=CHANNEL_ID + 1)
+    sender = _sender(first, others=(second,))
+
+    await sender.send_alert(_embed(7), channel_id=second.id, nonce=7)
+    await sender.open_thread(321, "GME alert #7", channel_id=second.id)
+
+    assert (len(first.sent), len(second.sent)) == (0, 1)
+    assert (first.thread_names, second.thread_names) == ([], ["GME alert #7"])
+    assert await sender.find_alert(7, SINCE, channel_id=second.id) is None
+    assert await sender.find_alert(7, SINCE, channel_id=first.id) == 4
+
+
+async def test_a_channel_that_is_not_a_text_channel_is_refused():
+    with pytest.raises(TypeError):
+        await _sender(_Channel(), _Thread(555)).send_alert(_embed(7), channel_id=555, nonce=7)
 
 
 async def test_a_reply_is_sent_to_the_thread_with_the_nonce_and_no_mentions_allowed():
@@ -129,7 +156,7 @@ async def test_a_reply_is_sent_to_the_thread_with_the_nonce_and_no_mentions_allo
 async def test_history_is_read_from_a_margin_before_the_first_send():
     channel = _Channel()
 
-    await _sender(channel).find_alert(7, SINCE)
+    await _sender(channel).find_alert(7, SINCE, channel_id=CHANNEL_ID)
 
     assert channel.history_calls == [{"limit": None, "after": SINCE - HISTORY_MARGIN}]
     assert HISTORY_MARGIN > timedelta(0)
@@ -145,8 +172,8 @@ async def test_the_row_is_found_by_the_bots_own_message_naming_it():
         ]
     )
 
-    assert await _sender(channel).find_alert(7, SINCE) == 4
-    assert await _sender(channel).find_alert(9, SINCE) is None
+    assert await _sender(channel).find_alert(7, SINCE, channel_id=CHANNEL_ID) == 4
+    assert await _sender(channel).find_alert(9, SINCE, channel_id=CHANNEL_ID) is None
 
 
 async def test_a_reply_is_looked_for_in_its_thread_not_the_channel():
@@ -162,13 +189,13 @@ async def test_a_history_that_cannot_be_read_raises_rather_than_saying_not_found
     channel.history_error = ConnectionError("down")
 
     with pytest.raises(ConnectionError):
-        await _sender(channel).find_alert(7, SINCE)
+        await _sender(channel).find_alert(7, SINCE, channel_id=CHANNEL_ID)
 
 
 async def test_a_thread_is_started_from_the_alerts_message():
     channel = _Channel()
 
-    thread_id = await _sender(channel).open_thread(321, "GME alert #7")
+    thread_id = await _sender(channel).open_thread(321, "GME alert #7", channel_id=CHANNEL_ID)
 
     assert thread_id == 321
     assert channel.thread_names == ["GME alert #7"]
@@ -178,7 +205,7 @@ async def test_a_message_that_already_has_a_thread_gives_that_thread():
     channel = _Channel()
     channel.thread_error = _http_error(160004)
 
-    assert await _sender(channel, _Thread(321)).open_thread(321, "GME alert #7") == 321
+    assert await _sender(channel, _Thread(321)).open_thread(321, "GME alert #7", channel_id=CHANNEL_ID) == 321
 
 
 async def test_any_other_refusal_to_start_a_thread_is_raised():
@@ -186,7 +213,7 @@ async def test_any_other_refusal_to_start_a_thread_is_raised():
     channel.thread_error = _http_error(50013)  # missing permissions
 
     with pytest.raises(discord.HTTPException):
-        await _sender(channel).open_thread(321, "GME alert #7")
+        await _sender(channel).open_thread(321, "GME alert #7", channel_id=CHANNEL_ID)
 
 
 async def test_a_report_is_sent_to_the_thread_with_its_image_a_text_nonce_and_no_mentions():
