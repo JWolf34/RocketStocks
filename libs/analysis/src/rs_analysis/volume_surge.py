@@ -16,7 +16,7 @@ import math
 from bisect import bisect_left
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from enum import StrEnum
 from statistics import median
 
@@ -40,6 +40,11 @@ RULE_VERSION = "1"
 
 VOLUME_MULTIPLE = 3.0
 MOVE_MULTIPLE = 2.0
+# What a stock needs to be eligible, a last price and a normal dollar volume a day, and how long
+# after the open its readings start being judged. Changing one bumps RULE_VERSION.
+MIN_PRICE = 1.0
+MIN_DOLLAR_VOLUME = 1_000_000.0
+START_AFTER_OPEN = timedelta(minutes=30)
 
 
 class SubRule(StrEnum):
@@ -61,8 +66,8 @@ class PriceMissing(StrEnum):
 class Floors:
     """What a stock needs to be eligible: a last price, and a normal dollar volume a day."""
 
-    min_price: float = 1.0
-    min_dollar_volume: float = 1_000_000.0
+    min_price: float = MIN_PRICE
+    min_dollar_volume: float = MIN_DOLLAR_VOLUME
 
 
 @dataclass(frozen=True)
@@ -84,7 +89,7 @@ class VolumeNormal:
 
 
 class VolumeInputs(BaseModel):
-    """What a hit was judged on, the settings in force included. The price comparison's
+    """What a hit was judged on, the floors in force included. The price comparison's
     values are None, and `price_missing` says why, when it could not be made."""
 
     model_config = ConfigDict(frozen=True)

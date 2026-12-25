@@ -3,7 +3,7 @@ is followed by bigger moves than the same stocks ordinarily make.
 
     python -m rs_ingest.tools.volume_launch_test [--hits-only]
 
-It reads RS_DB_URL and the Volume surge variables, writes nothing (its transactions are
+It reads RS_DB_URL, writes nothing (its transactions are
 read-only) and prints counts and shares only, no stock, so its output can be pasted anywhere.
 The rule is replayed once over every stored reading, live and backfilled.
 
@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 from statistics import fmean, median
 
 from pydantic import ValidationError
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.intraday import VOLUME_CURVE
@@ -48,7 +49,6 @@ from rs_domain import (
 )
 from rs_ingest.measured_triggers import volume_surge_measured
 from rs_ingest.outcomes import discover_cases, measure_cases
-from rs_ingest.settings import VolumeSurgeVariables
 from rs_ingest.volume_replay import replayed_chunks
 from rs_ingest.volume_surge import VolumeDetector, VolumeSurgeSettings
 from rs_persistence import IntradayRepository, build_engine, build_session_factory
@@ -63,7 +63,9 @@ NEXT_MARK = timedelta(minutes=INTRADAY_POLL_MINUTES)
 KIND_NAMES = {VolumeKind.VOLUME_ONLY: "volume only", VolumeKind.PRICE_MOVE: "price move"}
 
 
-class Variables(VolumeSurgeVariables):
+class Variables(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
     rs_db_url: str
 
 
@@ -331,7 +333,7 @@ async def _run(variables: Variables, hits_only: bool) -> str:
             build_session_factory(engine.execution_options(postgresql_readonly=True)),
             ExchangeCalendar(),
             SystemClock(),
-            VolumeSurgeSettings.of(variables),
+            VolumeSurgeSettings(),
             VOLUME_CURVE,
             hits_only=hits_only,
         )

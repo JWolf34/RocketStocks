@@ -8,7 +8,7 @@ never at registration, so a job picks up the client rebuilt after a re-login.
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import time, timedelta
+from datetime import timedelta
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -78,9 +78,6 @@ class Dependencies:
     trip_token_gate: Callable[[str], Awaitable[None]]
     # Where each source's failures and recoveries become Ops pings.
     health: HealthTracker
-    # Central clock time after the evening starts that the daily bars pass stops at, before the
-    # morning pass starts at 07:00 ET.
-    daily_bars_stop_at: time = BARS_STOP_AT
     # The Outcomes and Track record run, given the database URL; tests replace it.
     run_outcomes: Callable[[str], Awaitable[None]] = run_outcomes_subprocess
     volume_surge: VolumeSurgeSettings = field(default_factory=VolumeSurgeSettings)
@@ -94,7 +91,7 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
         chain_tally = SweepTally(unit="chains")
         bar_tally = SweepTally(unit="bar requests")
         session = last_evening_session(deps.calendar, deps.clock.now())
-        stop_at = bars_stop_time(evening_start(session), deps.daily_bars_stop_at)
+        stop_at = bars_stop_time(evening_start(session))
 
         async def chains() -> None:
             await sweep_evening_chains(
@@ -276,9 +273,7 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
     async def popularity_poll() -> None:
         # The hold ping rides here: this job runs all day and needs no Schwab, so a signed-out
         # Schwab or an evening with no bars pass does not keep the ping back.
-        await ping_unsettled_holds(
-            deps.session_factory, deps.calendar, deps.clock.now(), deps.daily_bars_stop_at
-        )
+        await ping_unsettled_holds(deps.session_factory, deps.calendar, deps.clock.now(), BARS_STOP_AT)
         await poll.run()
 
     # Runs at startup too: a restart mid-boundary finishes that boundary's alerts.

@@ -40,17 +40,17 @@ The Report gains today's price and volume while the market is open, and an optio
 - A stock's normal for a full day is the Report's: the median of the 60 sessions before today, at least 20.
 - Its normal by a given time is that, times the share of a day's volume the market has usually traded by then. The curve is indexed by the share of the session elapsed so that half days work. One curve judges every stock; a second is only shown in Reports on small stocks.
 - The probe measured the curves on 180 sessions, 2026-04-07 to 2026-12-22, from scaled five-minute volume. They apply to live quotes and to scaled readings alike. Their last point is the whole day, so the step from the second-last mark to the close is big: the closing auction. Between two marks a curve is a straight line.
-- Judging, ranking, the replay and the launch test use the curve of stocks trading $1M a day or more (53,039 stock-days of 300 stocks), whatever the stock's size and whatever the dollar volume setting says.
+- Judging, ranking, the replay and the launch test use the curve of stocks trading $1M a day or more (53,039 stock-days of 300 stocks), whatever the stock's size and whatever the dollar volume floor is.
 - A Report's volume line on a stock under $1M a day (normal full-day volume times the last close before the session) uses that size's own curve (15,772 stock-days of 100 stocks), since on the shared one its volume would read about 45% high.
 - One curve by size is not exact: stocks of $1M to $10M a day trade earlier than it says and larger ones later, so the 3x rule acts like about 2.5x for the first and about 3.3x above. This is looked at again when the curve is measured from live readings (#244).
 - Limits of the scaling: the live comparison covers 60 stocks on one afternoon (12:21 to 15:21 ET, 2026-12-23) and no morning. A single stock's scaled volume is an estimate: in 91% of the cases compared it was within 25% of the live quote.
 - Live readings replace the scaled ones in the 30-day ranking as they build up, and the curve is measured again from live readings (#244).
 
 ### The Trigger
-- Eligible: a company's shares (class shares and depositary shares included; ETFs, warrants, rights, units, preferreds and notes excluded, by the Universe's flag and listed name), a last price of at least $1, and a normal of at least $1M traded a day. The two amounts are settings, and each hit stores the values it was judged on.
+- Eligible: a company's shares (class shares and depositary shares included; ETFs, warrants, rights, units, preferreds and notes excluded, by the Universe's flag and listed name), a last price of at least $1, and a normal of at least $1M traded a day. The two amounts are constants of the rule, so changing one bumps its version, and each hit stores the values it was judged on.
 - **Unusual volume** fires at 3x the stock's normal for the time of day or more.
 - **Price move** fires when Unusual volume does and the move since the previous close, less SPY's, is at least 2x the stock's typical daily move as Outcomes define it. Price alone never fires.
-- It judges readings from 30 minutes after the open to the close. The start is a setting.
+- It judges readings from 30 minutes after the open to the close. The start is a constant of the rule, so changing it bumps its version.
 - 3x and 2x are starting values. They are settled after launch, on the replay, by how many stocks hit and before the launch test's result is looked at, never by Outcomes, so the test below stays honest.
 - Missing or old quotes, too little history, a suspected split and a backfilled reading with no scale factor never fire. With no typical move or no SPY reading, Unusual volume can still fire, and the price comparison is labelled missing.
 - A split is suspected, at any ratio, when a reading's previous close is more than 2% from the stored close of the same session, since the two are then on different bases. With that session's bar not stored, the latest stored close stands in and the two must be more than 20% apart. A reading without a previous close is not judged. The Report's line on today's volume follows the same rule.

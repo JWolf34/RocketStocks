@@ -25,10 +25,6 @@ class BotSettings(BaseSettings):
     # Who may run /setup schwab (besides the guild owner) and gets token-expiry DMs;
     # unset, only the guild owner may and the DMs go to the application's owner.
     admin_user_id: int | None = Field(None, validation_alias="RS_BOT_ADMIN_USER_ID")
-    # Bounds only the lost-NOTIFY tail - 20% of one bar.
-    sweep_seconds: float = Field(60.0, validation_alias="RS_BOT_SWEEP_SECONDS")
-    # Failed sends allowed per alert before it is abandoned and ops is told.
-    post_max_attempts: int = Field(5, ge=1, validation_alias="RS_BOT_POST_MAX_ATTEMPTS")
     # Prometheus side-port: compose publishes it 127.0.0.1-only.
     metrics_port: int = Field(9091, validation_alias="RS_BOT_METRICS_PORT")
     # The alert NOTIFY channel is intentionally NOT here: it is a fixed wire

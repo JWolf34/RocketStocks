@@ -15,6 +15,7 @@ import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from typing import Any, cast
 
 import httpx
@@ -75,8 +76,8 @@ def captured_ops_pings() -> Iterator[list[str]]:
         OpsSettings(
             _env_file=None,
             rs_ops_webhook_url=SecretStr("https://discord.test/api/webhooks/1/secret"),
-            rs_ops_dedup_window_seconds=0.0,
         ),
+        dedup_window=timedelta(0),
         transport=httpx.MockTransport(handler),
     )
     try:

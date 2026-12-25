@@ -22,8 +22,7 @@ CHAIN_DEADLINE_AT = time(19, 0)
 # 06:00 and 07:00 and hold until the open).
 MORNING_STARTS_AT = time(7, 0)
 # The daily bars pass stops at the first 03:00 Central after the evening it belongs to starts
-# (04:00 ET), three hours before the morning pass begins. The clock time is a setting
-# (RS_INGEST_DAILY_BARS_STOP_AT); the zone is fixed.
+# (04:00 ET), three hours before the morning pass begins.
 BARS_STOP_ZONE = ZoneInfo("America/Chicago")
 BARS_STOP_AT = time(3, 0)
 # A session's candle is trusted this long after the close; the bars pass starts once the evening's

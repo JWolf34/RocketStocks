@@ -1,5 +1,3 @@
-from datetime import time
-
 import pytest
 from pydantic import ValidationError
 
@@ -24,40 +22,22 @@ def test_defaults(monkeypatch):
     assert settings.rs_db_url == REQUIRED["RS_DB_URL"]
 
 
-def test_supervision_defaults_and_env_overrides(monkeypatch):
+def test_schwab_calls_per_minute_default_and_override(monkeypatch):
+    _set_required(monkeypatch)
+    assert IngestSettings(_env_file=None).schwab_calls_per_minute == 120
+    monkeypatch.setenv("RS_INGEST_SCHWAB_CALLS_PER_MINUTE", "60")
+    assert IngestSettings(_env_file=None).schwab_calls_per_minute == 60
+
+
+def test_volume_surge_posting_defaults_and_env_overrides(monkeypatch):
     _set_required(monkeypatch)
     settings = IngestSettings(_env_file=None)
-    assert settings.token_poll_seconds == 60.0
-    assert settings.schwab_calls_per_minute == 120
-    assert settings.shutdown_grace_seconds == 30.0
-
-    monkeypatch.setenv("RS_INGEST_SHUTDOWN_GRACE_SECONDS", "10")
-    settings = IngestSettings(_env_file=None)
-    assert settings.shutdown_grace_seconds == 10.0
-
-
-def test_daily_bars_stop_time_defaults_to_3am_and_reads_the_environment(monkeypatch):
-    _set_required(monkeypatch)
-    assert IngestSettings(_env_file=None).daily_bars_stop_at == time(3, 0)
-
-    monkeypatch.setenv("RS_INGEST_DAILY_BARS_STOP_AT", "04:30")
-    assert IngestSettings(_env_file=None).daily_bars_stop_at == time(4, 30)
-
-
-def test_volume_surge_defaults_and_env_overrides(monkeypatch):
-    _set_required(monkeypatch)
-    settings = IngestSettings(_env_file=None)
-    assert settings.volume_surge_min_price == 1.0
-    assert settings.volume_surge_min_dollar_volume == 1_000_000.0
-    assert settings.volume_surge_start_minutes == 30
     assert settings.volume_surge_posting is False
     assert settings.volume_surge_volume_only_posting is True
 
-    monkeypatch.setenv("RS_INGEST_VOLUME_SURGE_START_MINUTES", "15")
     monkeypatch.setenv("RS_INGEST_VOLUME_SURGE_POSTING", "true")
     monkeypatch.setenv("RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING", "false")
     settings = IngestSettings(_env_file=None)
-    assert settings.volume_surge_start_minutes == 15
     assert settings.volume_surge_posting is True
     assert settings.volume_surge_volume_only_posting is False
 

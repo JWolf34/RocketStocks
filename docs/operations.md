@@ -55,9 +55,6 @@ These need setting:
 - `RS_EDGAR_USER_AGENT`: required by ingest, for example `RocketStocks you@example.com`.
 - `RS_DB_PASSWORD_SERVE`, `RS_SERVE_API_KEY` and `RS_SERVE_BIND`: serve's database password, API key and address (see "The read API (serve)").
 
-Optional tunables you may touch during the rehearsals: `RS_BOT_POST_MAX_ATTEMPTS` (default 5), `RS_BOT_SWEEP_SECONDS` (60), `RS_INGEST_AUTH_POLL_SECONDS` (15), `RS_INGEST_TOKEN_POLL_SECONDS` (60).
-Compose passes each one through only when it is set as a stack variable.
-
 ## Make a release
 
 A release is made by pushing a version tag from a development checkout.
@@ -366,7 +363,7 @@ docker exec -it rocketstocks-v2-ingest-1 python -m rs_ingest.tools.login --manua
 In Portainer instead: Containers, `rocketstocks-v2-ingest-1`, Console, "Connect", then `python -m rs_ingest.tools.login --manual`.
 If ingest is not running, use `rs_run ingest -it "$(rs_image)" python -m rs_ingest.tools.login --manual`.
 On a development machine with a browser, `.venv/bin/python -m rs_ingest.tools.login` opens the sign-in itself; it needs `SCHWAB_API_KEY`, `SCHWAB_API_SECRET`, `RS_EDGAR_USER_AGENT` and a superuser or ingest `RS_DB_URL` in the environment.
-Ingest notices the new token on its next token poll (`RS_INGEST_TOKEN_POLL_SECONDS`): it resumes Schwab jobs when the stored token's database timestamp is newer than when they were paused.
+Ingest notices the new token on its next token poll, within 60 seconds: it resumes Schwab jobs when the stored token's database timestamp is newer than when they were paused.
 
 The Schwab refresh token lives seven days.
 The bot DMs you at 24 hours and 6 hours before it expires; re-run `/setup schwab` then.
@@ -604,22 +601,21 @@ Then do the same with a Report in flight, within an hour of staging the Alert ab
 
 ### A failed-to-post Alert
 
-The bot abandons an Alert or reply after `RS_BOT_POST_MAX_ATTEMPTS` (default 5) failed sends.
+The bot abandons an Alert or reply after 5 failed sends.
 It sends an Ops ping for it unless Discord itself is already reported failing, because then the `Discord is failing` ping is the one cause and the queued Alerts add none of their own.
-Such a row has `delivery` of `pending` or `sending` and `post_attempts >= RS_BOT_POST_MAX_ATTEMPTS`.
+Such a row has `delivery` of `pending` or `sending` and `post_attempts >= 5`.
 
 Find them:
 ```
 psql -c "SELECT id, symbol, reply_to, delivery, triggered_at, post_attempts FROM alerts WHERE delivery IN ('pending', 'sending') AND post_attempts >= 5 ORDER BY id"
 ```
-(use your configured `RS_BOT_POST_MAX_ATTEMPTS` instead of 5.)
 
 Fix the cause first (channel permission, Discord outage, an oversized field), then re-queue by resetting the counter:
 ```
 psql -c "UPDATE alerts SET post_attempts = 0 WHERE id = <id>"
 ```
 To re-queue every abandoned row at once, drop the `id` filter and use the same `delivery IN ('pending', 'sending') AND post_attempts >= 5` condition.
-The bot's next sweep (within `RS_BOT_SWEEP_SECONDS`, 60 by default) picks it up.
+The bot's next sweep, within 60 seconds, picks it up.
 A row marked `sending` is looked up in the channel's (or its thread's) history first, so re-queuing never posts a second copy of a message that did get out.
 
 An Alert or reply whose hit time is more than an hour old when the bot picks it up is recorded with `delivery` of `stale` and is not posted.
@@ -640,21 +636,19 @@ psql -c "SELECT id, symbol, reply_to, sending_at FROM alerts WHERE delivery = 's
 
 Every Alert posted gets one Report in its thread, tracked in `report_delivery` with one row per Alert.
 The bot sends Reports only after every waiting Alert and reply, and waits for the thread to exist.
-It gives a Report up when it is still unposted an hour after the Trigger hit (`delivery` of `stale`), or after `RS_BOT_POST_MAX_ATTEMPTS` failed attempts (`delivery` stays `pending` or `sending`), and sends one Ops ping unless Discord is already reported failing.
+It gives a Report up when it is still unposted an hour after the Trigger hit (`delivery` of `stale`), or after 5 failed attempts (`delivery` stays `pending` or `sending`), and sends one Ops ping unless Discord is already reported failing.
 The Alert itself is not affected.
 
 Find them:
 ```
 psql -c "SELECT r.alert_id, a.symbol, a.triggered_at, r.delivery, r.post_attempts FROM report_delivery r JOIN alerts a ON a.id = r.alert_id WHERE r.delivery = 'stale' OR (r.delivery IN ('pending', 'sending') AND r.post_attempts >= 5) ORDER BY r.alert_id"
 ```
-(use your configured `RS_BOT_POST_MAX_ATTEMPTS` instead of 5.)
-
 Fix the cause first (the bot log names it), then re-queue within an hour of `triggered_at`:
 ```
 psql -c "UPDATE report_delivery SET delivery = CASE WHEN sending_at IS NULL THEN 'pending' ELSE 'sending' END::alert_delivery, post_attempts = 0 WHERE alert_id = <id>"
 ```
 A row that was ever sent goes back to `sending`, so the bot looks for it in the thread first and never posts it twice.
-After the hour a re-queued Report is given up again; its ping is left out if the last one for it was under `RS_OPS_DEDUP_WINDOW_SECONDS` (15 minutes) ago.
+After the hour a re-queued Report is given up again; its ping is left out if the last one for it was under 15 minutes ago.
 
 ### What posts and why
 
@@ -819,7 +813,7 @@ On the day itself, Alerts that Volume surge posted earlier still count against t
 An Alert stored but not yet sent by the bot still posts, within an hour of its hit.
 
 The normal volume by a time of day comes from the curve in the code (`VOLUME_CURVE` in `rs_analysis/intraday.py`, see "The volume probe").
-Every hit is judged on that one curve, whatever the stock's size and the dollar volume setting; a Report's line on a stock under $1M a day uses a second one (`SMALL_STOCK_VOLUME_CURVE`).
+Every hit is judged on that one curve, whatever the stock's size and the dollar volume floor; a Report's line on a stock under $1M a day uses a second one (`SMALL_STOCK_VOLUME_CURVE`).
 
 To launch, in this order:
 
@@ -831,8 +825,8 @@ To launch, in this order:
 
 Volume surge launches before its launch test and is tuned afterwards (see "Volume surge Track records and the launch test").
 
-The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30), `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing the stack variable of one, update the stack.
-The multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move) are not settings.
+The settings are `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing the stack variable of one, update the stack.
+The rest of the rule is not a setting: a last price of at least $1, a normal of at least $1,000,000 traded a day, judging from 30 minutes after the open, and the multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move).
 
 `strength` ranks a hit against the rule replayed over the readings, live and backfilled, of the 30 days before.
 A day counts when SPY has a reading at half of its 15-minute marks or more.
@@ -851,7 +845,7 @@ It keeps one Track record for volume only and one for volume with a price move (
 A case's kind is that of the hit whose Alert posted, or of the day's first hit when none did.
 A reply never times a case: a hit announced only as a reply on the other Trigger's Alert leaves the case at the day's first hit.
 Each row also holds the rest of the day: from the first reading after the case to that day's last, less SPY's (`rest_of_day_cases`, `rest_of_day_median_excess`, `rest_of_day_share_beating`).
-The job judges by the price, dollar volume and start settings above, so a changed one reaches the Track record at the next run.
+The job judges by the same price and dollar volume floors and start time as the daemon.
 The two posting settings do not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so they can change those: with volume only withheld, a later price move that posts makes it a price-move case.
 A Volume surge Alert shows the Track record of its own kind with the rest-of-day line, and a Report shows each kind that has fired on the stock.
 
@@ -1047,7 +1041,7 @@ Each symbol is fetched, written and committed on its own, so no write decompress
 Schwab's spelling of a Universe symbol is one function, `schwab_symbol` in `libs/sources/src/rs_sources/schwab/symbols.py`, used by both the chains and the bars: class shares are slashed (`BRK.B` is asked as `BRK/B`), and bars are always stored under the Universe's own symbol.
 A symbol Schwab cannot price is recorded in `unpriced_symbol` with the spelling it was asked under and is left alone for a week, unless that spelling has changed since, in which case the next run asks again.
 
-The pass stops itself at the first `RS_INGEST_DAILY_BARS_STOP_AT` (default 03:00 America/Chicago, 04:00 ET) after its evening starts, three hours before the morning pass starts at 07:00 ET, and logs `stop time ... reached with N of M symbols left`.
+The pass stops itself at the first 03:00 America/Chicago (04:00 ET) after its evening starts, three hours before the morning pass starts at 07:00 ET, and logs `stop time ... reached with N of M symbols left`.
 The next evening's run skips every symbol that is already current and resumes with the rest, so the first seed takes as many nights as the Universe needs at the shared call rate (about 108 minutes per 13,000 calls at 120 a minute, and the chains go first).
 A run that starts after that stop time (a restart the next day) skips the bars and leaves them to the next evening.
 The sweep's timeout is 13 hours, a backstop just past the bars' stop time and the Outcomes after it.
@@ -1247,7 +1241,7 @@ One-time, before the night:
 2. Have a Universe stored: the chains read the latest one and fetch nothing without it.
    Either wait for one evening's `universe_snapshot` or take it by hand (see "The Universe snapshot") and confirm `psql -c "SELECT snapshot_date, count(*) FROM universe_listing WHERE optionable GROUP BY 1 ORDER BY 1 DESC LIMIT 1"` shows about 5,500.
 3. Set the disk alarm and note `df` (see "Disk space").
-4. Check the stack's variables: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` unset or 120, and `RS_INGEST_DAILY_BARS_STOP_AT` unset or 03:00.
+4. Check the stack's variables: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` unset or 120.
 
 The evening (a trading day; a restart during the evening resumes, so the night survives one):
 
@@ -1283,7 +1277,7 @@ If a pass was missed (the stack down, a dead token past the deadline), its under
   Each record carries `service` and a `correlation_id`.
 - Metrics are on `127.0.0.1:9090` (ingest), `127.0.0.1:9091` (bot) and `127.0.0.1:9092` (serve).
 - Health: `docker ps`, or the stack's page in Portainer.
-  Ingest's check reads the loop heartbeat from its metrics, so a hung loop turns it unhealthy; `RS_INGEST_HEALTH_MAX_AGE_SECONDS` sets the limit.
+  Ingest's check reads the loop heartbeat from its metrics, so a loop that has not ticked for 120 seconds turns it unhealthy.
   The bot's check probes its metrics port.
   Serve's check calls `/health`, which fails when the database does not answer.
 
@@ -1326,7 +1320,7 @@ Which pings to expect, by cause:
   It is sent only when Discord is not already reported failing.
 - `Alert #<id> ... may or may not have posted ...`: the history check above could not be read.
 - `The Report for Alert #<id> <stock> was given up: ...`: see "A given-up Report".
-- `Paper fill #<id> <stock> was not posted: ...`: the bot tried `RS_BOT_POST_MAX_ATTEMPTS` times, or could not read the channel's history for an hour.
+- `Paper fill #<id> <stock> was not posted: ...`: the bot tried 5 times, or could not read the channel's history for an hour.
   The trade itself is filled.
   Check the bot's permissions in the paper trading channel (see "The paper trading channel").
 - `Paper trading: <stock> has been on hold since <day> ...`: see "Splits and holds".
