@@ -22,8 +22,7 @@ CHAIN_DEADLINE_AT = time(19, 0)
 # 06:00 and 07:00 and hold until the open).
 MORNING_STARTS_AT = time(7, 0)
 # The daily bars pass stops at the first 03:00 Central after the evening it belongs to starts
-# (04:00 ET), three hours before the morning pass begins. The clock time is a setting
-# (RS_INGEST_DAILY_BARS_STOP_AT); the zone is fixed.
+# (04:00 ET), three hours before the morning pass begins.
 BARS_STOP_ZONE = ZoneInfo("America/Chicago")
 BARS_STOP_AT = time(3, 0)
 # A session's candle is trusted this long after the close; the bars pass starts once the evening's
@@ -81,9 +80,9 @@ def morning_slot(calendar: TradingCalendar, now: datetime) -> tuple[date, dateti
     raise RuntimeError(f"no session morning has started in the {SESSION_SEARCH.days} days before {today}")
 
 
-def bars_stop_time(now: datetime, at: time = BARS_STOP_AT) -> datetime:
-    """The next `at` Central after `now`: when the daily bars pass begun at `now` stops."""
-    today = datetime.combine(now.astimezone(BARS_STOP_ZONE).date(), at, tzinfo=BARS_STOP_ZONE)
+def bars_stop_time(now: datetime) -> datetime:
+    """The next BARS_STOP_AT Central after `now`: when the daily bars pass begun at `now` stops."""
+    today = datetime.combine(now.astimezone(BARS_STOP_ZONE).date(), BARS_STOP_AT, tzinfo=BARS_STOP_ZONE)
     return today if today > now else today + timedelta(days=1)
 
 

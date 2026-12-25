@@ -42,7 +42,7 @@ from rs_ingest.daily_bars import (
     triggered_tickers,
 )
 from rs_ingest.rate_limit import RateLimiter
-from rs_ingest.sessions import BARS_STOP_AT, bars_stop_time
+from rs_ingest.sessions import bars_stop_time
 from rs_ingest.splits import ping_unsettled_holds
 from rs_persistence import (
     CandidateRepository,
@@ -1459,7 +1459,7 @@ async def test_a_hold_two_evenings_did_not_settle_pings_once(session_factory, no
         (_at(date(2026, 10, 23), 4), 1),
         (_at(date(2026, 10, 26), 19), 1),
     ):
-        await ping_unsettled_holds(session_factory, CALENDAR, now, BARS_STOP_AT)
+        await ping_unsettled_holds(session_factory, CALENDAR, now)
         assert len(notices) == pinged
 
     assert "AAA" in notices[0]

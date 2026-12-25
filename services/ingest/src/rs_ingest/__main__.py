@@ -7,11 +7,13 @@ exiting; every other job keeps running and the token is picked up once a
 re-login writes it.
 """
 
+import argparse
 import asyncio
 import contextlib
 import logging
 import signal
 import sys
+from collections.abc import Sequence
 
 import httpx
 from pydantic import ValidationError
@@ -19,7 +21,12 @@ from pydantic import ValidationError
 from rs_domain import SystemClock
 from rs_ingest.auth_handler import AuthRequestHandler
 from rs_ingest.cron import CronTable
-from rs_ingest.daemon import Daemon, TokenGate
+from rs_ingest.daemon import (
+    SHUTDOWN_GRACE_SECONDS,
+    TOKEN_POLL_SECONDS,
+    Daemon,
+    TokenGate,
+)
 from rs_ingest.jobs import Dependencies, register_jobs
 from rs_ingest.metrics import DaemonMetrics
 from rs_ingest.monitored import MonitoredBatchQuotes
@@ -49,7 +56,9 @@ from rs_sources.schwab import SchwabMarketData, SchwabOAuth
 logger = logging.getLogger(__name__)
 
 
-async def run_daemon(settings: IngestSettings) -> int:
+async def run_daemon(
+    settings: IngestSettings, *, token_poll_seconds: float, shutdown_grace_seconds: float
+) -> int:
     install_excepthooks()  # the asyncio half - needs asyncio.run()'s loop
     clock = SystemClock()
     configure_ops(clock=clock)
@@ -82,7 +91,6 @@ async def run_daemon(settings: IngestSettings) -> int:
                 edgar_user_agent=settings.rs_edgar_user_agent,
                 trip_token_gate=gate.trip,
                 health=health,
-                daily_bars_stop_at=settings.daily_bars_stop_at,
                 volume_surge=VolumeSurgeSettings.of(settings),
             ),
         )
@@ -92,8 +100,8 @@ async def run_daemon(settings: IngestSettings) -> int:
             clock,
             metrics,
             health=health,
-            token_poll_seconds=settings.token_poll_seconds,
-            shutdown_grace_seconds=settings.shutdown_grace_seconds,
+            token_poll_seconds=token_poll_seconds,
+            shutdown_grace_seconds=shutdown_grace_seconds,
             # A refresh scheduled near shutdown must not be lost.
             finalizers=[token_store.drain, http.aclose],
         )
@@ -120,7 +128,6 @@ async def run_daemon(settings: IngestSettings) -> int:
             clock,
             token_renewed,
             conninfo=psycopg_conninfo(settings.rs_db_url),
-            poll_seconds=settings.auth_poll_seconds,
         )
         handler_tasks.append(asyncio.create_task(auth_handler.run(), name="schwab-auth"))
         trade_handler = PaperTradeHandler(
@@ -152,7 +159,12 @@ async def run_daemon(settings: IngestSettings) -> int:
         await engine.dispose()
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="rs_ingest", description="Run the ingest daemon.")
+    # Shortened only by the test that runs the daemon as a process; a deployment passes neither.
+    parser.add_argument("--token-poll-seconds", type=float, default=TOKEN_POLL_SECONDS)
+    parser.add_argument("--shutdown-grace-seconds", type=float, default=SHUTDOWN_GRACE_SECONDS)
+    arguments = parser.parse_args(argv)
     configure_logging("ingest")
     log_version()
     install_excepthooks()  # sys/threading; the asyncio half joins in run_daemon
@@ -161,7 +173,13 @@ def main() -> int:
     except ValidationError as exc:
         logger.error("invalid configuration: %s", exc)
         return 1
-    return asyncio.run(run_daemon(settings))
+    return asyncio.run(
+        run_daemon(
+            settings,
+            token_poll_seconds=arguments.token_poll_seconds,
+            shutdown_grace_seconds=arguments.shutdown_grace_seconds,
+        )
+    )
 
 
 if __name__ == "__main__":
