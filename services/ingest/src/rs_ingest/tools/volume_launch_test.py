@@ -190,8 +190,9 @@ def _multiples_table(replayed: Replayed, start: timedelta) -> list[str]:
 
 
 async def _starts_table(session_factory: async_sessionmaker[AsyncSession], replayed: Replayed) -> list[str]:
+    early_start, rule_start = (start // timedelta(minutes=1) for start in STARTS)
     lines = [
-        "Judging from 15 or 30 minutes after the open, at the rule's values. 'held' is the share of",
+        f"Judging from {early_start} or {rule_start} minutes after the open, at the rule's values. 'held' is the share of",
         "the first judged reading's hits that still hit at the next one, of those with that reading;",
         "a price move has held only while it is still one. 'any move' is as above.",
         f"  {'start':<8}{'kind':<14}{'a session':>16}{'held 15 min later':>24}",
