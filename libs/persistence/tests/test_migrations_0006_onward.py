@@ -1122,3 +1122,25 @@ def test_0034_keys_track_records_by_kind_and_its_downgrade_drops_the_kinds(scrat
         command.upgrade(config, "head")
     finally:
         engine.dispose()
+
+
+def test_0043_adds_the_channel_an_alert_was_sent_to(scratch_url):
+    config = migration_config(scratch_url)
+    engine = create_engine(scratch_url)
+    try:
+        command.upgrade(config, "0042")
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO alerts (symbol, trigger, triggered_at, payload) VALUES ('AAA', 't', now(), '{}')")
+            )
+
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT symbol, channel_id FROM alerts")).all() == [("AAA", None)]
+
+        command.downgrade(config, "0042")
+        assert "channel_id" not in {c["name"] for c in inspect(engine).get_columns("alerts")}
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()

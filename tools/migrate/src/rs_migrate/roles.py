@@ -42,7 +42,7 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ingest": _SELECT_INSERT,
         "bot": (
             "SELECT",
-            "UPDATE (delivery, sending_at, posted_at, message_id, thread_id, post_attempts)",
+            "UPDATE (delivery, sending_at, posted_at, message_id, thread_id, post_attempts, channel_id)",
         ),
     },
     # Written once by ingest and never changed.

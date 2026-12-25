@@ -22,7 +22,7 @@ from typing import Protocol
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS, find_own_text
+from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS, find_own_text, text_channel
 from rs_bot.paper_render import posted_text
 from rs_bot.report import report_unless_refused
 from rs_bot.retry_gate import RetryGate
@@ -62,14 +62,14 @@ class DiscordFillSender:
 
     async def player_name(self, channel_id: int, player_id: int) -> str:
         """The name the server shows, or the account's for one who has left."""
-        channel = await self._channel(channel_id)
+        channel = await text_channel(self._client, channel_id)
         try:
             return (await channel.guild.fetch_member(player_id)).display_name
         except discord.NotFound:
             return (await self._client.fetch_user(player_id)).display_name
 
     async def send_fill(self, channel_id: int, text: str, *, fill_id: int) -> int:
-        channel = await self._channel(channel_id)
+        channel = await text_channel(self._client, channel_id)
         message = await channel.send(
             text, nonce=f"fill-{fill_id}", allowed_mentions=discord.AllowedMentions.none()
         )
@@ -78,14 +78,8 @@ class DiscordFillSender:
     async def find_fill(
         self, channel_id: int, text: str, since: datetime, recorded: Collection[int]
     ) -> int | None:
-        channel = await self._channel(channel_id)
+        channel = await text_channel(self._client, channel_id)
         return await find_own_text(channel, self._bot_user_id, text, since, recorded)
-
-    async def _channel(self, channel_id: int) -> discord.TextChannel:
-        channel = self._client.get_channel(channel_id) or await self._client.fetch_channel(channel_id)
-        if not isinstance(channel, discord.TextChannel):
-            raise TypeError(f"channel {channel_id} is not a text channel ({type(channel).__name__})")
-        return channel
 
 
 class FillDelivery:

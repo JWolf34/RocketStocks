@@ -3,10 +3,10 @@ OR the sweep interval), then drains every undelivered Alert and reply in id orde
 NOTIFY never posts - the LISTEN loop only sets the wake event, so the correctness
 mechanism (cursor sweep) runs on every post and cannot rot unnoticed.
 
-Per row: read track record, render, commit a sending mark, send with the row id as the
-nonce, record the message id, commit. A crash inside the send-to-record gap leaves the
+Per row: read track record, render, commit a sending mark (with an Alert's channel), send
+with the row id as the nonce, record the message id, commit. A crash inside the send-to-record gap leaves the
 row marked sending, so the next sweep looks the bot's own message for that row up in the
-channel's (an Alert's) or the thread's (a reply's) recent history before it sends
+stored channel's (an Alert's) or the thread's (a reply's) recent history before it sends
 anything: found means record it, not found means send, and a failed read means do not
 post and send an Ops ping. Delivery therefore does not post twice.
 
@@ -63,21 +63,21 @@ from rs_query import track_records
 logger = logging.getLogger(__name__)
 
 class AlertSender(ReportSender, Protocol):
-    """The Discord seam: tests fake this; the daemon backs it with the resolved alert
-    channel. Sends return the Discord message id (an Alert's `role_ids` are the roles it
+    """The Discord seam: tests fake this; the daemon backs it with the gateway client. An
+    Alert's channel is given with each call. Sends return the Discord message id (an Alert's `role_ids` are the roles it
     pings; a reply pings nobody); a `find` returns the bot's own message
     for a row sent at or after `since`, None when there is none, and raises when the
     history cannot be read."""
 
     async def send_alert(
-        self, embed: discord.Embed, *, nonce: int, role_ids: Sequence[int] = ()
+        self, embed: discord.Embed, *, channel_id: int, nonce: int, role_ids: Sequence[int] = ()
     ) -> int: ...
 
     async def send_reply(self, thread_id: int, embed: discord.Embed, *, nonce: int) -> int: ...
 
-    async def open_thread(self, message_id: int, name: str) -> int: ...
+    async def open_thread(self, message_id: int, name: str, *, channel_id: int) -> int: ...
 
-    async def find_alert(self, row_id: int, since: datetime) -> int | None: ...
+    async def find_alert(self, row_id: int, since: datetime, *, channel_id: int) -> int | None: ...
 
     async def find_reply(self, thread_id: int, row_id: int, since: datetime) -> int | None: ...
 
@@ -88,6 +88,7 @@ class SweepWorker:
         session_factory: async_sessionmaker[AsyncSession],
         sender: AlertSender,
         *,
+        alert_channel_id: int,
         clock: Clock,
         sweep_seconds: float,
         health: HealthTracker,
@@ -99,6 +100,8 @@ class SweepWorker:
     ) -> None:
         self._session_factory = session_factory
         self._sender = sender
+        # The current Alert channel: where new Alerts go.
+        self._alert_channel_id = alert_channel_id
         self._clock = clock
         self._health = health
         self._sweep_seconds = sweep_seconds
@@ -216,8 +219,19 @@ class SweepWorker:
                     found,
                 )
                 self.counters["posts_reconciled_total"] += 1
+                channel_id = self._channel_of(item.channel_id)
+                if item.channel_id is None and alert.reply_to is None:
+                    # Now known to be where it is; committed with the record below.
+                    await repo.mark_sending(item.id, channel_id)
                 # The message's own creation time is when it was posted, however late this record is.
-                await self._record_posted(session, repo, item, found, discord.utils.snowflake_time(found))
+                await self._record_posted(
+                    session,
+                    repo,
+                    item,
+                    found,
+                    channel_id=channel_id,
+                    sent_at=discord.utils.snowflake_time(found),
+                )
                 return
 
         if self._clock.now() - alert.triggered_at > ALERT_STALE_AFTER:
@@ -247,15 +261,16 @@ class SweepWorker:
             self._retries.hold(item.id)
             logger.warning("server unknown to the gateway - alert id=%d waits to be pinged", item.id)
             return
+        channel_id = self._alert_channel_id
         try:
-            message_id = await self._post(session, repo, item, embed, parent, role_ids)
+            message_id = await self._post(session, repo, item, embed, parent, role_ids, channel_id)
         except Exception as exc:
             await self._send_failed(session, repo, item, exc)
             return
         if message_id is None:
             return  # settled meanwhile; nothing was sent
         await self._health.report_ok(Source.DISCORD)
-        await self._record_posted(session, repo, item, message_id)
+        await self._record_posted(session, repo, item, message_id, channel_id=channel_id)
         if missing_role is not None:
             await notify_ops(
                 f"Alert #{item.id} {alert.symbol} {alert.trigger} posted without its role ping: "
@@ -286,8 +301,10 @@ class SweepWorker:
         embed: discord.Embed,
         parent: AlertDelivery | None,
         role_ids: Sequence[int],
+        channel_id: int,
     ) -> int | None:
-        """Mark the row sending, commit the mark, then send; returns the Discord message id."""
+        """Mark the row sending, commit the mark, then send (an Alert to `channel_id`, a reply
+        to its Alert's thread); returns the Discord message id."""
         alert = item.alert
         thread_id = None
         if alert.reply_to is not None:
@@ -295,22 +312,34 @@ class SweepWorker:
             thread_id = parent.thread_id
             if thread_id is None:
                 thread_id = await self._sender.open_thread(
-                    parent.message_id, _thread_name(alert.symbol, alert.reply_to)
+                    parent.message_id,
+                    _thread_name(alert.symbol, alert.reply_to),
+                    channel_id=self._channel_of(parent.channel_id),
                 )
                 await repo.set_thread(alert.reply_to, thread_id)
                 await session.commit()
-        if not await repo.mark_sending(item.id):
+        if not await repo.mark_sending(item.id, channel_id if thread_id is None else None):
             return None
         await session.commit()  # the evidence a crash between send and record leaves
         if thread_id is None:
-            return await self._sender.send_alert(embed, nonce=item.id, role_ids=role_ids)
+            return await self._sender.send_alert(embed, channel_id=channel_id, nonce=item.id, role_ids=role_ids)
         return await self._sender.send_reply(thread_id, embed, nonce=item.id)
+
+    def _channel_of(self, stored: int | None) -> int:
+        """The channel an Alert was sent to; the current one for an Alert with none stored."""
+        return self._alert_channel_id if stored is None else stored
 
     async def _find(self, item: PendingAlert, parent: AlertDelivery | None) -> int | None:
         """The bot's own message for a row marked sending, or None when it was never sent."""
         assert item.sending_at is not None  # a row is marked sending with its stamp
         if item.alert.reply_to is None:
-            return await self._sender.find_alert(item.id, item.sending_at)
+            channel_id = self._channel_of(item.channel_id)
+            try:
+                return await self._sender.find_alert(item.id, item.sending_at, channel_id=channel_id)
+            except discord.NotFound:
+                # The channel is gone and any message with it, so there is nothing to post twice.
+                logger.warning("channel %d of alert id=%d no longer exists", channel_id, item.id)
+                return None
         if parent is None or parent.thread_id is None:
             return None  # a reply is only ever sent once its Alert has a thread
         return await self._sender.find_reply(parent.thread_id, item.id, item.sending_at)
@@ -321,6 +350,8 @@ class SweepWorker:
         repo: AlertRepository,
         item: PendingAlert,
         message_id: int,
+        *,
+        channel_id: int,
         sent_at: datetime | None = None,
     ) -> None:
         posted_at = await repo.mark_posted(item.id, message_id, sent_at)
@@ -340,7 +371,7 @@ class SweepWorker:
         )
         if item.alert.reply_to is not None:
             return
-        await self._open_thread(session, repo, item.id, message_id, item.alert.symbol)
+        await self._open_thread(session, repo, item.id, message_id, item.alert.symbol, channel_id=channel_id)
 
     async def _open_thread(
         self,
@@ -349,11 +380,15 @@ class SweepWorker:
         alert_id: int,
         message_id: int,
         symbol: str,
+        *,
+        channel_id: int,
     ) -> None:
         """Start the Alert's thread from its message and store it. A failure is logged and
         the next sweep tries again; the Alert is already posted either way."""
         try:
-            thread_id = await self._sender.open_thread(message_id, _thread_name(symbol, alert_id))
+            thread_id = await self._sender.open_thread(
+                message_id, _thread_name(symbol, alert_id), channel_id=channel_id
+            )
         except Exception as exc:
             await report_discord_health(self._health, exc)
             self._retries.hold(alert_id)
@@ -366,7 +401,7 @@ class SweepWorker:
 
     async def _thread_stragglers(self, session: AsyncSession, repo: AlertRepository) -> None:
         """Posted Alerts whose thread could not be started, within the stale limit."""
-        for alert_id, message_id, symbol in await repo.list_unthreaded(
+        for alert_id, message_id, symbol, channel_id in await repo.list_unthreaded(
             self._clock.now() - ALERT_STALE_AFTER
         ):
             if self._stopping.is_set():
@@ -374,7 +409,9 @@ class SweepWorker:
             with unit_of_work(alert_id=alert_id):
                 if self._retries.held(alert_id):
                     continue  # failed moments ago
-                await self._open_thread(session, repo, alert_id, message_id, symbol)
+                await self._open_thread(
+                    session, repo, alert_id, message_id, symbol, channel_id=self._channel_of(channel_id)
+                )
 
     async def _record_stale(
         self, session: AsyncSession, repo: AlertRepository, item: PendingAlert, why: str

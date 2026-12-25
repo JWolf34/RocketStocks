@@ -541,7 +541,7 @@ def test_bot_may_only_touch_delivery_columns_of_alerts(roles):
     with roles.connect("bot") as conn:
         conn.execute(
             "UPDATE alerts SET delivery = 'posted', sending_at = now(), posted_at = now(),"
-            " message_id = 5, thread_id = 6, post_attempts = 1"
+            " message_id = 5, thread_id = 6, post_attempts = 1, channel_id = 7"
         )
         _denied(conn, "UPDATE alerts SET payload = '{\"x\": 1}'")
         _denied(conn, "UPDATE alerts SET symbol = 'B'")
