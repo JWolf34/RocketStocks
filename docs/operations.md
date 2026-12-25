@@ -48,7 +48,6 @@ These need setting:
 - `RS_BOT_ADMIN_USER_ID`: set it to your own Discord user id.
   Without it, token-age DMs go to the Discord application's owner, who may not be the guild owner, and only the guild owner may run `/setup schwab`.
   `/setup` is hidden from everyone but server administrators, so the operator also needs the Administrator permission (see "Discord permissions and role pings").
-- `RS_BOT_ALERT_CHANNEL_ID`: the private channel Alerts post to.
 - `RS_OPS_WEBHOOK_URL`: a webhook on a private ops channel.
   Ingest, the bot and serve all read it.
   Unset, Ops pings are only logged at ERROR.
@@ -105,6 +104,8 @@ The release's notes say whether the database schema changed: since the full rele
    `migrate` must show `Exited (0)`, `current` must print the head revision and `check` must report no drift.
    `ingest`, `bot` and `serve` must be `healthy` within a minute or two, on the image of the version you picked.
    Ingest starts with no Schwab token, so it pauses Schwab jobs and sends one Ops ping; the Popularity poll keeps running.
+   The bot starts with no Alert channel and sends one Ops ping, `No usable Alert channel: ...`.
+   Choose a private channel with `/setup channels add`, purpose "Alerts" (see "The Alert channel"); no Alert posts until then.
    Do the Schwab sign-in next.
 6. Confirm the poll is writing:
    ```
@@ -263,6 +264,22 @@ Alerts ping by Trigger, so people opt in to what pings them:
 3. Members run `/pings` and choose the Alerts they want; the bot adds and removes the role.
    The menu is private to the member.
    If the bot could not change a role, the menu says which one.
+
+### The Alert channel
+
+Alerts post to one channel, best a private one, chosen by an administrator with `/setup channels add`, purpose "Alerts".
+`/setup channels show` shows it and `/setup channels remove` clears it; a change needs no restart.
+There the bot needs View Channel, Send Messages, Embed Links, Read Message History, Create Public Threads and Send Messages in Threads; `add` refuses a channel where one is missing and names it.
+Without Attach Files it sets the channel and warns that charts will be left out.
+
+While there is no channel the bot can post in (none chosen, the channel deleted, or one of those permissions taken away), Alerts wait without using up attempts, and Ops gets one ping, `No usable Alert channel: ...`.
+The bot looks again every minute and pings once more when there is a usable channel; the waiting Alerts then post, except those whose hit is over an hour old, which are recorded as stale.
+The bot starts and `/report`, `/trade` and `/setup` work without one.
+A Discord outage is not a missing channel: sends are retried as usual.
+
+Each Alert's thread stays where the Alert was posted, so its replies and Report still go there after the channel is changed or removed.
+After a crash mid-send the bot looks for the Alert in the channel it was sent to.
+The choice is stored in the `channel_setting` table of the database, so the backup carries it.
 
 ### The paper trading channel
 
@@ -610,7 +627,7 @@ Find them:
 psql -c "SELECT id, symbol, reply_to, delivery, triggered_at, post_attempts FROM alerts WHERE delivery IN ('pending', 'sending') AND post_attempts >= 5 ORDER BY id"
 ```
 
-Fix the cause first (channel permission, Discord outage, an oversized field), then re-queue by resetting the counter:
+Fix the cause first (a Discord outage, an oversized field), then re-queue by resetting the counter:
 ```
 psql -c "UPDATE alerts SET post_attempts = 0 WHERE id = <id>"
 ```
@@ -624,7 +641,7 @@ Never set `delivery`, `message_id` or `posted_at` by hand unless you posted the 
 
 ### An Alert that may or may not have posted
 
-After a crash between a send and its record, the row stays `sending`, and the bot checks history before sending it again.
+After a crash between a send and its record, the row stays `sending`, and the bot checks history before sending it again, in the channel the Alert was sent to whatever is chosen now.
 If the history cannot be read, the bot posts nothing for that row and sends an Ops ping that names it (or the `Discord is failing` ping, when that is the cause).
 The row is checked again every sweep, so the ping is not repeated; fix the cause (a missing Read Message History permission, a Discord outage) and the next sweep settles it.
 Find rows waiting like this:
@@ -1316,6 +1333,8 @@ Which pings to expect, by cause:
 - `Serve database is failing (<type>)` and `Serve database recovered.`: serve's health check could not reach the database, then could again.
 - `Schwab token is dead ...` and `Schwab token renewed ...`: see "Schwab sign-in" and the token-expiry rehearsal.
   A dead token, or no token stored, has these pings only; it does not also send `Schwab is failing`.
+- `No usable Alert channel: ...`: none is chosen, or the chosen one is deleted or missing a permission, which the ping names; see "The Alert channel".
+  `The Alert channel is usable: ...` follows once it is put right.
 - `Alert #<id> ... failed to post after N attempts ...`: the procedure above.
   It is sent only when Discord is not already reported failing.
 - `Alert #<id> ... may or may not have posted ...`: the history check above could not be read.
