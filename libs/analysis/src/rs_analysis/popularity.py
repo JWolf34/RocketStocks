@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 
 import numpy as np
 
-from rs_analysis.outcomes import SessionGrid, align, unadjusted_split
+from rs_analysis.outcomes import holds_split
 from rs_analysis.past_hits import PastHit
 from rs_analysis.popularity_score import BASELINE_DAYS, baseline, readings_over
 from rs_domain import StoredDailyBar
@@ -98,10 +98,15 @@ def chart_data(
 
 @dataclass(frozen=True)
 class UsualRange:
-    """The middle 80% of a stock's daily mentions."""
+    """The middle 80% of a stock's daily values."""
 
     low: float
     high: float
+
+
+def middle_80(values: Sequence[int]) -> UsualRange:
+    low, high = np.percentile(values, [10, 90])
+    return UsualRange(float(low), float(high))
 
 
 def usual_range(highs: Mapping[date, int], day: date) -> UsualRange | None:
@@ -111,8 +116,7 @@ def usual_range(highs: Mapping[date, int], day: date) -> UsualRange | None:
     values = [mentions for polled, mentions in highs.items() if first <= polled < day]
     if len(values) < MIN_USUAL_DAYS:
         return None
-    low, high = np.percentile(values, [10, 90])
-    return UsualRange(float(low), float(high))
+    return middle_80(values)
 
 
 @dataclass(frozen=True)
@@ -134,7 +138,5 @@ def mentions_graph(
     """The graph ending on `day`, from the same history as `chart_data`."""
     data = chart_data(day, highs, stock, benchmark)
     first = data.days[0].day
-    # The stock's own sessions, so a jump across a session with no bar is still seen.
     window = sorted((bar for bar in stock if first <= bar.session_date <= day), key=lambda bar: bar.session_date)
-    grid = SessionGrid(tuple(bar.session_date for bar in window))
-    return MentionsGraph(data, usual_range(highs, day), unadjusted_split(align(grid, window), slice(None)))
+    return MentionsGraph(data, usual_range(highs, day), holds_split(window))

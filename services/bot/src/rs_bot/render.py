@@ -2,11 +2,10 @@
 its poll, and Report -> finished post (text and chart), from the readings of stored data. The
 bot never calls a vendor: what a Trigger judged was written into the Alert's payload.
 
-A Popularity Alert is in Discord's component layout (`layout`): a header line, a panel with
-the price, its main graph (read and drawn by `graphs`), a note with a conclusion and labelled facts, rows that open for the figures, and a
-source line. A Volume surge Alert is an embed of a templated talking point, the reasons, the
-price, the Track record and the next Catalyst; a reply in an Alert's thread (`reply_to` set)
-is a short embed saying which Trigger escalated and why. Every time is Discord timestamp
+An Alert is in Discord's component layout (`layout`): a header line, a panel with the price,
+its main graph (read and drawn by `graphs`), a note with a conclusion and labelled facts,
+rows that open for the figures, and a source line. A reply in an Alert's thread (`reply_to`
+set) is a short embed saying which Trigger escalated and why. Every time is Discord timestamp
 markup, so each reader sees their own zone; a date without a time is shown as a date. Any
 other Trigger, a payload that does not parse, any render exception or a post over Discord's
 limits falls back to the generic embed: an alert can be render-ugly, never render-poisoned.
@@ -30,7 +29,11 @@ from typing import Any, Protocol
 
 import discord
 
-from rs_analysis.alert_note import PriceResponse, move_size, price_response
+from rs_analysis.alert_note import (
+    PriceResponse,
+    move_size,
+    price_response,
+)
 from rs_analysis.intraday import STALE_AFTER, PriceToday, VolumeToday
 from rs_analysis.options import (
     NoOpenInterest,
@@ -40,18 +43,20 @@ from rs_analysis.options import (
 )
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
 from rs_analysis.past_hits import NoMove, PastHit
-from rs_analysis.popularity import ChartData, Normal
+from rs_analysis.popularity import ChartData, Normal, UsualRange
 from rs_analysis.price import Gap, Missing, PriceReading, VolumeReading
 from rs_analysis.volume_surge import volume_kind
-from rs_bot.alert_facts import AlertFacts, MentionFacts, MoveFacts
+from rs_bot.alert_facts import AlertFacts, MentionFacts, MoveFacts, VolumeFacts
 from rs_bot.chart import draw_chart
 from rs_bot.layout import (
     MAX_ROW_TEXT,
+    VOLUME_COLOUR,
     Layout,
     PostImage,
     Row,
     check_finished,
     dollars,
+    short_shares,
     source_marker,
 )
 from rs_bot.triggers import TRIGGER_LABELS, TRIGGER_LETTERS
@@ -234,13 +239,17 @@ def render(
     track_record_failed: bool = False,
     facts: AlertFacts | None = None,
     graph: PostImage | str | None = None,
+    activity_graph: PostImage | str | None = None,
 ) -> Post:
     """`track_record` is the Trigger version's rows of the Alert's kind, one per horizon.
     `track_record_failed` says the read errored, so "none measured yet" is not claimed.
-    `facts` is what a Popularity Alert shows beyond its payload, and `graph` its main graph or
-    the line saying why it is missing."""
+    `facts` is what an Alert shows beyond its payload, and `graph` its main graph or the line
+    saying why it is missing. `activity_graph` is the same for a Volume surge Alert's
+    Activity row."""
     try:
-        return _render_full(pending, track_record, track_record_failed, facts or AlertFacts(), graph)
+        return _render_full(
+            pending, track_record, track_record_failed, facts or AlertFacts(), graph, activity_graph
+        )
     except Exception:
         logger.exception(
             "render failed for alert id=%d - posting the generic fallback embed", pending.id
@@ -254,6 +263,7 @@ def _render_full(
     track_record_failed: bool,
     facts: AlertFacts,
     graph: PostImage | str | None,
+    activity_graph: PostImage | str | None,
 ) -> Post:
     alert = pending.alert
     if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
@@ -262,9 +272,12 @@ def _render_full(
         return Post(_render_reply(pending, EscalationPayload.model_validate(alert.payload)))
     if alert.trigger == VOLUME_SURGE:
         volume = VolumeSurgePayload.model_validate(alert.payload)
-        return Post(_render_volume_surge(pending, volume, track_record, track_record_failed))
-    payload = PopularitySurgePayload.model_validate(alert.payload)
-    layout = _popularity_layout(pending, payload, track_record, track_record_failed, facts)
+        layout = _volume_layout(
+            pending, volume, track_record, track_record_failed, facts, activity_graph
+        )
+    else:
+        popularity = PopularitySurgePayload.model_validate(alert.payload)
+        layout = _popularity_layout(pending, popularity, track_record, track_record_failed, facts)
     return _layout_post(replace(layout, graph=graph), pending.id)
 
 
@@ -295,13 +308,7 @@ def _popularity_layout(
     size = None if move is None else move_size(change, move.typical)
     size_before = None if move is None else move_size(move.change_before, move.typical_before)
     response = price_response(change, size, size_before)
-    if any(record.computed_at > payload.polled_at for record in track_record):
-        # Measured after the poll, so not the Alert's to show.
-        record_finding = "Re-measured since this Alert"
-        record_fact = record_text = "unavailable: the Track record was re-measured after this Alert's poll"
-    else:
-        record_finding, record_fact = _record_summary(track_record, track_record_failed)
-        record_text = _track_record_text(track_record, track_record_failed, explain=False)
+    record_finding, record_fact, record_text = _record_at(track_record, track_record_failed, payload.polled_at)
 
     note = [
         f"**{_activity_conclusion(payload.mentions, facts.mentions)}; "
@@ -320,7 +327,7 @@ def _popularity_layout(
 
     return Layout(
         header=_header(symbol, payload),
-        panel=_panel(symbol, facts.name, price, earnings),
+        panel=_panel(symbol, facts.name, _quoted(price), earnings),
         colour=discord.Colour.blue(),
         note="\n".join(note),
         rows=(
@@ -340,8 +347,7 @@ def _popularity_layout(
                 "Track record",
                 record_finding,
                 [record_text],
-                "vs SPY: median excess return. 2x+: share that moved 2x typical or more. "
-                "x typical: median multiple.",
+                _RECORD_HOW_TO_READ,
             ),
             _row(
                 "Trigger criteria",
@@ -355,8 +361,29 @@ def _popularity_layout(
     )
 
 
-def _row(label: str, finding: str, lines: Sequence[str], how_to_read: str) -> Row:
-    return Row(label, clip(finding, MAX_ROW_TEXT), "\n".join([*lines, f"-# {how_to_read}"]))
+def _row(
+    label: str,
+    finding: str,
+    lines: Sequence[str],
+    how_to_read: str,
+    graph: PostImage | str | None = None,
+) -> Row:
+    return Row(label, clip(finding, MAX_ROW_TEXT), "\n".join([*lines, f"-# {how_to_read}"]), graph)
+
+
+_RECORD_HOW_TO_READ = (
+    "vs SPY: median excess return. 2x+: share that moved 2x typical or more. x typical: median multiple."
+)
+
+
+def _record_at(track_record: Sequence[TrackRecord], failed: bool, as_of: datetime) -> tuple[str, str, str]:
+    """(the Track record row's finding, the note's sentence, what the open row holds)."""
+    if any(record.computed_at > as_of for record in track_record):
+        # Measured after the poll, so not the Alert's to show.
+        said = "unavailable: the Track record was re-measured after this Alert's poll"
+        return "Re-measured since this Alert", said, said
+    finding, fact = _record_summary(track_record, failed)
+    return finding, fact, _track_record_text(track_record, failed, explain=False)
 
 
 def _header(symbol: str, payload: PopularitySurgePayload) -> str:
@@ -369,17 +396,15 @@ def _header(symbol: str, payload: PopularitySurgePayload) -> str:
     return f"**{symbol}** at rank #{payload.rank:,} with {_mentions(payload.mentions)}"
 
 
-def _panel(
-    symbol: str,
-    name: str | None,
-    price: PriceMoveFact | FactUnavailable,
-    earnings: NextEarningsFact | FactUnavailable,
-) -> str:
-    title = f"**{symbol}**" if name is None else f"**{symbol}** · {clip(name, MAX_COMPANY_NAME)}"
+def _quoted(price: PriceMoveFact | FactUnavailable) -> str:
+    """The panel's line on the price."""
     if isinstance(price, FactUnavailable):
-        quoted = f"Price {_unavailable(price)}"
-    else:
-        quoted = f"{dollars(price.last_price)}, {price.change_pct:+.2f}% from the previous close"
+        return f"Price {_unavailable(price)}"
+    return f"{dollars(price.last_price)}, {price.change_pct:+.2f}% from the previous close"
+
+
+def _panel(symbol: str, name: str | None, quoted: str, earnings: NextEarningsFact | FactUnavailable) -> str:
+    title = f"**{symbol}**" if name is None else f"**{symbol}** · {clip(name, MAX_COMPANY_NAME)}"
     if isinstance(earnings, FactUnavailable):
         following = f"Next earnings {_unavailable(earnings)}"
     else:
@@ -463,9 +488,14 @@ def _size_text(move: MoveFacts | None, size: float | None) -> str:
     """What a change is held against, or why it cannot be."""
     if move is None:
         return "its typical daily move could not be read"
-    if isinstance(move.typical, Gap):
-        return f"typical daily move n/a: {_why(move.typical)}"
-    return f"{size:.1f}x its typical daily move of {move.typical:.1%}"
+    return _against_typical(move.typical, size)
+
+
+def _against_typical(typical: float | Gap, size: float | None) -> str:
+    """A change of `size` typical daily moves, or why there is no typical one."""
+    if isinstance(typical, Gap):
+        return f"typical daily move n/a: {_why(typical)}"
+    return f"{size:.1f}x its typical daily move of {typical:.1%}"
 
 
 def _price_fact(price: PriceMoveFact | FactUnavailable, move: MoveFacts | None, size: float | None) -> str:
@@ -504,6 +534,10 @@ def _price_lines(
         lines.append(f"Typical daily move: {typical}")
     else:
         lines.append(f"This move: {_size_text(move, size)}")
+    return [*lines, _session_before_line(move, size_before)]
+
+
+def _session_before_line(move: MoveFacts, size_before: float | None) -> str:
     before = move.change_before
     if isinstance(before, Gap):
         said = f"n/a: {_why(before)}"
@@ -513,7 +547,7 @@ def _price_lines(
             said += f", {size_before:.1f}x its typical daily move then"
         elif isinstance(move.typical_before, Gap):
             said += f" (typical daily move n/a: {_why(move.typical_before)})"
-    return [*lines, f"Session before ({day_text(move.day_before)}): {said}"]
+    return f"Session before ({day_text(move.day_before)}): {said}"
 
 
 def _record_summary(track_record: Sequence[TrackRecord], failed: bool) -> tuple[str, str]:
@@ -542,35 +576,161 @@ def _record_summary(track_record: Sequence[TrackRecord], failed: bool) -> tuple[
     return f"Median {median} vs {BENCHMARK} in {record.horizon} days", f"{why}; {against} in {record.horizon} days."
 
 
-def _render_volume_surge(
-    pending: PendingAlert, payload: VolumeSurgePayload, track_record: Sequence[TrackRecord], track_record_failed: bool
-) -> discord.Embed:
+# --- the Volume surge Alert ----------------------------------------------------
+
+
+def _volume_layout(
+    pending: PendingAlert,
+    payload: VolumeSurgePayload,
+    track_record: Sequence[TrackRecord],
+    track_record_failed: bool,
+    facts: AlertFacts,
+    activity_graph: PostImage | str | None,
+) -> Layout:
+    symbol = pending.alert.symbol
     figures = payload.figures
-    record = _track_record_text(track_record, track_record_failed)
-    fields = [
-        ("Why it fired", _volume_rule_text(payload)),
-        ("Price", _volume_price_text(figures)),
-        ("Track record", f"({_KIND_LABELS[volume_kind(figures.fired)]})\n{record}"),
-        ("Next Catalyst", _earnings_text(payload.next_earnings)),
+    move, found = facts.move, facts.volume
+    change = figures.change
+    typical = _typical_of(figures, move)
+    size = move_size(change, typical)
+    size_before = None if move is None else move_size(move.change_before, move.typical_before)
+    response = price_response(change, size, size_before)
+    kind = _KIND_LABELS[volume_kind(figures.fired)].capitalize()
+    record_finding, record_fact, record_text = _record_at(track_record, track_record_failed, figures.polled_at)
+
+    note = [
+        f"**{_volume_conclusion(figures, found)}; {_volume_price_conclusion(response, figures, move)}.**",
+        f"**Activity:** {short_shares(figures.volume)} shares by {_clock_time(figures.polled_at)}, "
+        f"{figures.volume_multiple:.1f}x its normal {short_shares(figures.normal_by_time)} by then",
+        f"**Price response:** {_volume_price_fact(figures, typical, size)}",
+        f"**Track record:** {kind}: {record_fact}",
     ]
-    return _alert_embed(
-        pending, _volume_talking_point(pending.alert.symbol, figures), payload.rule_version, fields
+    earnings = payload.next_earnings
+    if isinstance(earnings, FactUnavailable):
+        note.append(f"**Earnings:** {_unavailable(earnings)}")
+
+    moved = "change unavailable" if change is None else f"{_signed_percent(change)} from the previous close"
+    return Layout(
+        header=f"**{symbol}** volume at {figures.volume_multiple:.1f}x normal for this time of day",
+        panel=_panel(symbol, facts.name, f"{dollars(figures.price)}, {moved}", earnings),
+        colour=discord.Colour(VOLUME_COLOUR),
+        note="\n".join(note),
+        rows=(
+            _row(
+                "Activity",
+                _shares_finding(figures, found),
+                _shares_lines(figures, found),
+                "Volume is compared with the same time of day, because trading is heaviest near the open "
+                "and the close.",
+                activity_graph,
+            ),
+            _row(
+                "Price response",
+                _price_finding(change, size),
+                _volume_price_lines(figures, typical, size, size_before, move),
+                "A typical daily move is how far the stock usually moves against SPY in a day.",
+            ),
+            _row(
+                "Track record",
+                f"{kind}: {record_finding[0].lower()}{record_finding[1:]}",
+                [f"{kind} cases", record_text],
+                _RECORD_HOW_TO_READ,
+            ),
+            _row(
+                "Trigger criteria",
+                " and ".join(_RULE_NAME[rule] for rule in figures.fired) + " fired",
+                [f"{TRIGGER_LABELS[VOLUME_SURGE]} v{payload.rule_version}", *_volume_rule_lines(figures)],
+                "Each line shows what a rule saw when it fired.",
+            ),
+        ),
+        as_of=(f"Price and volume as of <t:{int(figures.polled_at.timestamp())}:f>",),
+        marker=footer_marker(pending.id),
     )
 
 
-def _alert_embed(
-    pending: PendingAlert, talking_point: str, rule_version: str, fields: list[tuple[str, str]]
-) -> discord.Embed:
-    alert = pending.alert
-    embed = discord.Embed(
-        title=f"{alert.symbol} · {TRIGGER_LABELS[alert.trigger]}",
-        description=clip(talking_point, MAX_DESCRIPTION),
-        timestamp=alert.triggered_at,
-    )
-    embed.set_footer(text=clip(f"{footer_marker(pending.id)} | {alert.trigger} v{rule_version}", MAX_FOOTER))
-    for name, value in _fit(embed, fields):
-        embed.add_field(name=name, value=value, inline=False)
-    return embed
+def _typical_of(figures: VolumeSurgeFigures, move: MoveFacts | None) -> float | Gap:
+    """The typical daily move the Trigger judged with, or why it had none."""
+    if figures.typical_move is not None:
+        return figures.typical_move
+    if move is not None and isinstance(move.typical, Gap):
+        return move.typical
+    return Gap(Missing.SHORT_MOVE_HISTORY)
+
+
+def _volume_conclusion(figures: VolumeSurgeFigures, found: VolumeFacts | None) -> str:
+    if found is not None and found.at_high:
+        return "Volume is at a three-month high"
+    return f"Volume is {figures.volume_multiple:.1f}x normal for this time of day"
+
+
+def _volume_price_conclusion(
+    response: PriceResponse, figures: VolumeSurgeFigures, move: MoveFacts | None
+) -> str:
+    change, against = figures.change, figures.benchmark_change
+    # A price move fires on the move against the benchmark, which can be notable when the
+    # price's own change is not. A notable move of its own in the session before is still said.
+    own_notable = response in (PriceResponse.NOTABLE, PriceResponse.MOVED_FIRST)
+    if "price_move" in figures.fired and not own_notable:
+        assert change is not None and against is not None  # what a price move is judged on
+        return f"the price has made a notable move against {BENCHMARK}, {_direction(change - against)}"
+    if response is PriceResponse.MISSING:
+        return "the price change could not be measured"
+    return _price_conclusion(response, change, move)
+
+
+def _volume_price_fact(figures: VolumeSurgeFigures, typical: float | Gap, size: float | None) -> str:
+    why = None if figures.price_missing is None else _why_not_compared(figures.price_missing)
+    if figures.change is None:
+        return f"change unavailable: {why or 'it was not measured'}"
+    said = f"{_signed_percent(figures.change)} from the previous close"
+    said += f", {_against_typical(typical, size)}"
+    if why is not None and figures.price_missing != "no_typical_move":
+        said += f"; not compared with {BENCHMARK}: {why}"
+    return said
+
+
+def _volume_price_lines(
+    figures: VolumeSurgeFigures,
+    typical: float | Gap,
+    size: float | None,
+    size_before: float | None,
+    move: MoveFacts | None,
+) -> list[str]:
+    lines = [
+        f"Price: {_volume_price_line(figures)}",
+        f"This move: {_volume_price_fact(figures, typical, size)}",
+    ]
+    change, against = figures.change, figures.benchmark_change
+    if change is not None and against is not None and figures.move_multiple is not None:
+        lines.append(
+            f"Against {BENCHMARK}: {_signed_percent(change - against)}, "
+            f"{figures.move_multiple:.1f}x its typical daily move"
+        )
+    lines.append(f"As of {when(figures.polled_at)}")
+    if move is None:
+        return [*lines, "Session before: unavailable, it could not be read"]
+    return [*lines, _session_before_line(move, size_before)]
+
+
+def _shares_finding(figures: VolumeSurgeFigures, found: VolumeFacts | None) -> str:
+    said = f"{short_shares(figures.volume)} shares"
+    if found is not None and isinstance(found.usual, UsualRange) and figures.volume > found.usual.high:
+        return f"{said}, already above its usual full-day range"
+    return f"{said}, {figures.volume_multiple:.1f}x normal by this time of day"
+
+
+def _shares_lines(figures: VolumeSurgeFigures, found: VolumeFacts | None) -> list[str]:
+    by_then = short_shares(figures.normal_by_time)
+    lines = [
+        f"Shares so far: {short_shares(figures.volume)} by {_clock_time(figures.polled_at)}, "
+        f"{figures.volume_multiple:.1f}x the {by_then} typical by this time of day"
+    ]
+    if found is None:
+        return [*lines, "Usual full day: unavailable, it could not be read"]
+    usual = found.usual
+    if isinstance(usual, Gap):
+        return [*lines, f"Usual full day: unavailable, {_why(usual)}"]
+    return [*lines, f"The usual full day is {short_shares(usual.low)} to {short_shares(usual.high)} shares."]
 
 
 def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.Embed:
@@ -652,8 +812,8 @@ def _moved(figures: VolumeSurgeFigures) -> str:
 
 def _volume_rule_lines(figures: VolumeSurgeFigures) -> list[str]:
     lines = [
-        f"- {_RULE_NAME['unusual_volume']}: {_shares(figures.volume)} shares by "
-        f"{_clock_time(figures.polled_at)} vs a normal {_shares(figures.normal_by_time)}"
+        f"- {_RULE_NAME['unusual_volume']}: {short_shares(figures.volume)} shares by "
+        f"{_clock_time(figures.polled_at)} vs a normal {short_shares(figures.normal_by_time)}"
     ]
     change, against = figures.change, figures.benchmark_change
     if "price_move" in figures.fired and change is not None and against is not None:
@@ -678,19 +838,9 @@ def _why_not_compared(reason: str) -> str:
             return _why(Gap(Missing(reason)))
 
 
-def _volume_rule_text(payload: VolumeSurgePayload) -> str:
-    head = f"Trigger: {TRIGGER_LABELS[VOLUME_SURGE]} v{payload.rule_version}"
-    return "\n".join([head, *_volume_rule_lines(payload.figures)])
-
-
 def _volume_price_line(figures: VolumeSurgeFigures) -> str:
     moved = "change n/a" if figures.change is None else f"{_percent(figures.change)} today"
     return f"{dollars(figures.price)}, {moved} ({BENCHMARK} {_percent(figures.benchmark_change)})"
-
-
-def _volume_price_text(figures: VolumeSurgeFigures) -> str:
-    # The mark of the reading that fired: the As-of time of its price and its volume.
-    return f"{_volume_price_line(figures)}\nAs of {when(figures.polled_at)}"
 
 
 def render_generic(pending: PendingAlert) -> Post:
@@ -741,12 +891,6 @@ def _rule_lines(payload: PopularitySurgePayload) -> list[str]:
         else:
             lines.append(f"{_rank_jump_line(payload.rank_24h_ago, payload.rank)} (gained {payload.rank_gain})")
     return lines
-
-
-def _earnings_text(fact: NextEarningsFact | FactUnavailable) -> str:
-    if isinstance(fact, FactUnavailable):
-        return _unavailable(fact)
-    return f"Earnings on {_earnings_date(fact)}"
 
 
 def _earnings_date(fact: NextEarningsFact) -> str:
@@ -958,7 +1102,7 @@ def price_today_line(day: date, reading: IntradayReading, today: PriceToday, *, 
 
 
 def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *, stale: bool) -> str:
-    text = f"{_today_head(day)}{_shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
+    text = f"{_today_head(day)}{short_shares(today.volume)} shares by {_clock_time(reading.polled_at)}{_old(stale)}"
     normal = today.normal
     if isinstance(normal, Gap):
         if normal.why in (Missing.SUSPECTED_SPLIT, Missing.NO_PREVIOUS_CLOSE, Missing.NO_SCALE_FACTOR):
@@ -966,7 +1110,7 @@ def volume_today_line(day: date, reading: IntradayReading, today: VolumeToday, *
         return f"{text}; {_why(normal)}"
     if normal == 0:
         return f"{text}; its normal by then is no shares at all, so there is no multiple"
-    return f"{text}, {today.volume / normal:.1f}x its normal {_shares(normal)} by then"
+    return f"{text}, {today.volume / normal:.1f}x its normal {short_shares(normal)} by then"
 
 
 def no_reading_line(day: date, *, polled: bool) -> str:
@@ -1020,7 +1164,7 @@ def _lines(*lines: str | None) -> str:
 def volume_field(reading: VolumeReading | None, today: str | None = None) -> tuple[str, str]:
     if reading is None:
         return "Volume", _lines(_NO_BARS, today)
-    text = f"{_shares(reading.volume)} shares"
+    text = f"{short_shares(reading.volume)} shares"
     normal = reading.normal
     if isinstance(normal, Gap):
         if normal.why is Missing.SHORT_VOLUME_HISTORY:
@@ -1030,7 +1174,7 @@ def volume_field(reading: VolumeReading | None, today: str | None = None) -> tup
     elif normal == 0:
         text += "; its normal is no shares at all, so there is no multiple"
     else:
-        text += f", {reading.volume / normal:.1f}x its normal {_shares(normal)}"
+        text += f", {reading.volume / normal:.1f}x its normal {short_shares(normal)}"
     return f"Volume ({day_text(reading.session)})", _lines(text, today)
 
 
@@ -1249,11 +1393,3 @@ def day_text(day: date | None) -> str:
     """A session date as a date, never as timestamp markup."""
     assert day is not None
     return f"{day:%a %b} {day.day}"
-
-
-def _shares(count: float) -> str:
-    for unit, size in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
-        # 999,960 rounds to 1.0M, not 1000.0K.
-        if count >= size * 0.99995:
-            return f"{count / size:.1f}{unit}"
-    return f"{count:,.0f}"
