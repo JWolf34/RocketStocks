@@ -20,7 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS
 from rs_bot.render import Post, alert_price_field, report_marker
-from rs_bot.report import build_report, report_unless_refused, send_with_fallback
+from rs_bot.report import (
+    AttachFilesPing,
+    build_report,
+    report_unless_refused,
+    send_with_fallback,
+)
 from rs_bot.retry_gate import RetryGate
 from rs_domain import ALERT_STALE_AFTER, Clock, Delivery, TradingCalendar
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
@@ -55,6 +60,7 @@ class ReportDelivery:
         wake: asyncio.Event,
         stopping: asyncio.Event,
         calendar: TradingCalendar,
+        attach_files: AttachFilesPing,
     ) -> None:
         self._session_factory = session_factory
         self._sender = sender
@@ -66,7 +72,7 @@ class ReportDelivery:
         self._wake = wake
         self._stopping = stopping
         self._calendar = calendar
-        self._attach_files_pinged = False
+        self._attach_files = attach_files
 
     async def deliver(self) -> None:
         """Try every waiting Report in Alert order, until a wake or a stop."""
@@ -140,14 +146,7 @@ class ReportDelivery:
         )
         await self._health.report_ok(Source.DISCORD)
         await self._record(item, message_id)
-        # The text went where the image did not, so a 403 is the permission to attach.
-        if isinstance(refusal, discord.Forbidden) and not self._attach_files_pinged:
-            self._attach_files_pinged = True
-            await notify_ops(
-                "The bot may not attach files, so Reports post without their charts. "
-                "Give its role the Attach Files permission in the Alert channel.",
-                key="attach-files",
-            )
+        await self._attach_files.after(refusal)
 
     async def _preemptible[T](self, work: Coroutine[Any, Any, T]) -> T:
         """Run `work`, dropping it if a wake comes first, since an Alert may be waiting. A stop

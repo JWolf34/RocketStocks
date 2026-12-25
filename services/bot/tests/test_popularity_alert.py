@@ -1,12 +1,20 @@
 """A Popularity Alert from its stored row to the post: the facts read as of its poll, over a
 real database, and delivery's recovery by the marker."""
 
+import asyncio
 import math
+import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import discord
+import pytest
+from matplotlib.dates import num2date
 
+import rs_bot.chart
+import rs_bot.graphs
 from rs_bot.counters import new_counters
+from rs_bot.layout import GRAPH_FAILED, GRAPH_LATE, GRAPH_REFUSED
 from rs_bot.render import Post
 from rs_bot.sweep import SweepWorker
 from rs_bot.testing import CHANNEL, HIT, FakeDiscord, FixedClock, surge_alert
@@ -59,7 +67,7 @@ def _snapshot(at, mentions: int, rank: int = 50) -> PopularitySnapshot:
     )
 
 
-def _bar(symbol: str, day, close: float, fetched_at=None) -> StoredDailyBar:
+def _bar(symbol: str, day, close: float, fetched_at=None, *, adjusted: bool = True) -> StoredDailyBar:
     return StoredDailyBar(
         symbol=symbol,
         session_date=day,
@@ -69,7 +77,7 @@ def _bar(symbol: str, day, close: float, fetched_at=None) -> StoredDailyBar:
         close=close,
         volume=1_000,
         fetched_at=fetched_at or HIT - timedelta(days=1),
-        adjusted=True,
+        adjusted=adjusted,
     )
 
 
@@ -277,3 +285,186 @@ async def test_an_alert_posted_as_an_embed_before_the_layout_is_still_found(sess
     await worker.sweep()
 
     assert len(fake.messages) == 1 and worker.counters["posts_reconciled_total"] == 1
+
+
+# -- the graph --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def figures(monkeypatch) -> list:
+    """The graphs drawn, to read back the data they hold."""
+    drawn = []
+    original = rs_bot.chart.mentions_figure
+
+    def keep(symbol, graph):
+        assert threading.current_thread() is not threading.main_thread()
+        drawn.append(original(symbol, graph))
+        return drawn[-1]
+
+    monkeypatch.setattr(rs_bot.chart, "mentions_figure", keep)
+    return drawn
+
+
+def _marked(panel) -> tuple:
+    """The day and value of the panel's marked latest point, and its label."""
+    (label,) = [text for text in panel.texts if text.get_fontweight() == "bold"]
+    x, y = label.xy
+    return num2date(x).date(), y, label.get_text()
+
+
+def _closes(panel) -> dict:
+    line = panel.lines[0]
+    return {num2date(x).date(): y for x, y in zip(line.get_xdata(), line.get_ydata(), strict=True)}
+
+
+async def test_an_alert_shows_its_mentions_and_closes_over_three_months(session_factory, figures):
+    await _history(session_factory)
+    fake = FakeDiscord()
+    await _insert(session_factory)
+
+    await _worker(session_factory, fake).sweep()
+
+    (message,) = fake.messages
+    (image,) = message.post.images
+    assert image.data.startswith(b"\x89PNG")
+    (figure,) = figures
+    mentions, price = figure.axes
+    assert mentions.get_position().y0 > price.get_position().y1
+    bars = {num2date(bar.get_center()[0]).date(): bar.get_height() for bar in mentions.containers[0]}
+    assert bars == {DAY - timedelta(days=back): 40 for back in range(1, 15)} | {DAY: 100}
+    assert [patch for patch in mentions.patches if patch.get_hatch()]  # the unpolled days are gaps
+    (band,) = [patch for patch in mentions.patches if patch.get_label() == "usual range"]
+    assert (band.get_y(), band.get_y() + band.get_height()) == (40, 40)
+    assert _marked(mentions) == (DAY, 100, "100")
+    closes = _closes(price)
+    assert max(closes) == SESSIONS[-1] and set(closes.values()) <= {10.0, 10.1}
+    assert _marked(price)[:2] == (SESSIONS[-1], closes[SESSIONS[-1]])
+    low, high = price.get_ylim()
+    assert high - low >= 0.2 * 10.0  # a 1% swing does not fill the panel
+
+    # The image is shown by the post, above the note, with a description of it.
+    top = message.post.layout.view().to_components()
+    (item,) = top[2]["items"]
+    assert item["media"]["url"] == f"attachment://{image.filename}"
+    assert item["description"] == image.description
+    for said in ("GME, three months to Mon Jul 6", "latest 100 on Mon Jul 6", "Usual range: 40 to 40", "Thu Jul 2"):
+        assert said in image.description
+    assert top[3]["content"].startswith("**Mentions are")
+
+
+async def test_a_graph_shows_nothing_newer_than_the_poll(session_factory, figures):
+    await _history(session_factory)
+    later = HIT + timedelta(minutes=1)
+    await _store(
+        session_factory,
+        snapshots=[_snapshot(later, 9_999, rank=1)],
+        bars=[_bar("GME", DAY, 99.0, fetched_at=later), _bar("SPY", DAY, 900.0, fetched_at=later)],
+    )
+
+    await _posted(session_factory)
+
+    mentions, price = figures[0].axes
+    assert _marked(mentions)[1] == 100
+    assert DAY not in _closes(price)
+
+
+async def test_with_nothing_stored_the_graph_says_what_is_missing(session_factory, figures):
+    await _posted(session_factory)
+
+    mentions, price = figures[0].axes
+    assert "No usual range: too little history" in [text.get_text() for text in mentions.texts]
+    assert [text.get_text() for text in price.texts] == ["No closing prices stored"]
+
+
+async def test_a_window_holding_a_suspected_split_has_no_price_line(session_factory, figures):
+    bars = [_bar("GME", SESSIONS[-2], 100.0, adjusted=False), _bar("GME", SESSIONS[-1], 10.0, adjusted=False)]
+    await _store(session_factory, bars=bars)
+    fake = FakeDiscord()
+    await _insert(session_factory)
+
+    await _worker(session_factory, fake).sweep()
+
+    _, price = figures[0].axes
+    assert not price.lines
+    assert "suspected split" in price.texts[0].get_text()
+    assert "no price line" in fake.messages[0].post.images[0].description
+
+
+@pytest.mark.parametrize("broken", ["rs_bot.graphs.mention_history", "rs_bot.graphs.draw_mentions_graph"])
+async def test_a_graph_that_cannot_be_read_or_drawn_is_left_out(session_factory, monkeypatch, caplog, broken):
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted graph fault")
+
+    await _history(session_factory)
+    monkeypatch.setattr(broken, fail)
+    fake = FakeDiscord()
+    await _insert(session_factory)
+    worker = _worker(session_factory, fake)
+
+    await worker.sweep()
+
+    (message,) = fake.messages
+    assert message.post.images == () and GRAPH_FAILED in message.text
+    assert "**Mentions are at a three-month high" in message.text
+    assert worker.counters["graph_failures_total"] == 1
+    assert "could not show the graph of the Alert on GME" in caplog.text
+
+
+async def test_an_alert_does_not_wait_for_a_late_graph(session_factory, monkeypatch):
+    finish = threading.Event()
+
+    def stuck(symbol, graph):
+        finish.wait(30)
+        return b""
+
+    monkeypatch.setattr(rs_bot.graphs, "GRAPH_SECONDS", 0.5)
+    monkeypatch.setattr(rs_bot.graphs, "draw_mentions_graph", stuck)
+    fake = FakeDiscord()
+    await _insert(session_factory)
+    worker = _worker(session_factory, fake)
+    try:
+        async with asyncio.timeout(10):
+            await worker.sweep()
+        assert not finish.is_set()
+    finally:
+        finish.set()
+
+    (message,) = fake.messages
+    assert message.post.images == () and GRAPH_LATE in message.text
+    assert worker.counters["graph_failures_total"] == 1
+
+
+async def test_a_post_discord_refuses_with_its_image_goes_once_without_it(session_factory, notices):
+    fake = FakeDiscord()
+    fake.attach_failure = _refusal(discord.HTTPException, 413)
+    alert_id = await _insert(session_factory)
+    worker = _worker(session_factory, fake)
+
+    await worker.sweep()
+    await worker.sweep()
+
+    (message,) = fake.messages
+    assert message.post.images == () and GRAPH_REFUSED in message.text
+    assert message.post.layout.marker == f"alert #{alert_id}"
+    assert (worker.counters["discord_posts_total"], worker.counters["post_failures_total"]) == (1, 0)
+    assert notices == []
+
+
+async def test_without_attach_files_alerts_and_reports_ping_the_operator_once(session_factory, notices):
+    fake = FakeDiscord()
+    fake.attach_failure = _refusal(discord.Forbidden, 403)
+    async with session_factory() as session:
+        for alert in (_alert(), _alert().model_copy(update={"symbol": "AMC"})):
+            await AlertRepository(session).insert(alert)
+        await session.commit()
+
+    await _worker(session_factory, fake).sweep()
+
+    assert [GRAPH_REFUSED in message.text for message in fake.messages] == [True, True]
+    assert len(fake.reports) == 2
+    (ping,) = notices
+    assert "Attach Files" in ping
+
+
+def _refusal(kind: type[discord.HTTPException], status: int) -> discord.HTTPException:
+    return kind(SimpleNamespace(status=status, reason="planted"), "planted")
