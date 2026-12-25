@@ -15,13 +15,10 @@ from rs_analysis.popularity import Normal
 from rs_analysis.price import Gap, Missing, Move, PriceReading
 from rs_bot.alert_facts import AlertFacts, MentionFacts, MoveFacts
 from rs_bot.render import (
-    CHART_UNAVAILABLE,
-    MAX_TOTAL,
     Post,
     marked_row_id,
     past_hits_field,
     price_field,
-    render_report,
 )
 from rs_bot.render import render as render_post
 from rs_bot.render import render_generic as render_generic_post
@@ -717,28 +714,6 @@ def test_the_marker_survives_a_footer_that_has_to_be_clipped():
 
     assert len(embed.footer.text) <= 2048
     assert _row_id(embed) == 42
-
-
-def test_the_line_saying_the_chart_is_unavailable_counts_towards_discords_limit():
-    # Six fields that fill the embed to the limit with no room for the line.
-    fields = [("n", "v" * 999)] * 5 + [("n", "v" * (MAX_TOTAL - 5 * 1000 - len("ABCD") - 1))]
-
-    bare = render_report("ABCD", None, fields, chart=None)
-
-    assert bare.embed.description == CHART_UNAVAILABLE and not bare.images
-    assert len(bare.embed.fields) == 5 and len(bare.embed) <= MAX_TOTAL
-
-
-def test_taking_the_chart_off_a_full_report_keeps_it_inside_discords_limit(monkeypatch):
-    monkeypatch.setattr(rs_bot.render, "draw_chart", lambda symbol, data: b"png")
-    fields = [("n", "v" * 999)] * 5 + [("n", "v" * (MAX_TOTAL - 5 * 1000 - len("ABCD") - 1))]
-    full = render_report("ABCD", None, fields, chart=object())
-
-    bare = full.without_images()
-
-    assert ([image.data for image in full.images], len(full.embed)) == ([b"png"], MAX_TOTAL)
-    assert bare.embed.description == CHART_UNAVAILABLE and len(bare.embed) <= MAX_TOTAL
-    assert len(full.embed.fields) == 6  # the original is untouched
 
 
 # --- Volume surge ---------------------------------------------------------------------------

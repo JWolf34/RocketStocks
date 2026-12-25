@@ -79,7 +79,7 @@ class ReportCommand:
         view, _ = await send_with_fallback(
             report,
             send,
-            refusal_log=f"could not attach the chart of the Report on {symbol}",
+            refusal_log=f"could not attach the graph of the Report on {symbol}",
             retry_on=lambda exc: True,
         )
         return view

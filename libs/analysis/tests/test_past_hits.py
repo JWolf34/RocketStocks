@@ -1,7 +1,6 @@
 from datetime import UTC, date, datetime, timedelta
 
-from rs_analysis.past_hits import NoMove, PastHit, announced_kinds, past_hits
-from rs_analysis.popularity import chart_data
+from rs_analysis.past_hits import NoMove, announced_kinds, past_hits
 from rs_domain import Announcement, Outcome, StoredDailyBar, TrackRecord
 
 DUE, NA = NoMove.DUE, NoMove.NOT_AVAILABLE
@@ -108,16 +107,6 @@ def test_a_later_runs_outcomes_do_not_reach_an_earlier_as_of_time():
     (found,) = hits(later, as_of=at(date(2026, 12, 10)))
 
     assert (found.day, found.moves) == (date(2026, 12, 7), (0.02, DUE, DUE))
-
-
-def test_the_chart_keeps_the_hits_in_its_range():
-    last = date(2026, 12, 21)
-    inside, outside = (
-        PastHit("popularity_surge", day, at(day), "", posted, False, ())
-        for day, posted in ((date(2026, 9, 21), True), (date(2026, 9, 20), False))
-    )
-
-    assert chart_data(last, {}, [], [], [inside, outside]).hits == (inside,)
 
 
 def test_a_hit_that_only_replied_is_a_case_of_its_own_timed_at_its_hit():

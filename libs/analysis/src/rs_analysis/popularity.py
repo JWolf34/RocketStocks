@@ -1,8 +1,8 @@
 """Popularity maths, pure and deterministic: a stock's normal, the usual range of its daily
-mentions, and the days and closes its chart and graph draw.
+mentions, and the days and closes a graph of them draws.
 
 Normal is the Baseline that ranks Alerts, turned back into a mention count and a rank.
-The chart has one entry per calendar day, so that a day nobody polled is told apart from
+A graph has one entry per calendar day, so that a day nobody polled is told apart from
 a day the stock was not discussed.
 """
 
@@ -13,7 +13,6 @@ from datetime import date, datetime, timedelta
 import numpy as np
 
 from rs_analysis.outcomes import SessionGrid, align, unadjusted_split
-from rs_analysis.past_hits import PastHit
 from rs_analysis.popularity_score import BASELINE_DAYS, baseline, readings_over
 from rs_domain import StoredDailyBar
 
@@ -51,12 +50,11 @@ class MentionDay:
 
 @dataclass(frozen=True)
 class ChartData:
-    """What a chart draws: every day of its range, the closing price of every session
-    in it, None where the stock has no bar for that session, and the past hits in it."""
+    """What a graph of mentions and closes draws: every day of its range and the closing
+    price of every session in it, None where the stock has no bar for that session."""
 
     days: tuple[MentionDay, ...]
     closes: tuple[tuple[date, float | None], ...]
-    hits: tuple[PastHit, ...] = ()
 
     @property
     def polled(self) -> list[tuple[date, int]]:
@@ -78,7 +76,6 @@ def chart_data(
     highs: Mapping[date, int],
     stock: Sequence[StoredDailyBar],
     benchmark: Sequence[StoredDailyBar],
-    hits: Sequence[PastHit] = (),
 ) -> ChartData:
     """The chart ending on `last`. `highs` holds the stock's highest mention reading on
     each day that had any poll. The benchmark's bars say which sessions there were."""
@@ -92,7 +89,6 @@ def chart_data(
     return ChartData(
         days,
         tuple((day, closes.get(day)) for day in sessions if first <= day <= last),
-        tuple(hit for hit in hits if first <= hit.day <= last),
     )
 
 

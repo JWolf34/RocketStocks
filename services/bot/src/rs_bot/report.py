@@ -2,11 +2,11 @@
 
 `build_report` reads nothing newer than its as-of time and answers with a finished
 `Post`, which every way of sending takes as it is. Each section reads for itself, so
-one that fails is logged, counted and says so while the others still show. The chart is
-read and drawn the same way: without it the text says it is unavailable. The past hits of
-both Triggers are read once for their section, the chart's marks and the Track records.
+one that fails is logged, counted and says so while the others still show. The graph is
+read and drawn the same way (`graphs`): without it the post says it is unavailable. The past
+hits of both Triggers are read once for their section and the Track records.
 
-Price and Volume each add a line on the session under way, from the latest intraday reading
+Price and volume each add a line on the session under way, from the latest intraday reading
 at or before the as-of time: from the first mark of a session until that session's daily bar
 is stored, and never on another day.
 
@@ -14,16 +14,15 @@ Every way of sending one goes through `send_with_fallback`, as an Alert does, so
 image never costs the text.
 """
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from functools import partial
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from rs_analysis.alert_note import move_size, typical_move_before
 from rs_analysis.intraday import (
     SMALL_STOCK_VOLUME_CURVE,
     STALE_AFTER,
@@ -39,12 +38,7 @@ from rs_analysis.past_hits import (
     announced_kinds,
     past_hits,
 )
-from rs_analysis.popularity import (
-    ChartData,
-    chart_data,
-    chart_start,
-    normal_popularity,
-)
+from rs_analysis.popularity import normal_popularity
 from rs_analysis.popularity_score import baseline_window
 from rs_analysis.price import (
     LOOKBACK,
@@ -53,28 +47,32 @@ from rs_analysis.price import (
     volume_reading,
 )
 from rs_bot.discord_sender import report_discord_health
+from rs_bot.graphs import report_graph
 from rs_bot.render import (
+    HistorySection,
     NoOptions,
+    OptionsSection,
+    PopularitySection,
     Post,
-    no_options_field,
+    PriceNow,
+    PriceSection,
+    ReportData,
+    VolumeNow,
+    VolumeSection,
+    alert_next_earnings,
     no_reading_line,
-    options_field,
-    past_hits_field,
-    popularity_field,
-    price_field,
-    price_today_line,
     render_report,
-    track_record_field,
-    unreadable_field,
-    volume_field,
-    volume_today_line,
 )
 from rs_domain import (
     BENCHMARK,
+    FRESH_FOR_SESSIONS,
     POPULARITY_SURGE,
     VOLUME_SURGE,
+    Alert,
+    FactUnavailable,
     FetchStatus,
     IntradayReading,
+    NextEarningsFact,
     OpenInterest,
     StoredDailyBar,
     TrackRecord,
@@ -89,7 +87,6 @@ from rs_query import (
     bars_with_benchmark,
     chain,
     daily_bars_as_of,
-    daily_mentions,
     evening_sessions,
     latest_popularity,
     latest_reading,
@@ -102,11 +99,10 @@ from rs_query import (
     security_name,
     settled_open_interest_as_of,
     stock_outcomes,
+    upcoming_earnings,
 )
 
 logger = logging.getLogger(__name__)
-
-_Field = tuple[str, str]
 
 
 def refused(exc: discord.HTTPException) -> bool:
@@ -160,12 +156,12 @@ class AttachFilesPing:
             )
 
 
-async def _popularity(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
+async def _popularity(session: AsyncSession, symbol: str, as_of: datetime) -> PopularitySection:
     latest = await latest_popularity(session, symbol, as_of)
     if latest is None:
-        return popularity_field(None, None)
+        return PopularitySection(None, None)
     window = await popularity_window(session, symbol, *baseline_window(eastern_day(as_of)))
-    return popularity_field(latest, normal_popularity(*window))
+    return PopularitySection(latest, normal_popularity(*window))
 
 
 @dataclass(frozen=True)
@@ -211,29 +207,31 @@ async def _today(
     )
 
 
-async def _price(
-    session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar
-) -> _Field:
+async def _price(session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar) -> PriceSection:
     stock, benchmark = await bars_with_benchmark(session, symbol, as_of, lookback=LOOKBACK)
     is_benchmark = symbol == BENCHMARK
     today = await _today(session, symbol, as_of, calendar, stock)
-    line = today if isinstance(today, str) else None
+    shown: PriceNow | str | None = today if isinstance(today, str) else None
     if isinstance(today, _Today):
         mark = today.reading.polled_at
         against = None if is_benchmark else await latest_reading(session, BENCHMARK, mark)
         if against is not None and against.polled_at != mark:
             against = None
         moved = price_today(today.reading, against, is_benchmark=is_benchmark)
-        line = price_today_line(today.day, today.reading, moved, stale=today.stale)
-    return price_field(price_reading(stock, benchmark, is_benchmark=is_benchmark), line)
+        multiple = None
+        if isinstance(moved.change, float) and isinstance(moved.benchmark_change, float):
+            typical = typical_move_before(stock, benchmark, today.day)
+            multiple = move_size(moved.change - moved.benchmark_change, typical)
+        shown = PriceNow(today.day, today.reading, moved, today.stale, multiple)
+    return PriceSection(price_reading(stock, benchmark, is_benchmark=is_benchmark), shown)
 
 
 async def _volume(
     session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar
-) -> _Field:
+) -> VolumeSection:
     stock, benchmark = await bars_with_benchmark(session, symbol, as_of, lookback=LOOKBACK)
     today = await _today(session, symbol, as_of, calendar, stock)
-    line = today if isinstance(today, str) else None
+    shown: VolumeNow | str | None = today if isinstance(today, str) else None
     if isinstance(today, _Today):
         traded = volume_today(
             today.reading,
@@ -245,8 +243,8 @@ async def _volume(
             curve=VOLUME_CURVE,
             small_stock_curve=SMALL_STOCK_VOLUME_CURVE,
         )
-        line = volume_today_line(today.day, today.reading, traded, stale=today.stale)
-    return volume_field(volume_reading(stock, benchmark), line)
+        shown = VolumeNow(today.day, today.reading, traded, today.stale)
+    return VolumeSection(volume_reading(stock, benchmark), shown)
 
 
 async def _session_before(session: AsyncSession, day: date, as_of: datetime) -> date | None:
@@ -270,17 +268,17 @@ async def _open_interest(
     return NoOpenInterest.NO_CONTRACTS if settled.fetch.status is FetchStatus.EMPTY else NoOpenInterest.NOT_FETCHED
 
 
-async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
+async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> OptionsSection:
     """The latest evening chain stored by `as_of`, against the sessions before it."""
     if await optionable(session, symbol, as_of) is False:
-        return no_options_field(NoOptions.NOT_LISTED)
+        return OptionsSection(None, NoOptions.NOT_LISTED)
     sessions = await evening_sessions(session, symbol, as_of, limit=NORMAL_VOLUME_SESSIONS + 1)
     stored = await chain(session, symbol, sessions[0].session_date) if sessions else None
     if stored is None:
-        return no_options_field(NoOptions.NOT_STORED)
+        return OptionsSection(None, NoOptions.NOT_STORED)
     day, status = stored.fetch.session_date, stored.fetch.status
     if status is not FetchStatus.OK:
-        return no_options_field(NoOptions.EMPTY if status is FetchStatus.EMPTY else NoOptions.NOT_FETCHED, day)
+        return OptionsSection(day, NoOptions.EMPTY if status is FetchStatus.EMPTY else NoOptions.NOT_FETCHED)
     earlier = sessions[1:]
     own = await _open_interest(session, symbol, day, as_of)
     previous = await _session_before(session, day, as_of)
@@ -292,7 +290,7 @@ async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> _Fiel
         previous_session=previous,
         earlier_totals=[s.contracts_traded for s in earlier if s.contracts_traded is not None],
     )
-    return options_field(day, activity)
+    return OptionsSection(day, activity)
 
 
 # Each Trigger and when its stored data begins, in the order a Report names them.
@@ -302,17 +300,7 @@ _FOLLOWED: tuple[tuple[str, Callable[[AsyncSession, datetime], Awaitable[datetim
 )
 
 
-@dataclass(frozen=True)
-class _History:
-    """A stock's past hits, newest first, and what the sections using them also show."""
-
-    hits: tuple[PastHit, ...]
-    # The Trigger, kind and Track record of each kind that has fired on the stock.
-    records: list[tuple[str, str, list[TrackRecord]]]
-    since: dict[str, datetime | None]
-
-
-async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> _History:
+async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> HistorySection:
     read = []
     for trigger, _ in _FOLLOWED:
         records = {kind: await latest_track_records(session, trigger, kind) for kind in TRACK_RECORD_KINDS[trigger]}
@@ -343,26 +331,27 @@ async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> _Hist
         fired_records.extend((trigger, kind, rows) for kind, rows in records.items() if kind in fired)
     hits.sort(key=lambda hit: (hit.day, hit.case_at), reverse=True)
     since = {trigger: await begins(session, as_of) for trigger, begins in _FOLLOWED}
-    return _History(tuple(hits), fired_records, since)
+    return HistorySection(tuple(hits), since, fired_records)
 
 
-async def mention_history(
-    session: AsyncSession, symbol: str, as_of: datetime
-) -> tuple[date, dict[date, int], tuple[StoredDailyBar, ...], tuple[StoredDailyBar, ...]]:
-    """The last day of a chart or graph as of `as_of`, and each polled day's mentions, the
-    stock's bars and SPY's over the three months ending then."""
-    last = eastern_day(as_of)
-    first = chart_start(last)
-    highs = await daily_mentions(session, symbol, first, as_of)
-    stock = await daily_bars_as_of(session, symbol, as_of, since=first)
-    benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=first)
-    return last, highs, stock, benchmark
-
-
-async def _chart_data(
-    session: AsyncSession, symbol: str, as_of: datetime, hits: tuple[PastHit, ...]
-) -> ChartData:
-    return chart_data(*await mention_history(session, symbol, as_of), hits)
+async def _next_earnings(
+    session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar
+) -> NextEarningsFact | FactUnavailable:
+    """The next report the stored earnings calendar lists, while it is recent enough to trust."""
+    found = await upcoming_earnings(session, symbol, as_of)
+    if found is None:
+        return FactUnavailable(reason="no earnings calendar is stored")
+    age = calendar.sessions_in_range(found.snapshot_date + timedelta(days=1), eastern_day(as_of))
+    if len(age) > FRESH_FOR_SESSIONS:
+        return FactUnavailable(reason="the stored earnings calendar is out of date")
+    if found.report is None:
+        return FactUnavailable(reason="the stored earnings calendar lists none")
+    time_of_day = found.report.time_of_day
+    return NextEarningsFact(
+        date=found.report.report_date,
+        estimated=False,
+        time_of_day=None if time_of_day is None else time_of_day.value,
+    )
 
 
 async def build_report(
@@ -372,62 +361,53 @@ async def build_report(
     *,
     counters: dict[str, int],
     calendar: TradingCalendar,
-    at_alert: tuple[str, str] | None = None,
-    footer: str | None = None,
+    thread: tuple[int, Alert] | None = None,
 ) -> Post:
-    """`at_alert` (the price saved with an Alert) and `footer` are a thread Report's own.
-    One with `at_alert` also leaves out the Track records, as the Alert shows its own, and the
-    Alert's own day from the past hits."""
+    """`thread` is the Alert, with its id, whose thread the Report goes into. Such a Report
+    repeats what was saved with the Alert, leaves out the Track records, as the Alert shows its
+    own, and leaves the Alert's own day out of the past hits."""
 
     def failed(what: str) -> None:
         """Log and count one part that could not be read or drawn; call while handling it."""
         counters["report_part_failures_total"] += 1
         logger.exception("could not %s of the Report on %s", what, symbol)
 
-    try:
-        async with session_factory() as session:
-            name = await security_name(session, symbol, as_of)
-    except Exception:
-        failed("read the company name")
-        name = None
-
-    fields = [] if at_alert is None else [at_alert]
-    # In the order a Report shows them.
-    in_order: tuple[tuple[str, Callable[[AsyncSession, str, datetime], Awaitable[_Field]]], ...] = (
-        ("Popularity", _popularity),
-        ("Price", partial(_price, calendar=calendar)),
-        ("Volume", partial(_volume, calendar=calendar)),
-        ("Options", _options),
-    )
-    for title, section in in_order:
+    async def part[T](what: str, read: Callable[[AsyncSession], Awaitable[T]]) -> T | None:
         try:
             async with session_factory() as session:
-                fields.append(await section(session, symbol, as_of))
+                return await read(session)
         except Exception:
-            failed(f"read the {title} section")
-            fields.append(unreadable_field(title))
-    hits: tuple[PastHit, ...] = ()
-    try:
-        async with session_factory() as session:
-            history = await _history(session, symbol, as_of)
-        hits = history.hits
-        if at_alert is not None:
-            # One Alert a day, so what the as-of day holds is the Alert's own.
-            hits = tuple(hit for hit in hits if hit.day != eastern_day(as_of))
-        sections = [past_hits_field(hits, history.since, as_of, is_benchmark=symbol == BENCHMARK)]
-        if at_alert is None:
-            sections.extend(track_record_field(trigger, rows, kind) for trigger, kind, rows in history.records)
-        fields.extend(sections)
-    except Exception:
-        failed("read the Past hits section")
-        fields.append(unreadable_field("Past hits"))
-        if at_alert is None:
-            fields.append(unreadable_field("Track record"))
-    try:
-        async with session_factory() as session:
-            data = await _chart_data(session, symbol, as_of, hits)
-        # Drawn with the session closed: renders queue for each other.
-        return await asyncio.to_thread(render_report, symbol, name, fields, chart=data, footer=footer)
-    except Exception:
-        failed("draw the chart")
-        return render_report(symbol, name, fields, chart=None, footer=footer)
+            failed(what)
+            return None
+
+    name = await part("read the company name", lambda s: security_name(s, symbol, as_of))
+    popularity = await part("read the Popularity section", lambda s: _popularity(s, symbol, as_of))
+    price = await part("read the Price section", lambda s: _price(s, symbol, as_of, calendar=calendar))
+    volume = await part("read the Volume section", lambda s: _volume(s, symbol, as_of, calendar=calendar))
+    options = await part("read the Options section", lambda s: _options(s, symbol, as_of))
+    history = await part("read the Past hits section", lambda s: _history(s, symbol, as_of))
+    if history is not None and thread is not None:
+        # One Alert a day, so what the as-of day holds is the Alert's own.
+        own_day = eastern_day(as_of)
+        history = replace(history, hits=tuple(hit for hit in history.hits if hit.day != own_day))
+    earnings: NextEarningsFact | FactUnavailable | None
+    if thread is not None:
+        earnings = alert_next_earnings(thread[1])
+    else:
+        earnings = await part("read the next earnings", lambda s: _next_earnings(s, symbol, as_of, calendar=calendar))
+    graph = await report_graph(session_factory, symbol, as_of, failed=lambda: failed("draw the graph"))
+    return render_report(
+        ReportData(
+            symbol=symbol,
+            name=name,
+            as_of=as_of,
+            popularity=popularity,
+            price=price,
+            volume=volume,
+            options=options,
+            history=history,
+            earnings=earnings or FactUnavailable(reason="it could not be read"),
+            graph=graph,
+            thread=thread,
+        )
+    )

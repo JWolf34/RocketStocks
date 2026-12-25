@@ -84,7 +84,7 @@ async def test_sweep_drains_backlog_in_id_order_and_stamps(session_factory):
 async def test_poison_send_skips_row_and_retries_next_sweep(session_factory):
     ids = await _insert(session_factory, _alert("AAA"), _alert("BAD"), _alert("CCC"))
     sender = FakeDiscord()
-    sender.fail_when = lambda post: "BAD" in post.embed.title
+    sender.fail_when = lambda post: post.embed is not None and "BAD" in post.embed.title  # an Alert's, not a Report
     worker = _worker(session_factory, sender, retry_gap_seconds=0)
 
     await worker.sweep()
@@ -124,7 +124,7 @@ async def test_deterministic_failure_stops_at_the_cap_with_one_ops_notice(
 ):
     ids = await _insert(session_factory, _alert("BAD"), _alert("CCC"))
     sender = FakeDiscord()
-    sender.fail_when = lambda post: "BAD" in post.embed.title
+    sender.fail_when = lambda post: post.embed is not None and "BAD" in post.embed.title  # an Alert's, not a Report
     worker = _worker(session_factory, sender, max_attempts=3, retry_gap_seconds=0)
 
     for _ in range(6):

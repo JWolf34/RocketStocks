@@ -1,6 +1,6 @@
 """Presses of the Paper trade button every Report carries, and the form they open.
 
-A Report's message holds a plain button naming its stock (`render.paper_trade_button`).
+A Report's message holds a plain button naming its stock (`layout.paper_trade_button`).
 Presses are recognised by that name alone, so they work after a restart, for any member and
 on any Report, with nothing kept per message. The form hands what it was given to
 `TradeCommand`, so it answers as `/trade` does.
@@ -10,6 +10,7 @@ import re
 
 import discord
 
+from rs_bot.layout import PAPER_TRADE_PREFIX, paper_trade_button
 from rs_bot.paper_render import (
     FORM_SHARES_HINT,
     FORM_SHARES_LABEL,
@@ -17,7 +18,6 @@ from rs_bot.paper_render import (
     FORM_SIDES,
     form_title,
 )
-from rs_bot.render import PAPER_TRADE_PREFIX, paper_trade_button
 from rs_bot.trade import TradeCommand
 from rs_domain import TradeSide
 

@@ -27,31 +27,40 @@ It posts by itself into every Alert's thread and stays as posted.
 ## Implementation decisions
 
 ### Layout
-Sections in this order, sized for a phone (invented stock and numbers):
+The Report is posted in the component layout the Alerts use, sized for a phone (invented stock and numbers):
 
 ```
-[chart: mentions over closing price]
-ABCD · Example Corp
-Popularity (as of 2:30 PM today)
-  #12 with 340 mentions, 5.7x its normal 60
-  Normal rank: #85
-Price (closed Mon Dec 21 at $42.10)
-        move  vs SPY  x typical
-   1d  +6.2%   +5.9%       2.4x
-   5d  +9.8%   +8.7%       1.6x
-  20d  +3.1%   +1.0%       0.1x
-Volume (Mon Dec 21)
-  18.4M shares, 3.1x its normal 5.9M
-Past surges (6 since March, moves vs SPY after each)
-             1d     5d    20d
-  Dec  8 * +2.1%  +0.4%    due
-  Nov 12 * -0.8%  -3.2%  +1.5%
-  Sep  3   +4.0%  +1.1%  -6.2%
-  * posted as an Alert
-Track record: Popularity surge (the table the Alert shows)
+ABCD Report
++ panel ----------------------------------------------------------+
+| ABCD · Example Corp                                             |
+| $42.10 at the close of Mon Dec 21, +6.20% from the previous     |
+| close                                                           |
+| Next earnings: Feb 4, 2027 (after the close)                    |
+| [graph: daily candles with a 20-day average, volume, mentions]  |
+| Volume and mentions are 2x normal or more; the price is up 6.2% |
+| on Mon Dec 21.                                                  |
+| Price:  Options:  Popularity:  Past hits:                       |
+| > Popularity          #12 with 340 mentions, 5.7x normal        |
+| > Price and volume    +6.2% on Mon Dec 21, volume 3.1x normal   |
+| > Options             150 contracts, 1.5x normal                |
+| > Past hits           6 Popularity surge, no Volume surge       |
+| As-of times                                                     |
++-----------------------------------------------------------------+
+[Share] [Paper trade]
 ```
 
-- Milestone 5's options section goes after Volume; earnings goes after Price when it returns.
+- The panel is grey for `/report` and takes its Trigger's colour nowhere: a Report belongs to no one Trigger.
+- The panel names the stock and its price with the change from the previous close: the latest reading of the session under way, or else the last close.
+  A thread Report shows the price saved with its Alert, with its quote time, or the reason it is missing.
+- Next earnings: a thread Report repeats what its Alert saved; `/report` reads the latest nightly earnings snapshot, and says why there is none or that the calendar is out of date (more than two sessions old).
+- The note's conclusion names the measures at 2x their normal or more, with the direction of the price, or says none is.
+  The measures are volume, mentions, options volume, and the price move against the stock's typical move (not for SPY, which has no benchmark).
+  A measure that cannot be compared is not counted as normal: the conclusion says "that could be compared".
+- Each row is closed on a one-line finding; open, it holds the figures and a line on how to read them.
+  `/report` adds a Track record row for each Trigger, or kind of hit, that has fired on the stock.
+- A `/report` too long for one post keeps the explanation on its first Track record only, and if still too long drops the how-to-read lines. No figure is dropped.
+- Share and Paper trade sit inside the post, below the panel.
+- A section that cannot be read keeps its row and says so.
 - Moments use Discord timestamp markup; session dates are shown as dates.
 - The wording describes and never advises, and nothing is labelled "Unusual": a multiple is shown, and deciding what is Unusual belongs to a Trigger.
 - The Report goes through the bot's one rendering layer and its size limits.
@@ -82,12 +91,15 @@ Track record: Popularity surge (the table the Alert shows)
 - Normal volume is the median of the 60 sessions before the one shown. Milestone 5's Trigger uses the same definition.
 - Under 20 earlier sessions, volume is shown with "too little history to say what's normal".
 
-### Chart
-- Two panels on one date axis covering 3 months: daily mentions as bars above, the closing price as a line below. The range is not selectable.
-- A day's bar is its highest mention reading. A completed poll day without the stock is zero; a day with no polls at all is hatched "no data".
-- Every past surge in the range is marked, solid when it was posted as an Alert and hollow otherwise.
-- It is drawn with matplotlib, off the event loop, as an image that suits Discord's dark theme, and sits above the text.
-- If drawing or attaching fails, the text goes out and says the chart is unavailable.
+### Graph
+- Three panels on one date axis covering 3 months: daily candles with a 20-day average, above daily volume, above daily mentions. The range is not selectable.
+- A candle is hollow when the session closed at or above its open and solid when it closed below. A session without a bar is a gap.
+- The average is of the 20 sessions ending that day, and is missing unless each of them has a bar.
+- A day's mentions are its highest reading. A completed poll day without the stock is zero; a day with no polls at all is hatched "no data".
+- A graph holding a suspected split has no price candles or average and says why.
+- Past hits are not marked; the Past hits row lists them.
+- It is drawn with matplotlib, off the event loop, as an image that suits Discord's dark theme, with a text description of what it shows.
+- If drawing or attaching fails, the post goes out with a line saying the graph is unavailable.
 
 ### Past surges
 - A row is one case of a Trigger on one Eastern day, as Outcomes define it, posted or not, live or replayed. Only the rule version most recently measured is used.
@@ -113,8 +125,8 @@ Track record: Popularity surge (the table the Alert shows)
 - The ticker field suggests up to 25 stocks from the latest Universe, symbol matches before company names.
 - Input is normalised: any case, a leading `$`, and `BRK/B` or `BRK-B` for `BRK.B`.
 - A stock outside the latest Universe gets a private "I don't track that". With no Universe stored, it says that instead.
-- Share posts the same text and image, without rebuilding them, where the command was run, with "shared by" the member and no notification to anyone.
-- A Report can be shared once. The button goes away after that, or shortly before Discord's 15-minute limit. A bot restart also ends it.
+- Share posts the same Report, without rebuilding it, where the command was run, with "shared by" the member and no notification to anyone.
+- A Report can be shared once. The Share button goes away after that, or shortly before Discord's 15-minute limit. A bot restart also ends it. The Report and Paper trade stay.
 
 ### Usage record
 - A new table holds one row per Report shown by `/report`: the member's Discord ID, the time and whether it was shared.
@@ -123,7 +135,7 @@ Track record: Popularity surge (the table the Alert shows)
 
 ### Database, permissions and docs
 - The two new tables come with Alembic migrations and bot-only grants. The bot gains read access to Outcomes and the Universe tables; `serve` gains nothing.
-- The bot needs Discord's Attach Files permission, added to `docs/operations.md`. Without it, Reports post without charts and the operator is pinged once.
+- The bot needs Discord's Attach Files permission, added to `docs/operations.md`. Without it, Reports post without graphs and the operator is pinged once.
 - `/report`'s past days are cached if the imported history makes it slow; the ticket records the time measured.
 - Rewritten in place: the vision and `CONTEXT.md` (the name Report is final, the Track record rule), ADR 0004 (private `/report` with Share, the Report in the thread), and the 40-line spec cap in the vision and `CLAUDE.md`.
 
@@ -132,15 +144,15 @@ Track record: Popularity surge (the table the Alert shows)
 - Main seam, new: the `/report` handler, from a ticker to the message sent. It covers every section, each missing-data reason, normalisation, suggestions, privacy, Share and the usage row.
 - Second seam, existing: the delivery sweep with the fake Discord. It covers Alert before Report, retry, a crash between send and record, giving up, the as-of rule and no Report for older Alerts.
 - The new maths (moves, normal volume, chart days) also gets direct tests in `rs_analysis`, as the Outcomes maths does.
-- The chart is tested through the data it draws, plus one check that a valid image comes out. There are no pixel comparisons.
+- The graph is tested through the data it draws, plus one check that a valid image comes out. There are no pixel comparisons.
 - The role tests prove the bot can read Outcomes and the Universe, and still cannot read Schwab tokens.
-- Gates: ruff, mypy, import-linter, the clock and plan-citation gates, the migration drift check and CI's image build, with the chart drawn as the image's non-root user.
+- Gates: ruff, mypy, import-linter, the clock and plan-citation gates, the migration drift check and CI's image build, with the graph drawn as the image's non-root user.
 
 ## Out of scope
 Options and earnings sections; prices during the day; new Triggers; choosing a chart range; Reports for already posted Alerts; editing a posted Report; a Report button on Alerts; Reports through `serve`; AI-written text; comparing stocks; watchlists.
 
 ## Done
-- On portainer, a real Alert gets its Report in the thread, and the chart and tables read properly on a phone.
+- On portainer, a real Alert gets its Report in the thread, and the graph and tables read properly on a phone.
 - The usage record shows at least one friend besides John running `/report`, and at least one says they read Reports in Alert threads.
 - The bot-restart rehearsal passes with a Report in flight, and CI is green.
 - The kill test runs over what shipped.

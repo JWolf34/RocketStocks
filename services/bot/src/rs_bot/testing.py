@@ -17,7 +17,7 @@ from typing import Any
 import discord
 
 from rs_bot.discord_sender import report_nonce
-from rs_bot.layout import MAX_IMAGES, check_layout
+from rs_bot.layout import MAX_IMAGES, Layout, check_layout
 from rs_bot.pings import GuildUnavailable, RoleInfo
 from rs_bot.render import (
     MAX_FIELDS,
@@ -78,6 +78,28 @@ def post_text(post: Post, role_ids: Sequence[int] = ()) -> str:
     assert embed is not None
     parts = [embed.title, embed.description, *(f"{f.name}\n{f.value}" for f in embed.fields), embed.footer.text]
     return "\n".join(part for part in parts if part)
+
+
+def row_texts(post: Layout) -> dict[str, str]:
+    """Each row's open text without its closing line on how to read it, by label."""
+    return {row.label: row.text.rsplit("\n-# ", 1)[0] for row in post.rows}
+
+
+def sections(post: Layout) -> dict[str, str]:
+    """Each section of a Report's rows as its heading and what stands under it."""
+    found: dict[str, str] = {}
+    for label, text in row_texts(post).items():
+        lines = text.split("\n")
+        if label == "Price and volume":
+            volume = next(n for n, line in enumerate(lines) if line.startswith("Volume"))
+            for part in (lines[:volume], lines[volume:]):
+                head, _, unreadable = part[0].partition(": this ")
+                found[head] = f"This {unreadable}" if unreadable else "\n".join(part[1:])
+        elif label in ("Options", "Past hits") and lines[0].startswith(label):
+            found[lines[0]] = "\n".join(lines[1:])
+        else:
+            found[label] = text
+    return found
 
 
 def check_message(message: Mapping[str, Any]) -> None:

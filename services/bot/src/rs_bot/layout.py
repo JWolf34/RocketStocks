@@ -1,5 +1,5 @@
-"""Posts in Discord's component layout: the header line, the panel, the main graph, the note,
-the expandable rows and the source line, and the check that a finished post is inside
+"""Posts in Discord's component layout: the header line, the panel, its buttons, the main graph,
+the note, the expandable rows and the source line, and the check that a finished post is inside
 Discord's limits.
 
 discord.py has no class for Discord's Collapsible, so this module carries a small one. When
@@ -24,6 +24,7 @@ _SOURCE_PREFIX = "-# "  # Discord's small text
 _SEPARATOR = " · "
 # As long as a role's mention can be, so a post checked without its ping still fits with it.
 _ANY_ROLE = 10**19
+PAPER_TRADE_PREFIX = "paper-trade:"
 
 
 def dollars(price: float | Decimal) -> str:
@@ -38,6 +39,18 @@ def source_marker(components: Sequence[object]) -> str | None:
     if not isinstance(text, str) or not text.startswith(_SOURCE_PREFIX):
         return None
     return text.removeprefix(_SOURCE_PREFIX).rsplit(_SEPARATOR, 1)[-1]
+
+
+def paper_trade_button(symbol: str) -> discord.ui.Button:
+    """A Report's Paper trade button, naming its stock (`trade_button` answers a press)."""
+    return discord.ui.Button(
+        label="Paper trade", style=discord.ButtonStyle.secondary, custom_id=f"{PAPER_TRADE_PREFIX}{symbol}"
+    )
+
+
+def shared_by_line(mention: str) -> str:
+    """What a shared post says above itself."""
+    return f"Shared by {mention}"
 
 
 # The lines that stand where a graph would be, saying why it is not.
@@ -70,9 +83,10 @@ class Layout:
     note: str
     rows: tuple[Row, ...]
     as_of: tuple[str, ...]  # the source line's times
-    marker: str  # closes the source line; what the post is found by
+    marker: str | None  # closes the source line; what the post is found by, when it is looked for
     # The main graph, the line saying why it is missing, or nothing for a post with none.
     graph: PostImage | str | None = None
+    paper_trade: str | None = None  # the stock its Paper trade button names, when it has one
 
     @property
     def images(self) -> tuple[PostImage, ...]:
@@ -83,21 +97,39 @@ class Layout:
         """The same post saying, where each image was, that Discord refused it."""
         return replace(self, graph=GRAPH_REFUSED) if self.images else self
 
-    def view(self, role_ids: Sequence[int] = ()) -> discord.ui.LayoutView:
-        """A new view of the post, its header line pinging `role_ids`."""
+    def items(
+        self, role_ids: Sequence[int] = (), *, shared_by: str | None = None, share: discord.ui.Button | None = None
+    ) -> "list[discord.ui.Item[discord.ui.LayoutView]]":
+        """A new set of the post's parts, its header line pinging `role_ids`. `shared_by` stands
+        above it, and `share` is the Share button under its panel, before Paper trade."""
         header = " ".join([*(f"<@&{role_id}>" for role_id in role_ids), self.header])
-        view = discord.ui.LayoutView(timeout=None)
-        view.add_item(discord.ui.TextDisplay(header))
-        view.add_item(discord.ui.Container(discord.ui.TextDisplay(self.panel), accent_colour=self.colour))
+        items: list[discord.ui.Item[discord.ui.LayoutView]] = []
+        if shared_by is not None:
+            items.append(discord.ui.TextDisplay(shared_by))
+        items.append(discord.ui.TextDisplay(header))
+        items.append(discord.ui.Container(discord.ui.TextDisplay(self.panel), accent_colour=self.colour))
+        buttons = [] if share is None else [share]
+        if self.paper_trade is not None:
+            buttons.append(paper_trade_button(self.paper_trade))
+        if buttons:
+            items.append(discord.ui.ActionRow(*buttons))
         if isinstance(self.graph, PostImage):
-            item = discord.MediaGalleryItem(f"attachment://{self.graph.filename}", description=self.graph.description)
-            view.add_item(discord.ui.MediaGallery(item))
+            media = discord.MediaGalleryItem(f"attachment://{self.graph.filename}", description=self.graph.description)
+            items.append(discord.ui.MediaGallery(media))
         elif self.graph is not None:
-            view.add_item(discord.ui.TextDisplay(self.graph))
-        view.add_item(discord.ui.TextDisplay(self.note))
-        view.add_item(Collapsible(self.rows))
-        view.add_item(discord.ui.TextDisplay(_SOURCE_PREFIX + _SEPARATOR.join([*self.as_of, self.marker])))
-        view.stop()  # only drawn: nothing in it is pressed
+            items.append(discord.ui.TextDisplay(self.graph))
+        items.append(discord.ui.TextDisplay(self.note))
+        items.append(Collapsible(self.rows))
+        source = self.as_of if self.marker is None else (*self.as_of, self.marker)
+        items.append(discord.ui.TextDisplay(_SOURCE_PREFIX + _SEPARATOR.join(source)))
+        return items
+
+    def view(self, role_ids: Sequence[int] = (), *, shared_by: str | None = None) -> discord.ui.LayoutView:
+        """A new view of the post as `items` has it."""
+        view = discord.ui.LayoutView(timeout=None)
+        for item in self.items(role_ids, shared_by=shared_by):
+            view.add_item(item)
+        view.stop()  # only drawn: a Paper trade press is answered by its name (`trade_button`)
         return view
 
 
@@ -171,7 +203,16 @@ def check_layout(components: list[dict[str, Any]], *, images: int) -> None:
 
 
 def check_finished(layout: Layout) -> None:
-    """`check_layout` on a layout as it will be sent, with room for its role ping, and as it
-    goes again if Discord refuses its images."""
+    """`check_layout` on a layout at its largest as it will be sent, with room for its role
+    ping or, on a Report, for Share and the line saying who shared it, and as it goes again if
+    Discord refuses its images."""
+    report = layout.paper_trade is not None
+    roles = () if report else (_ANY_ROLE,)
+    shared_by = shared_by_line(f"<@{_ANY_ROLE}>") if report else None
     for shown in (layout, layout.without_images()):
-        check_layout(shown.view([_ANY_ROLE]).to_components(), images=len(shown.images))
+        share: discord.ui.Button | None = discord.ui.Button(label="Share") if report else None
+        view = discord.ui.LayoutView(timeout=None)
+        for item in shown.items(roles, shared_by=shared_by, share=share):
+            view.add_item(item)
+        view.stop()
+        check_layout(view.to_components(), images=len(shown.images))
