@@ -9,7 +9,14 @@ import httpx
 
 from rs_bot.counters import new_counters
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FakeRoles, FixedClock, volume_alert
+from rs_bot.testing import (
+    CHANNEL,
+    HIT,
+    FakeDiscord,
+    FakeRoles,
+    FixedClock,
+    volume_alert,
+)
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_domain import POPULARITY_SURGE, VOLUME_SURGE, Alert
@@ -22,6 +29,7 @@ ROLE = 501
 
 def _worker(session_factory, fake: FakeDiscord, roles: FakeRoles | None, **overrides) -> SweepWorker:
     options = {
+        "alert_channel_id": CHANNEL,
         "clock": FixedClock(),
         "sweep_seconds": 60,
         "health": HealthTracker("bot"),

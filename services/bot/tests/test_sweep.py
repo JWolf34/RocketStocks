@@ -22,7 +22,7 @@ import pytest
 
 from rs_bot.counters import new_counters
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import FakeDiscord, FixedClock
+from rs_bot.testing import CHANNEL, FakeDiscord, FixedClock
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_domain import (
@@ -37,6 +37,7 @@ from rs_sources.calendar import ExchangeCalendar
 
 def _worker(session_factory, discord_fake: FakeDiscord, **overrides) -> SweepWorker:
     options = {
+        "alert_channel_id": CHANNEL,
         "clock": FixedClock(),
         "sweep_seconds": 60,
         "health": HealthTracker("bot"),

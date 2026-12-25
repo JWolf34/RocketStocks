@@ -1,4 +1,4 @@
-"""The AlertSender seam in memory: one channel, its threads, and Discord's nonce rule.
+"""The AlertSender seam in memory: channels, their threads, and Discord's nonce rule.
 
 Messages are kept the way Discord keeps them, so a test can plant what a crashed process
 left behind. A second send with a nonce already used is answered with the first message
@@ -29,13 +29,13 @@ from rs_domain import (
 )
 
 HIT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)  # five minutes before the clock's default now
-CHANNEL = 0  # the `where` of a message posted in the alert channel itself
+CHANNEL = 0  # the Alert channel the tests' bot is given: the `where` of a message posted in it
 
 
 @dataclass
 class Message:
     id: int
-    where: int  # CHANNEL, or the id of the thread it was posted in
+    where: int  # the id of the channel or the thread it was posted in
     embed: discord.Embed
     nonce: int | str | None
     from_bot: bool = True
@@ -49,6 +49,7 @@ class FakeDiscord:
         # Everything in Discord, in the order it was posted; one history, as Discord keeps it.
         self.history: list[Message] = []
         self.threads: dict[int, str] = {}  # thread id (the message id it started from) -> name
+        self.thread_channels: dict[int, int] = {}  # thread id -> the channel it was opened in
         # Planted behaviour: send failures consumed one per send (None succeeds), a send that
         # posts and then fails, failures for the next thread opens and history reads.
         self.send_failures: list[Exception | None] = []
@@ -89,9 +90,9 @@ class FakeDiscord:
         return [m for m in self.messages if m.where == thread_id]
 
     async def send_alert(
-        self, embed: discord.Embed, *, nonce: int, role_ids: Sequence[int] = ()
+        self, embed: discord.Embed, *, channel_id: int, nonce: int, role_ids: Sequence[int] = ()
     ) -> int:
-        return await self._send(CHANNEL, embed, nonce, mentions_allowed=True, role_ids=tuple(role_ids))
+        return await self._send(channel_id, embed, nonce, mentions_allowed=True, role_ids=tuple(role_ids))
 
     async def send_reply(self, thread_id: int, embed: discord.Embed, *, nonce: int) -> int:
         return await self._send(thread_id, embed, nonce, mentions_allowed=False)
@@ -103,14 +104,15 @@ class FakeDiscord:
             thread_id, report.embed, report_nonce(alert_id), mentions_allowed=False, image=report.image
         )
 
-    async def open_thread(self, message_id: int, name: str) -> int:
+    async def open_thread(self, message_id: int, name: str, *, channel_id: int) -> int:
         if self.open_thread_failures:
             raise self.open_thread_failures.pop(0)
         self.threads[message_id] = name
+        self.thread_channels[message_id] = channel_id
         return message_id
 
-    async def find_alert(self, row_id: int, since: datetime) -> int | None:
-        return self._find(CHANNEL, marked_row_id, row_id, since)
+    async def find_alert(self, row_id: int, since: datetime, *, channel_id: int) -> int | None:
+        return self._find(channel_id, marked_row_id, row_id, since)
 
     async def find_reply(self, thread_id: int, row_id: int, since: datetime) -> int | None:
         return self._find(thread_id, marked_row_id, row_id, since)

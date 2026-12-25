@@ -38,6 +38,7 @@ class TestRev001Schema:
             "sending_at",
             "message_id",
             "thread_id",
+            "channel_id",
         }
 
     def test_alerts_undelivered_partial_index(self, sync_engine):
