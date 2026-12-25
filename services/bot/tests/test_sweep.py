@@ -181,9 +181,9 @@ async def test_last_attempt_posts_the_plain_embed(session_factory):
 
     class Rejecting(FakeDiscord):
         async def send_alert(self, post, **sent):
-            shapes.append(bool(post.embed.fields))
-            if post.embed.fields:
-                raise RuntimeError("typed embed rejected")
+            shapes.append(post.layout is not None)
+            if post.layout is not None:
+                raise RuntimeError("layout rejected")
             return await super().send_alert(post, **sent)
 
     worker = _worker(session_factory, Rejecting(), max_attempts=2, retry_gap_seconds=0)
@@ -200,8 +200,8 @@ async def test_surge_alert_is_posted_with_the_stored_track_record(session_factor
     worker = _worker(session_factory, sender)
 
     await worker.sweep()
-    (before,) = sender.sent
-    assert "Not measured yet" in {f.name: f.value for f in before.fields}["Track record"]
+    (before,) = sender.messages
+    assert "Not measured yet" in before.text
 
     async with session_factory() as s:
         await TrackRecordRepository(s).upsert(
@@ -224,9 +224,9 @@ async def test_surge_alert_is_posted_with_the_stored_track_record(session_factor
     worker = _worker(session_factory, sender, clock=FixedClock(datetime(2026, 7, 7, 14, 35, tzinfo=UTC)))
     await worker.sweep()
 
-    after = {f.name: f.value for f in sender.sent[-1].fields}
-    assert "90 cases, 3 live" in after["Track record"]
-    assert re.search(r"Outcomes\s+77", after["Track record"])
+    after = sender.messages[-1].text
+    assert "90 cases, 3 live" in after
+    assert re.search(r"Outcomes\s+77", after)
 
 
 async def test_run_sweeps_on_wake_without_waiting_interval(session_factory):

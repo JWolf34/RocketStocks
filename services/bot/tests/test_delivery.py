@@ -473,5 +473,5 @@ async def test_an_alert_posted_with_facts_unavailable_shows_them_and_pings_no_on
     await _worker(session_factory, fake).sweep()
 
     (message,) = fake.messages
-    assert any("unavailable: no upcoming earnings date found" in field.value for field in message.embed.fields)
+    assert "unavailable: no upcoming earnings date found" in message.text
     assert notices == []

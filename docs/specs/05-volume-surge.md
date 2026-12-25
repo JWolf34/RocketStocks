@@ -73,7 +73,7 @@ The Report gains today's price and volume while the market is open, and an optio
 - If volume only fails, it is withheld and only price moves post. If both fail, posting is turned off and John decides on the numbers.
 
 ### Alert
-- Same layout as a Popularity Alert, in descriptive words only:
+- An embed, in descriptive words only:
 
 ```
 ABCD · Volume surge

@@ -11,7 +11,7 @@ We decided the surface is small and fixed in shape.
   An Alert mentions the role of its Trigger and no one else; a reply never pings.
 - **`/setup` is hidden from members** through Discord's default member permissions (Administrator).
   `/pings` is for every member.
-- **Mobile-first:** embed widths, fields per embed and buttons per row are designed for a phone screen first.
+- **Mobile-first:** line widths, what shows before a row is opened and buttons per row are designed for a phone screen first.
 - **Alerts are never edited** after posting.
   A later Trigger on the same stock, or any other follow-up, is a reply in the Alert's thread.
   The Alert's Report posts there too, once, and is not edited either.

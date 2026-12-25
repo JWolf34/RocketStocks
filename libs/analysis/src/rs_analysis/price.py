@@ -104,6 +104,16 @@ def _align(
     return grid, align(grid, stock), align(grid, benchmark), last
 
 
+def typical_move_ending(stock: AlignedBars, benchmark: AlignedBars, end: int) -> float | Gap:
+    """The typical daily move over the sessions before index `end` of their grid, or why
+    there is none. The caller rules out a suspected split."""
+    history = daily_excess_moves(stock, benchmark, end - TYPICAL_SESSIONS, end)
+    daily = typical_daily_move(history)
+    if daily is None:
+        return Gap(Missing.SHORT_MOVE_HISTORY if history.size < MIN_TYPICAL_SESSIONS else Missing.NO_DEVIATION)
+    return daily
+
+
 def _move(
     grid: SessionGrid,
     stock: AlignedBars,
@@ -138,11 +148,9 @@ def _move(
     first = start + 1 - TYPICAL_SESSIONS
     if unadjusted_split(stock, slice(max(first - 1, 0), last + 1)):
         return Move(horizon, change, excess, Gap(Missing.SUSPECTED_SPLIT))
-    history = daily_excess_moves(stock, benchmark, first, start + 1)
-    daily = typical_daily_move(history)
-    if daily is None:
-        why = Missing.SHORT_MOVE_HISTORY if history.size < MIN_TYPICAL_SESSIONS else Missing.NO_DEVIATION
-        return Move(horizon, change, excess, Gap(why))
+    daily = typical_move_ending(stock, benchmark, start + 1)
+    if isinstance(daily, Gap):
+        return Move(horizon, change, excess, daily)
     return Move(horizon, change, excess, move_multiple(excess, horizon_move(daily, horizon)))
 
 

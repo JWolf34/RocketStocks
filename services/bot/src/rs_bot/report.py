@@ -86,6 +86,7 @@ from rs_domain import (
 from rs_observability import HealthTracker
 from rs_query import (
     announcements,
+    bars_with_benchmark,
     chain,
     daily_bars_as_of,
     daily_mentions,
@@ -139,16 +140,6 @@ async def send_with_fallback[T](
         failure = exc
     logger.warning("%s: sending the text alone", refusal_log, exc_info=failure)
     return await send(post.without_images()), failure
-
-
-async def _bars(
-    session: AsyncSession, symbol: str, as_of: datetime
-) -> tuple[tuple[StoredDailyBar, ...], tuple[StoredDailyBar, ...]]:
-    """The stock's bars and SPY's over the same span, as known at `as_of`."""
-    stock = await daily_bars_as_of(session, symbol, as_of, lookback=LOOKBACK)
-    if not stock:
-        return (), ()
-    return stock, await daily_bars_as_of(session, BENCHMARK, as_of, since=stock[0].session_date)
 
 
 async def _popularity(session: AsyncSession, symbol: str, as_of: datetime) -> _Field:
@@ -205,7 +196,7 @@ async def _today(
 async def _price(
     session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar
 ) -> _Field:
-    stock, benchmark = await _bars(session, symbol, as_of)
+    stock, benchmark = await bars_with_benchmark(session, symbol, as_of, lookback=LOOKBACK)
     is_benchmark = symbol == BENCHMARK
     today = await _today(session, symbol, as_of, calendar, stock)
     line = today if isinstance(today, str) else None
@@ -222,7 +213,7 @@ async def _price(
 async def _volume(
     session: AsyncSession, symbol: str, as_of: datetime, *, calendar: TradingCalendar
 ) -> _Field:
-    stock, benchmark = await _bars(session, symbol, as_of)
+    stock, benchmark = await bars_with_benchmark(session, symbol, as_of, lookback=LOOKBACK)
     today = await _today(session, symbol, as_of, calendar, stock)
     line = today if isinstance(today, str) else None
     if isinstance(today, _Today):
