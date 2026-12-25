@@ -6,7 +6,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from rs_analysis.popularity import MentionDay, holds_suspected_split, mention_days
+from rs_analysis.outcomes import holds_split
+from rs_analysis.popularity import MentionDay, mention_days
 from rs_domain import StoredDailyBar
 
 # A measure at this multiple of its normal, or more, is named in a Report's conclusion.
@@ -93,5 +94,5 @@ def candle_graph(
     # The average reaches back before the graph, so a split there withholds the price too.
     shown = [day for day in sessions if day >= first]
     reach = sessions[max(len(sessions) - len(shown) - AVERAGE_SESSIONS + 1, 0) :]
-    split = holds_suspected_split([bars[day] for day in reach if day in bars])
+    split = holds_split([bars[day] for day in reach if day in bars])
     return CandleGraph(days, tuple(candles), tuple(average), split)

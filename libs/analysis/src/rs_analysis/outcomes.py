@@ -144,6 +144,13 @@ def split_factor(before: float, after: float) -> float | None:
     return None
 
 
+def holds_split(bars: Sequence[StoredDailyBar]) -> bool:
+    """Whether the bars, oldest first, hold what looks like an unadjusted split. A jump across
+    a session with no bar is still seen."""
+    grid = SessionGrid(tuple(bar.session_date for bar in bars))
+    return unadjusted_split(align(grid, bars), slice(None))
+
+
 def unadjusted_split(bars: AlignedBars, window: slice) -> bool:
     """Whether the bars in `window` are not all known to be split-adjusted and hold a
     close-to-close jump that looks like a split."""

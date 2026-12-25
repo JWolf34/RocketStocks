@@ -37,10 +37,10 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.past_hits import hit_kind
-from rs_bot.alert_facts import AlertFacts, read_alert_facts
+from rs_bot.alert_facts import AlertFacts, read_alert_facts, read_volume_facts
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.graphs import popularity_graph
+from rs_bot.graphs import popularity_graph, volume_graphs
 from rs_bot.layout import PostImage
 from rs_bot.pings import GuildRoles, GuildUnavailable
 from rs_bot.render import Post, render, render_generic
@@ -51,12 +51,14 @@ from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
     ALERT_STALE_AFTER,
     POPULARITY_SURGE,
+    VOLUME_SURGE,
     Alert,
     Clock,
     Delivery,
     PopularitySurgePayload,
     TrackRecord,
     TradingCalendar,
+    VolumeSurgePayload,
     fired_rules,
 )
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
@@ -175,19 +177,44 @@ class SweepWorker:
                 cache[key] = ([], True)
         return cache[key]
 
-    async def _alert_parts(self, alert: Alert) -> tuple[AlertFacts | None, PostImage | str | None]:
-        """What a Popularity Alert shows beyond its payload, and its graph; neither for any
-        other post."""
-        if alert.reply_to is not None or alert.trigger != POPULARITY_SURGE:
-            return None, None
+    async def _alert_parts(
+        self, alert: Alert
+    ) -> tuple[AlertFacts | None, PostImage | str | None, PostImage | str | None]:
+        """What an Alert shows beyond its payload, its main graph and its Activity row's;
+        none of them for a reply or a payload that does not parse, which the render handles."""
+        none = (None, None, None)
+        if alert.reply_to is not None:
+            return none
+        popularity = volume = None
         try:
-            payload = PopularitySurgePayload.model_validate(alert.payload)
+            if alert.trigger == POPULARITY_SURGE:
+                popularity = PopularitySurgePayload.model_validate(alert.payload)
+            elif alert.trigger == VOLUME_SURGE:
+                volume = VolumeSurgePayload.model_validate(alert.payload)
         except ValueError:
-            return None, None  # the render falls back to the plain embed
-        return await asyncio.gather(
-            read_alert_facts(self._session_factory, alert.symbol, payload, self._calendar),
-            popularity_graph(self._session_factory, alert.symbol, payload.polled_at, counters=self.counters),
-        )
+            return none
+        if popularity is not None:
+            facts, graph = await asyncio.gather(
+                read_alert_facts(self._session_factory, alert.symbol, popularity, self._calendar),
+                popularity_graph(
+                    self._session_factory, alert.symbol, popularity.polled_at, counters=self.counters
+                ),
+            )
+            return facts, graph, None
+        if volume is not None:
+            figures = volume.figures
+            facts, (graph, activity_graph) = await asyncio.gather(
+                read_volume_facts(self._session_factory, alert.symbol, figures, self._calendar),
+                volume_graphs(
+                    self._session_factory,
+                    alert.symbol,
+                    figures.polled_at,
+                    self._calendar,
+                    counters=self.counters,
+                ),
+            )
+            return facts, graph, activity_graph
+        return none
 
     async def sweep(self) -> None:
         """One drain pass over the cursor: every row still pending or sending, id
@@ -269,8 +296,15 @@ class SweepWorker:
             # Last try: the plain embed cannot be rejected for its shape.
             post = render_generic(item)
         else:
-            facts, graph = await self._alert_parts(alert)
-            post = render(item, track_record, track_record_failed=track_record_failed, facts=facts, graph=graph)
+            facts, graph, activity_graph = await self._alert_parts(alert)
+            post = render(
+                item,
+                track_record,
+                track_record_failed=track_record_failed,
+                facts=facts,
+                graph=graph,
+                activity_graph=activity_graph,
+            )
         try:
             message_id, refusal = await self._post(session, repo, item, post, parent, role_ids)
         except Exception as exc:

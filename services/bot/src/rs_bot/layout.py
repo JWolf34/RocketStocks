@@ -82,6 +82,8 @@ class Row:
     label: str
     finding: str  # what the closed row already says, in plain text
     text: str  # what the open row holds
+    # Above the text: a graph, the line saying why it is missing, or nothing for a row with none.
+    graph: PostImage | str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,11 +102,16 @@ class Layout:
     @property
     def images(self) -> tuple[PostImage, ...]:
         """The images the post shows, which are sent with it."""
-        return (self.graph,) if isinstance(self.graph, PostImage) else ()
+        graphs = (self.graph, *(row.graph for row in self.rows))
+        return tuple(graph for graph in graphs if isinstance(graph, PostImage))
 
     def without_images(self) -> "Layout":
         """The same post saying, where each image was, that Discord refused it."""
-        return replace(self, graph=GRAPH_REFUSED) if self.images else self
+        def refused[G](graph: G) -> G | str:
+            return GRAPH_REFUSED if isinstance(graph, PostImage) else graph
+
+        rows = tuple(replace(row, graph=refused(row.graph)) for row in self.rows)
+        return replace(self, graph=refused(self.graph), rows=rows)
 
     def items(
         self, role_ids: Sequence[int] = (), *, shared_by: str | None = None, share: discord.ui.Button | None = None
@@ -122,11 +129,8 @@ class Layout:
             buttons.append(paper_trade_button(self.paper_trade))
         if buttons:
             items.append(discord.ui.ActionRow(*buttons))
-        if isinstance(self.graph, PostImage):
-            media = discord.MediaGalleryItem(f"attachment://{self.graph.filename}", description=self.graph.description)
-            items.append(discord.ui.MediaGallery(media))
-        elif self.graph is not None:
-            items.append(discord.ui.TextDisplay(self.graph))
+        if self.graph is not None:
+            items.append(_graph_item(self.graph))
         items.append(discord.ui.TextDisplay(self.note))
         items.append(Collapsible(self.rows))
         source = self.as_of if self.marker is None else (*self.as_of, self.marker)
@@ -142,6 +146,19 @@ class Layout:
             view.add_item(item)
         view.stop()  # only drawn: a Paper trade press is answered by its name (`trade_button`)
         return view
+
+
+def _graph_item(graph: PostImage | str) -> discord.ui.Item[discord.ui.LayoutView]:
+    """The image, or the line saying why there is none."""
+    if isinstance(graph, str):
+        return discord.ui.TextDisplay(graph)
+    item = discord.MediaGalleryItem(f"attachment://{graph.filename}", description=graph.description)
+    return discord.ui.MediaGallery(item)
+
+
+def _row_items(row: Row) -> list[discord.ui.Item[discord.ui.LayoutView]]:
+    shown = [] if row.graph is None else [_graph_item(row.graph)]
+    return [*shown, discord.ui.TextDisplay(row.text)]
 
 
 class Collapsible(discord.ui.Item[discord.ui.LayoutView]):
@@ -160,7 +177,7 @@ class Collapsible(discord.ui.Item[discord.ui.LayoutView]):
 
     @property
     def _total_count(self) -> int:
-        return 1 + len(self.rows)  # itself and the text of each row
+        return 1 + sum(len(_row_items(row)) for row in self.rows)  # itself and what each row holds
 
     def to_component_dict(self) -> dict[str, Any]:
         return {
@@ -170,7 +187,7 @@ class Collapsible(discord.ui.Item[discord.ui.LayoutView]):
                     "label": row.label,
                     "description": row.finding,
                     "expanded": False,
-                    "components": [discord.ui.TextDisplay(row.text).to_component_dict()],
+                    "components": [item.to_component_dict() for item in _row_items(row)],
                 }
                 for row in self.rows
             ],

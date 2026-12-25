@@ -1,4 +1,4 @@
-"""What a Popularity Alert shows beyond its stored payload, read as of the Alert's poll, so
+"""What an Alert shows beyond its stored payload, read as of the Alert's poll, so
 that an Alert never shows anything newer than its hit.
 
 Each part reads for itself: one that fails is logged and is None, and the Alert says it
@@ -10,6 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import partial
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -19,13 +20,15 @@ from rs_analysis.alert_note import (
     three_month_high,
     typical_move_before,
 )
-from rs_analysis.popularity import Normal, chart_start, normal_popularity
+from rs_analysis.popularity import Normal, UsualRange, chart_start, normal_popularity
 from rs_analysis.popularity_score import baseline_window
 from rs_analysis.price import LOOKBACK, Gap
+from rs_analysis.volume_graph import usual_volume, volume_three_month_high
 from rs_domain import (
     PopularitySurgePayload,
     PriceMoveFact,
     TradingCalendar,
+    VolumeSurgeFigures,
     eastern_day,
     previous_session,
 )
@@ -59,12 +62,33 @@ class MoveFacts:
 
 
 @dataclass(frozen=True)
+class VolumeFacts:
+    usual: UsualRange | Gap  # of a full day's shares
+    at_high: bool  # the shares so far are already a three-month high
+
+
+@dataclass(frozen=True)
 class AlertFacts:
     """A part that could not be read is None; `name` is also None for a stock no snapshot lists."""
 
     name: str | None = None
     mentions: MentionFacts | None = None
     move: MoveFacts | None = None
+    volume: VolumeFacts | None = None
+
+
+async def _read[T](
+    session_factory: async_sessionmaker[AsyncSession],
+    symbol: str,
+    what: str,
+    read: Callable[[AsyncSession], Awaitable[T]],
+) -> T | None:
+    try:
+        async with session_factory() as session:
+            return await read(session)
+    except Exception:
+        logger.exception("could not read the %s of the Alert on %s", what, symbol)
+        return None
 
 
 async def read_alert_facts(
@@ -75,13 +99,7 @@ async def read_alert_facts(
 ) -> AlertFacts:
     as_of = payload.polled_at
 
-    async def part[T](what: str, read: Callable[[AsyncSession], Awaitable[T]]) -> T | None:
-        try:
-            async with session_factory() as session:
-                return await read(session)
-        except Exception:
-            logger.exception("could not read the %s of the Alert on %s", what, symbol)
-            return None
+    part = partial(_read, session_factory, symbol)
 
     price = payload.facts.price_move
     # A quote from before the poll's day is that day's move, not the poll day's.
@@ -92,6 +110,31 @@ async def read_alert_facts(
         part("daily bars", lambda s: _move(s, symbol, eastern_day(quoted), as_of, calendar)),
     )
     return AlertFacts(name=name, mentions=mentions, move=move)
+
+
+async def read_volume_facts(
+    session_factory: async_sessionmaker[AsyncSession],
+    symbol: str,
+    figures: VolumeSurgeFigures,
+    calendar: TradingCalendar,
+) -> AlertFacts:
+    as_of = figures.polled_at
+    day = eastern_day(as_of)
+
+    async def volume(session: AsyncSession) -> VolumeFacts:
+        stock, benchmark = await bars_with_benchmark(session, symbol, as_of, lookback=LOOKBACK)
+        return VolumeFacts(
+            usual=usual_volume(stock, benchmark, day),
+            at_high=volume_three_month_high(figures.volume, stock, day),
+        )
+
+    part = partial(_read, session_factory, symbol)
+    name, traded, move = await asyncio.gather(
+        part("company name", lambda s: security_name(s, symbol, as_of)),
+        part("usual volume", volume),
+        part("daily bars", lambda s: _move(s, symbol, day, as_of, calendar)),
+    )
+    return AlertFacts(name=name, move=move, volume=traded)
 
 
 async def _mentions(session: AsyncSession, symbol: str, mentions: int, as_of: datetime) -> MentionFacts:

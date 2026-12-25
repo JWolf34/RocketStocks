@@ -21,6 +21,7 @@ from sqlalchemy import select
 
 import rs_bot.chart
 import rs_bot.graphs
+import rs_bot.hits
 import rs_bot.render
 import rs_bot.report
 from rs_analysis.popularity import CHART_DAYS
@@ -1369,7 +1370,7 @@ async def test_past_hits_that_cannot_be_read_say_so(universe, monkeypatch, caplo
     def broken(*args, **kwargs):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.report, "past_hits", broken)
+    monkeypatch.setattr(rs_bot.hits, "past_hits", broken)
 
     sent = await report(universe, "ABCD")
 
@@ -1408,7 +1409,7 @@ async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_re
 
 
 @pytest.mark.parametrize(("module", "broken"), [
-    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.report, "past_hits"),
+    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.hits, "past_hits"),
     (rs_bot.graphs, "draw_candle_graph"),
 ])
 async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, module, broken):

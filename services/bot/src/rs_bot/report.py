@@ -32,12 +32,7 @@ from rs_analysis.intraday import (
     volume_today,
 )
 from rs_analysis.options import NoOpenInterest, options_activity
-from rs_analysis.past_hits import (
-    TRACK_RECORD_KINDS,
-    PastHit,
-    announced_kinds,
-    past_hits,
-)
+from rs_analysis.past_hits import PastHit, announced_kinds
 from rs_analysis.popularity import normal_popularity
 from rs_analysis.popularity_score import baseline_window
 from rs_analysis.price import (
@@ -48,6 +43,7 @@ from rs_analysis.price import (
 )
 from rs_bot.discord_sender import report_discord_health
 from rs_bot.graphs import report_graph
+from rs_bot.hits import trigger_history
 from rs_bot.render import (
     HistorySection,
     NoOptions,
@@ -84,14 +80,12 @@ from rs_domain import (
 )
 from rs_observability import HealthTracker, notify_ops
 from rs_query import (
-    announcements,
     bars_with_benchmark,
     chain,
     daily_bars_as_of,
     evening_sessions,
     latest_popularity,
     latest_reading,
-    latest_track_records,
     optionable,
     polled_on_day,
     popularity_begins,
@@ -99,7 +93,6 @@ from rs_query import (
     readings_begin,
     security_name,
     settled_open_interest_as_of,
-    stock_outcomes,
     upcoming_earnings,
 )
 
@@ -302,29 +295,10 @@ _FOLLOWED: tuple[tuple[str, Callable[[AsyncSession, datetime], Awaitable[datetim
 
 
 async def _history(session: AsyncSession, symbol: str, as_of: datetime) -> HistorySection:
-    read = []
-    for trigger, _ in _FOLLOWED:
-        records = {kind: await latest_track_records(session, trigger, kind) for kind in TRACK_RECORD_KINDS[trigger]}
-        # One run writes every kind and horizon.
-        measured = next((rows[0] for rows in records.values() if rows), None)
-        outcomes = [] if measured is None else await stock_outcomes(session, trigger, measured.rule_version, symbol)
-        read.append((trigger, records, measured, outcomes, await announcements(session, trigger, symbol)))
-    days = [outcome.day for *_, outcomes, _ in read for outcome in outcomes]
-    days += [found.day for *_, announced in read for found in announced]
-    benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=min(days)) if days else ()
-
     hits: list[PastHit] = []
     fired_records: list[tuple[str, str, list[TrackRecord]]] = []
-    for trigger, records, measured, outcomes, announced in read:
-        found = past_hits(
-            trigger,
-            outcomes,
-            announced,
-            benchmark,
-            # The benchmark's cases are never measured, so no measurement's version applies to its Alerts.
-            measured=None if symbol == BENCHMARK else measured,
-            as_of=as_of,
-        )
+    for trigger, _ in _FOLLOWED:
+        records, announced, found = await trigger_history(session, trigger, symbol, as_of)
         hits.extend(found)
         # A day's case has one kind, and an Alert or reply that does not time it still says its own kind fired,
         # as does one of a version older than the measured one.
