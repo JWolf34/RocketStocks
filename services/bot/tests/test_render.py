@@ -217,7 +217,7 @@ def test_an_alert_reads_header_panel_note_rows_and_source_line():
         "**Mentions are 3.8x normal; the price has made a notable move, up 25.0%.**",
         "**Activity:** 150 mentions, 3.8x its normal 40, rank #12",
         "**Price response:** +25.00% from the previous close, 8.3x its typical daily move of 3.0%",
-        "**Track record:** 25% of 45 cases moved 2x typical or more in 5 days, against an ordinary 7%; "
+        "**Track record:** 25% of 43 cases moved 2x typical or more in 5 days, against an ordinary 7%; "
         "median -1.2% against SPY.",
     ]
     assert rows["type"] == 24

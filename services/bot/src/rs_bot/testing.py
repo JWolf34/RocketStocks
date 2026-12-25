@@ -8,10 +8,11 @@ sender does, unless the test hides it.
 Test-support only (the rs_persistence.testing pattern): runtime code must never import it.
 """
 
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import discord
 
@@ -79,14 +80,20 @@ def post_text(post: Post, role_ids: Sequence[int] = ()) -> str:
     return "\n".join(part for part in parts if part)
 
 
+def check_message(message: Mapping[str, Any]) -> None:
+    """What Discord would hold the arguments of any send to."""
+    view, embed = message.get("view"), message.get("embed")
+    images = len(message.get("files", ()))
+    if isinstance(view, discord.ui.LayoutView):
+        check_layout(view.to_components(), images=images)
+    assert images <= MAX_IMAGES
+    if embed is not None:
+        assert len(embed) <= MAX_TOTAL and len(embed.fields) <= MAX_FIELDS
+
+
 def check_post(post: Post, nonce: int | str, role_ids: Sequence[int] = ()) -> None:
-    """What Discord would hold every finished post to, and the marker delivery finds it by."""
-    if post.layout is not None:
-        check_layout(post.layout.view(role_ids).to_components(), images=len(post.images))
-    else:
-        assert post.embed is not None
-        assert len(post.embed) <= MAX_TOTAL and len(post.embed.fields) <= MAX_FIELDS
-        assert len(post.images) <= MAX_IMAGES
+    """`check_message` on a finished post, and the marker delivery finds it by."""
+    check_message(post.message(role_ids=role_ids))
     if isinstance(nonce, int):
         assert marked_row_id(post) == nonce, "the marker does not read back"
     else:
@@ -123,8 +130,8 @@ class FakeDiscord:
 
     @property
     def sent(self) -> list[discord.Embed]:
-        """The embeds of the Alerts and replies that are embeds."""
-        return [m.post.embed for m in self.messages if m.from_bot and m.post.embed is not None]
+        """The embeds of the Alerts and replies; asking with a layout among them is an error."""
+        return [m.embed for m in self.messages if m.from_bot]
 
     def plant(
         self, post: Post, nonce: int | str | None, *, where: int = CHANNEL, at: datetime | None = None

@@ -329,7 +329,7 @@ def _popularity_layout(
                 "Activity",
                 _activity_finding(payload, facts.mentions),
                 _activity_lines(payload, facts.mentions),
-                "Normal is the stock's median over the 14 days before; a day's reading is its highest.",
+                "Normal is the median reading of the 14 days before; the high compares each day's highest.",
             ),
             _row(
                 "Price response",
@@ -526,7 +526,7 @@ def _record_summary(track_record: Sequence[TrackRecord], failed: bool) -> tuple[
         return "Not measured yet", "Not measured yet for this Trigger version."
     if record.too_few_cases:
         said = f"too few cases ({record.outcomes} Outcomes in {record.horizon} days, {TOO_FEW_CASES_BELOW} needed)"
-        return said.capitalize(), said
+        return said[0].upper() + said[1:], said
     median = "n/a" if record.median_excess is None else _signed_percent(record.median_excess)
     against = f"median {median} against {BENCHMARK}"
     if record.too_few_move_sizes:
@@ -537,7 +537,7 @@ def _record_summary(track_record: Sequence[TrackRecord], failed: bool) -> tuple[
         share, ordinary = f"{record.share_at_2x:.0%}", f"{record.ordinary_share:.0%}"
         return (
             f"{share} moved 2x typical in {record.horizon} days, ordinary {ordinary}",
-            f"{share} of {record.outcomes} cases moved 2x typical or more in {record.horizon} days, "
+            f"{share} of {record.outcomes - record.no_move_size} cases moved 2x typical or more in {record.horizon} days, "
             f"against an ordinary {ordinary}; {against}.",
         )
     return f"Median {median} vs {BENCHMARK} in {record.horizon} days", f"{why}; {against} in {record.horizon} days."

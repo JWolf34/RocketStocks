@@ -37,9 +37,9 @@ DAY = HIT.date()  # Monday; the session before is Thursday, July 2
 SESSIONS = ExchangeCalendar().sessions_in_range(DAY - timedelta(days=300), DAY - timedelta(days=1))
 
 
-def _alert():
+def _alert(quote_time=HIT):
     facts = SurgeFacts(
-        price_move=PriceMoveFact(last_price=12.5, previous_close=10.0, change_pct=25.0, quote_time=HIT),
+        price_move=PriceMoveFact(last_price=12.5, previous_close=10.0, change_pct=25.0, quote_time=quote_time),
         next_earnings=FactUnavailable(reason="no upcoming earnings date found"),
     )
     return surge_alert(facts)
@@ -182,6 +182,19 @@ async def test_an_alert_shows_the_facts_read_as_of_its_poll(session_factory):
     assert "its typical daily move of 1." in text
     assert "Session before (Thu Jul 2): " in text
     assert "25% of 77 cases moved 2x typical or more in 5 days" in text
+
+
+async def test_a_quote_stamped_on_a_closed_day_is_the_last_sessions_move(session_factory):
+    await _history(session_factory)
+    async with session_factory() as session:
+        await AlertRepository(session).insert(_alert(quote_time=HIT - timedelta(days=1)))  # a Sunday
+        await session.commit()
+    fake = FakeDiscord()
+
+    await _worker(session_factory, fake).sweep()
+
+    (message,) = fake.messages
+    assert "Session before (Wed Jul 1): " in message.text  # not the Thursday whose move the quote carries
 
 
 async def test_nothing_newer_than_the_poll_is_shown(session_factory):

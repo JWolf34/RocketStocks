@@ -111,6 +111,8 @@ async def _move(
     session: AsyncSession, symbol: str, day: date, as_of: datetime, calendar: TradingCalendar
 ) -> MoveFacts:
     stock, benchmark = await bars_with_benchmark(session, symbol, as_of, lookback=LOOKBACK)
+    if not calendar.sessions_in_range(day, day):
+        day = previous_session(calendar, day)  # a quote stamped on a closed day carries the last session's move
     before = previous_session(calendar, day)
     return MoveFacts(
         day=day,

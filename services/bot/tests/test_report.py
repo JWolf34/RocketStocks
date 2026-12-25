@@ -29,7 +29,7 @@ from rs_bot.render import Post, PostImage, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
-from rs_bot.testing import FixedClock, volume_alert, volume_figures
+from rs_bot.testing import FixedClock, check_message, volume_alert, volume_figures
 from rs_bot.trade import TradeCommand
 from rs_domain import (
     POPULARITY_SURGE,
@@ -197,6 +197,7 @@ class Interaction:
         self.calls.append(("edit", kwargs))
 
     async def _send(self, content: str | None = None, **kwargs) -> "Message":
+        check_message(kwargs)
         self.calls.append(("send", {"content": content, **kwargs}))
         return self.message
 
@@ -223,6 +224,7 @@ class Channel:
 
     async def send(self, **kwargs) -> None:
         self.attempts.append(kwargs)
+        check_message(kwargs)
         await asyncio.sleep(0)  # so a second tap can arrive while the first is posting
         if self.fails:
             raise discord.DiscordServerError(SimpleNamespace(status=502, reason="Bad Gateway"), "")
