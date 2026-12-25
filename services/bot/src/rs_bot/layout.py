@@ -15,6 +15,7 @@ from typing import Any
 import discord
 
 COLLAPSIBLE_TYPE = 24
+VOLUME_COLOUR = 0xD28E05  # amber, for posts and graphs of Volume surge
 MAX_COMPONENTS = 40
 MAX_CHARACTERS = 4000
 MAX_IMAGES = 10

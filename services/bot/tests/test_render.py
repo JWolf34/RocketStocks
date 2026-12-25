@@ -836,6 +836,13 @@ def test_the_volume_conclusion_says_a_three_month_high_and_a_move_that_came_firs
     assert "Usual full day: unavailable, too little history" in _rows(post)["Activity"]
 
 
+def test_a_notable_move_the_session_before_is_still_said_on_a_price_move_against_spy():
+    facts = replace(VOLUME_FACTS, move=replace(VOLUME_FACTS.move, change_before=-0.09))
+    figures = volume_figures(price_move=True, change=-0.01, benchmark_change=0.06)
+
+    assert "the price moved first, down 9.0% in the session before" in _note(_volume_post(figures, facts=facts))[0]
+
+
 def test_a_price_that_could_not_be_compared_says_why():
     post = _volume_post(volume_figures(benchmark_change=None, move_multiple=None, price_missing="no_benchmark_reading"))
 

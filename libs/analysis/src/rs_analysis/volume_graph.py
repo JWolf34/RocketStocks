@@ -159,17 +159,19 @@ def sessions_graph(
     return SessionsGraph(
         sessions,
         normal if isinstance(normal, Gap) else None,
-        _split_shown(shown, stock, calendar, sessions[0].day, days[-1]),
+        split_shown(shown, stock, calendar, sessions[0].day, days[-1]),
     )
 
 
-def _split_shown(
+def split_shown(
     readings: Sequence[IntradayReading],
     stock: Sequence[StoredDailyBar],
     calendar: TradingCalendar,
     first: date,
     last: date,
 ) -> bool:
+    """Whether what `readings` and the daily bars from `first` to `last` count may be on
+    different bases: what looks like a split is among them."""
     bars = sorted((bar for bar in stock if bar.session_date < last), key=lambda bar: bar.session_date)
     since = previous_session(calendar, first)
     if holds_split([bar for bar in bars if bar.session_date >= since]):

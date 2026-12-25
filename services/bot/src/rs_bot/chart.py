@@ -28,7 +28,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator
 from rs_analysis.popularity import ChartData, MentionsGraph
 from rs_analysis.price import Gap, Missing
 from rs_analysis.volume_graph import GraphSession, SessionsGraph, TodayGraph
-from rs_bot.layout import dollars, short_shares
+from rs_bot.layout import VOLUME_COLOUR, dollars, short_shares
 from rs_domain import BENCHMARK, EASTERN
 
 _SURFACE = "#2b2d31"  # Discord's dark embed
@@ -37,7 +37,7 @@ _MUTED = "#a5a8ae"
 _GRID = "#44464d"
 _BARS = "#3987e5"
 _LINE = "#d95926"
-_VOLUME = "#d28e05"  # Volume surge's amber
+_VOLUME = f"#{VOLUME_COLOUR:06x}"
 _PAST = "#8e919c"
 
 # Inches and dots: a phone shows the image about a third this wide, so the type is large.
@@ -287,10 +287,15 @@ def sessions_figure(symbol: str, graph: SessionsGraph) -> Figure:
     shares.yaxis.set_major_formatter(FuncFormatter(lambda value, _: _axis_shares(value)))
     if latest_shares is not None:
         _mark(shares, *latest_shares, short_shares(latest_shares[1]))
-    note = "typical day dashed" if graph.no_typical is None else "No typical day: too little history"
+    note = "typical day dashed" if graph.no_typical is None else f"No typical day: {_why_none(graph.no_typical)}"
     shares.text(0.01, 0.96, note, transform=shares.transAxes, ha="left", va="top", color=_INK,
                 fontsize=_TEXT - 3, bbox=_BACKING, zorder=4)
     return figure
+
+
+def _why_none(gap: Gap) -> str:
+    """Why the daily bars give no normal."""
+    return "suspected split" if gap.why is Missing.SUSPECTED_SPLIT else "too little history"
 
 
 def _minutes(session: GraphSession, moment: datetime) -> float:
@@ -314,7 +319,7 @@ def today_figure(symbol: str, graph: TodayGraph) -> Figure:
     at, totals = _so_far(today)
     usual = graph.usual
     if isinstance(usual, Gap):
-        note = "No usual range: " + ("suspected split" if usual.why is Missing.SUSPECTED_SPLIT else "too little history")
+        note = f"No usual range: {_why_none(usual)}"
     else:
         share = [0.0, *(step.share for step in today.steps)]
         shares.fill_between(at, [usual.low * s for s in share], [usual.high * s for s in share],
@@ -366,9 +371,8 @@ def _changes(panel: Axes, symbol: str, today: GraphSession, benchmark: GraphSess
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4, symmetric=True))
     panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value * 100:+.10g}%" if value else "0%"))
     # The higher of the two is labelled above its line's end and the other below.
-    highest = max(value for *_, value in ends)
-    for name, colour, at, value in ends:
-        above = value == highest
+    for place, (name, colour, at, value) in enumerate(sorted(ends, key=lambda end: end[-1])):
+        above = place == len(ends) - 1
         panel.annotate(
             f"{name} {value:+.1%}", (at, value), xytext=(6, 6 if above else -6), textcoords="offset points",
             ha="left", va="bottom" if above else "top", color=colour, fontsize=_TEXT - 2,

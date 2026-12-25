@@ -30,7 +30,6 @@ from typing import Any, Protocol
 import discord
 
 from rs_analysis.alert_note import (
-    NOTABLE_MOVE,
     PriceResponse,
     move_size,
     price_response,
@@ -51,6 +50,7 @@ from rs_bot.alert_facts import AlertFacts, MentionFacts, MoveFacts, VolumeFacts
 from rs_bot.chart import draw_chart
 from rs_bot.layout import (
     MAX_ROW_TEXT,
+    VOLUME_COLOUR,
     Layout,
     PostImage,
     Row,
@@ -105,7 +105,6 @@ MAX_FOOTER = 2048
 MAX_TOTAL = 6000
 MAX_CHOICE = 100  # an autocomplete suggestion
 MAX_COMPANY_NAME = 100
-VOLUME_COLOUR = 0xD28E05  # amber, for posts and graphs of Volume surge
 NOTE_HORIZON = 5  # the Track record horizon the note states
 ELLIPSIS = "..."
 
@@ -600,7 +599,7 @@ def _volume_layout(
     record_finding, record_fact, record_text = _record_at(track_record, track_record_failed, figures.polled_at)
 
     note = [
-        f"**{_volume_conclusion(figures, found)}; {_volume_price_conclusion(response, figures, size, move)}.**",
+        f"**{_volume_conclusion(figures, found)}; {_volume_price_conclusion(response, figures, move)}.**",
         f"**Activity:** {short_shares(figures.volume)} shares by {_clock_time(figures.polled_at)}, "
         f"{figures.volume_multiple:.1f}x its normal {short_shares(figures.normal_by_time)} by then",
         f"**Price response:** {_volume_price_fact(figures, typical, size)}",
@@ -665,12 +664,13 @@ def _volume_conclusion(figures: VolumeSurgeFigures, found: VolumeFacts | None) -
 
 
 def _volume_price_conclusion(
-    response: PriceResponse, figures: VolumeSurgeFigures, size: float | None, move: MoveFacts | None
+    response: PriceResponse, figures: VolumeSurgeFigures, move: MoveFacts | None
 ) -> str:
     change, against = figures.change, figures.benchmark_change
     # A price move fires on the move against the benchmark, which can be notable when the
-    # price's own change is not.
-    if "price_move" in figures.fired and (size is None or size < NOTABLE_MOVE):
+    # price's own change is not. A notable move of its own in the session before is still said.
+    own_notable = response in (PriceResponse.NOTABLE, PriceResponse.MOVED_FIRST)
+    if "price_move" in figures.fired and not own_notable:
         assert change is not None and against is not None  # what a price move is judged on
         return f"the price has made a notable move against {BENCHMARK}, {_direction(change - against)}"
     if response is PriceResponse.MISSING:

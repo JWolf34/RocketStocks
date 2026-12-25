@@ -20,6 +20,7 @@ from rs_analysis.volume_graph import (
     graph_days,
     graph_session,
     sessions_graph,
+    split_shown,
     usual_volume,
 )
 from rs_bot.chart import draw_mentions_graph, draw_sessions_graph, draw_today_graph
@@ -114,11 +115,14 @@ async def volume_graphs(
             stock, benchmark = await bars_with_benchmark(session, symbol, polled_at, lookback=LOOKBACK)
             surges: list[GraphSession] = []
             begins = await readings_begin(session, polled_at)
-            assert begins is not None  # there are readings of today
             for past in await past_surge_days(session, symbol, polled_at):
-                if len(surges) == PAST_SURGES or past < eastern_day(begins):
+                # SPY is read at every poll, so its first reading is where the readings begin.
+                if len(surges) == PAST_SURGES or (begins is not None and past < eastern_day(begins)):
                     break
                 readings = await _readings(session, calendar, symbol, polled_at, past, past)
+                # Shares counted before a split would be drawn on another scale than today's.
+                if split_shown(readings, stock, calendar, past, day):
+                    continue
                 drawn = graph_session(past, readings, calendar, polled_at)
                 if any(step.total is not None for step in drawn.steps):
                     surges.append(drawn)

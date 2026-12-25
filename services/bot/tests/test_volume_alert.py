@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import discord
 import pytest
+from sqlalchemy import update
 
 import rs_bot.chart
 from rs_bot.counters import new_counters
@@ -21,7 +22,12 @@ from rs_domain import (
     session_marks,
 )
 from rs_observability import HealthTracker
-from rs_persistence import AlertRepository, DailyBarRepository, IntradayRepository
+from rs_persistence import (
+    AlertRepository,
+    DailyBarRepository,
+    IntradayReadingRow,
+    IntradayRepository,
+)
 from rs_sources.calendar import ExchangeCalendar
 
 CALENDAR = ExchangeCalendar()
@@ -161,6 +167,28 @@ async def test_the_latest_past_surge_with_readings_is_drawn(session_factory, fig
     message, _ = await _posted(session_factory)
 
     assert "Past surges drawn: Thu Jul 2." in message.post.images[1].description
+
+
+async def test_a_past_surge_from_before_a_split_is_not_drawn(session_factory):
+    await _history(session_factory)
+    before = previous_session(CALENDAR, DAY)
+    # Its readings were on a tenfold price, which the bars, restated since, no longer are.
+    async with session_factory() as session:
+        repo = AlertRepository(session)
+        at = session_marks(CALENDAR, before)[3]
+        alert_id = await repo.insert(volume_alert().model_copy(update={"triggered_at": at}))
+        assert await repo.mark_sending(alert_id)
+        await repo.mark_posted(alert_id, 5, at)
+        await session.execute(
+            update(IntradayReadingRow)
+            .where(IntradayReadingRow.symbol == "ABCD", IntradayReadingRow.polled_at < FIRED[0])
+            .values(previous_close=200.0, price=201.0)
+        )
+        await session.commit()
+
+    message, _ = await _posted(session_factory)
+
+    assert "No past surge to draw." in message.post.images[1].description
 
 
 async def test_with_no_readings_the_graphs_are_left_out_with_the_reason(session_factory):

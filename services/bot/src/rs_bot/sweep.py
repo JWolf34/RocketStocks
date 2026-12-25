@@ -185,31 +185,35 @@ class SweepWorker:
         none = (None, None, None)
         if alert.reply_to is not None:
             return none
+        popularity = volume = None
         try:
             if alert.trigger == POPULARITY_SURGE:
                 popularity = PopularitySurgePayload.model_validate(alert.payload)
-                facts, graph = await asyncio.gather(
-                    read_alert_facts(self._session_factory, alert.symbol, popularity, self._calendar),
-                    popularity_graph(
-                        self._session_factory, alert.symbol, popularity.polled_at, counters=self.counters
-                    ),
-                )
-                return facts, graph, None
-            if alert.trigger == VOLUME_SURGE:
-                figures = VolumeSurgePayload.model_validate(alert.payload).figures
-                facts, (graph, activity_graph) = await asyncio.gather(
-                    read_volume_facts(self._session_factory, alert.symbol, figures, self._calendar),
-                    volume_graphs(
-                        self._session_factory,
-                        alert.symbol,
-                        figures.polled_at,
-                        self._calendar,
-                        counters=self.counters,
-                    ),
-                )
-                return facts, graph, activity_graph
+            elif alert.trigger == VOLUME_SURGE:
+                volume = VolumeSurgePayload.model_validate(alert.payload)
         except ValueError:
-            pass
+            return none
+        if popularity is not None:
+            facts, graph = await asyncio.gather(
+                read_alert_facts(self._session_factory, alert.symbol, popularity, self._calendar),
+                popularity_graph(
+                    self._session_factory, alert.symbol, popularity.polled_at, counters=self.counters
+                ),
+            )
+            return facts, graph, None
+        if volume is not None:
+            figures = volume.figures
+            facts, (graph, activity_graph) = await asyncio.gather(
+                read_volume_facts(self._session_factory, alert.symbol, figures, self._calendar),
+                volume_graphs(
+                    self._session_factory,
+                    alert.symbol,
+                    figures.polled_at,
+                    self._calendar,
+                    counters=self.counters,
+                ),
+            )
+            return facts, graph, activity_graph
         return none
 
     async def sweep(self) -> None:
