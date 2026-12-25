@@ -676,7 +676,7 @@ The verdicts, in the order they are decided:
 - `below_bar`: the strength is under the bar, and either the stock has no Alert yet (it can still get its first later in the day) or this is a Trigger's first hit on a stock the other Trigger alerted.
 - `over_budget`: no Alert yet, the strength clears the bar, and the day already has 5 Alerts (`DAILY_BUDGET`).
   The budget never frees within a day, so this is final for the stock until the next Eastern day.
-  While two Triggers post (see "Volume surge"), they share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`); see "Volume surge".
+  While two Triggers post (see "Volume surge"), they share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`).
 - `posted`: the rest.
 
 A day is the US Eastern calendar day.
@@ -794,6 +794,7 @@ Each hit is a `candidate` with `trigger` `volume_surge`; `inputs` holds the sub-
 
 What each Trigger posts is chosen with `/setup posting`, as an administrator: pick the Trigger, then Off, On or, for Volume surge alone, Price moves only.
 With nothing chosen, Popularity surge is on and Volume surge is off.
+The stack variables that once chose this are no longer read, so after upgrading from a release that had them, run `/setup posting` for Volume surge.
 A change needs no restart: it applies from the Trigger's next run, within a minute for Volume surge and half an hour for Popularity surge, and the `bot` logs each change.
 
 While Volume surge is off, every hit has the verdict `withheld`.
