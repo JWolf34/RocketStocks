@@ -58,7 +58,7 @@ As-of times
   A measure that cannot be compared is not counted as normal: the conclusion says "that could be compared".
 - Each row is closed on a one-line finding; open, it holds the figures and a line on how to read them.
   `/report` adds a Track record row for each Trigger, or kind of hit, that has fired on the stock.
-- A `/report` too long for one post explains its Track record tables once: later ones say to read them as above. No figure is dropped.
+- A `/report` too long for one post says its Track record rows in fewer characters; each still explains its own table. No figure is dropped.
 - Share and Paper trade sit inside the post, below the panel.
 - A section that cannot be read keeps its row and says so.
 - Moments use Discord timestamp markup; session dates are shown as dates.

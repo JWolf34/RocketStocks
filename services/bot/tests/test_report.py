@@ -2337,9 +2337,19 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve):
 
     assert len(layout_of(sent).rows) == 7
     assert_fits(sent)
-    # Too long with each table explained, so later ones point back; every row keeps a line on reading it.
-    last = [r.text.rsplit("\n", 1)[1] for r in layout_of(sent).rows]
-    assert last[-2:] == ["-# Read as above."] * 2 and all(line.startswith("-# ") for line in last)
+    # Too long in full, so the Track record rows are shorter; each still explains its own figures.
+    how = "-# vs SPY, x typical: medians. 2x+: moved 2x typical; ordinary: usual."
+    records = [r.text.split("\n") for r in layout_of(sent).rows if r.label.startswith("Track record")]
+    assert len(records) == 3
+    for lines in records:
+        assert lines[-1] == how
+        assert lines[0] == "99999 cases, 2 live"
+        # The counts of the two rows the table gives up, with what each means.
+        assert not [line for line in lines if line.startswith(("no size", "unpriced"))]
+    assert [lines[-2] for lines in records] == [
+        "1d/5d/20d: no size 999/999/999 (move unknown); unpriced 999/999/999 (no bar)",
+        *["1d/5d/20d: no size 1/1/1 (move unknown); unpriced 1/1/1 (no bar)"] * 2,
+    ]
 
 
 @pytest.mark.parametrize(

@@ -512,6 +512,29 @@ def test_cases_that_could_not_be_priced_are_counted():
     value = _record_row(render_post(_pending(), _track_record()))
 
     assert re.search(r"unpriced\s+3\s+3\s+3", value)
+    assert "unpriced: cases with a price bar missing." in value
+
+
+def test_the_track_record_row_of_an_alert_says_how_to_read_each_measure():
+    post = render_post(_pending(), _track_record())
+
+    (row,) = [row for row in post.layout.rows if row.label == "Track record"]
+    assert row.text.endswith("\n-# vs SPY, x typical: medians. 2x+: moved 2x typical; ordinary: usual.")
+
+
+def test_a_short_track_record_still_explains_every_mark_and_count():
+    records = _track_record()
+    records[0] = records[0].model_copy(update={"median_excess": None})
+    records[1] = records[1].model_copy(update={"no_move_size": 20})
+
+    lines = rs_bot.render._track_record_text(records, False, brief=True).split("\n")
+
+    assert lines[0] == "120 cases, 8 live"
+    assert lines[-1] == (
+        "n/a: not measurable; few: under 30 sized cases; "
+        "1d/5d/20d: no size 2/20/2 (move unknown); unpriced 3/3/3 (no bar)"
+    )
+    assert "no size" not in lines[-2] and "unpriced" not in "".join(lines[:-1])
 
 
 def test_a_payload_without_the_prior_day_still_says_only_what_was_measured():

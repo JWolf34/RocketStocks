@@ -17,7 +17,7 @@ embed: an alert can be render-ugly, never render-poisoned.
 import io
 import logging
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -316,7 +316,7 @@ def _popularity_layout(
                 "Track record",
                 record_finding,
                 [record_text],
-                _RECORD_HOW_TO_READ,
+                _HOW_TRACK_RECORD,
             ),
             _row(
                 "Trigger criteria",
@@ -340,9 +340,6 @@ def _row(
     return Row(label, clip(finding, MAX_ROW_TEXT), "\n".join([*lines, f"-# {how_to_read}"]), graph)
 
 
-_RECORD_HOW_TO_READ = (
-    "vs SPY: median excess return. 2x+: share that moved 2x typical or more. x typical: median multiple."
-)
 
 
 def _record_at(track_record: Sequence[TrackRecord], failed: bool, as_of: datetime) -> tuple[str, str, str]:
@@ -352,7 +349,7 @@ def _record_at(track_record: Sequence[TrackRecord], failed: bool, as_of: datetim
         said = "unavailable: the Track record was re-measured after this Alert's poll"
         return "Re-measured since this Alert", said, said
     finding, fact = _record_summary(track_record, failed)
-    return finding, fact, _track_record_text(track_record, failed, explain=False)
+    return finding, fact, _track_record_text(track_record, failed)
 
 
 def _header(symbol: str, payload: PopularitySurgePayload) -> str:
@@ -603,7 +600,7 @@ def _volume_layout(
                 "Track record",
                 f"{kind}: {record_finding[0].lower()}{record_finding[1:]}",
                 [f"{kind} cases", record_text],
-                _RECORD_HOW_TO_READ,
+                _HOW_TRACK_RECORD,
             ),
             _row(
                 "Trigger criteria",
@@ -884,11 +881,12 @@ def _measures(
     ]
 
 
-def _table(records: Sequence[TrackRecord]) -> str:
-    """Horizons as columns, the measures as rows, in a code block so it lines up on a phone."""
+def _table(records: Sequence[TrackRecord], *, counts: bool = True) -> str:
+    """Horizons as columns, the measures as rows, in a code block so it lines up on a phone.
+    `counts` includes the rows of the cases left out of a measure."""
     # The unpriced and no-size rows appear for every horizon once any has one.
-    with_unpriced = any(record.unpriced for record in records)
-    with_no_size = any(record.no_move_size for record in records)
+    with_unpriced = counts and any(record.unpriced for record in records)
+    with_no_size = counts and any(record.no_move_size for record in records)
     columns = [_measures(record, with_unpriced=with_unpriced, with_no_size=with_no_size) for record in records]
     rows = [(name, [column[i][1] for column in columns]) for i, (name, _) in enumerate(columns[0])]
     label_width = max(len(name) for name, _ in rows)
@@ -899,41 +897,59 @@ def _table(records: Sequence[TrackRecord]) -> str:
     return "```\n" + "\n".join([header, *body]) + "\n```"
 
 
-_NA_NOTE = "n/a: not measurable (too little price history or missing bars)."
-_FEW_NOTE = f"few: too few cases ({TOO_FEW_CASES_BELOW} needed) with a known typical move."
+# The line under every row holding a Track record's table, on how to read its figures.
+_HOW_TRACK_RECORD = "vs SPY, x typical: medians. 2x+: moved 2x typical; ordinary: usual."
+# What explains a table's marks and counts, under each table that has them: as a line each, or
+# for a post short of room in fewer words.
+_NA_NOTE = ("n/a: not measurable (too little price history or missing bars).", "n/a: not measurable")
+_FEW_NOTE = (
+    f"few: too few cases ({TOO_FEW_CASES_BELOW} needed) with a known typical move.",
+    f"few: under {TOO_FEW_CASES_BELOW} sized cases",
+)
 _NO_SIZE_NOTE = "no size: cases with too little price history to know the stock's typical move."
-# What explains a mark in a Track record's table, the same under every table that has it.
-_TABLE_NOTES = (_NA_NOTE, _FEW_NOTE, _NO_SIZE_NOTE)
+_UNPRICED_NOTE = "unpriced: cases with a price bar missing."
 
 
-def _track_record_text(
-    track_record: Sequence[TrackRecord], failed: bool, *, explain: bool = True, said: Collection[str] = ()
-) -> str:
-    """`explain` includes the line on what the table's measures are, and `said` names the
-    table notes already given higher up, which are not repeated."""
+def _left_out(records: Sequence[TrackRecord]) -> list[str]:
+    """The counts of the table's "no size" and "unpriced" rows, and what they mean, as parts
+    of one line, horizon by horizon."""
+    counted = (
+        ("no size", "move unknown", [r.no_move_size for r in records]),
+        ("unpriced", "no bar", [r.unpriced for r in records]),
+    )
+    said = [f"{name} {'/'.join(map(str, counts))} ({why})" for name, why, counts in counted if any(counts)]
+    if said:
+        said[0] = f"{'/'.join(f'{r.horizon}d' for r in records)}: {said[0]}"
+    return said
+
+
+def _track_record_text(track_record: Sequence[TrackRecord], failed: bool, *, brief: bool = False) -> str:
+    """`brief` says the same figures in fewer characters: the cases left out of a measure are
+    counted in a line under the table, not in rows of it."""
     if failed:
         return "unavailable: the Track record could not be read"
     if not track_record:
         return "Not measured yet for this Trigger version."
     first = track_record[0]
     enough = [r for r in track_record if not r.too_few_cases]
-    lines = [f"{first.cases} cases, {first.live_cases} live (the rest replayed from history)"]
+    replayed = "" if brief else " (the rest replayed from history)"
+    lines = [f"{first.cases} cases, {first.live_cases} live{replayed}"]
     if first.trigger == VOLUME_SURGE:
         lines.append(_rest_of_day_line(first))
     if enough:
-        lines.append(_table(enough))
-        if explain:
-            lines.append(
-                "vs SPY: median excess return. 2x+: share of cases that moved 2x the stock's typical "
-                "move or more, against the same stocks' ordinary share. x typical: median multiple."
-            )
+        lines.append(_table(enough, counts=not brief))
         cells = [cell for r in enough for _, cell in _measures(r)]
-        marked = (
-            (_NA_NOTE, "n/a" in cells),
-            (_FEW_NOTE, "few" in cells),
-            (_NO_SIZE_NOTE, any(r.no_move_size for r in enough)),
-        )
-        lines.extend(note for note, needed in marked if needed and note not in said)
+        marks = [note for note, mark in ((_NA_NOTE, "n/a"), (_FEW_NOTE, "few")) if mark in cells]
+        if brief:
+            said = [*(short for _, short in marks), *_left_out(enough)]
+            if said:
+                lines.append("; ".join(said))
+        else:
+            lines.extend(full for full, _ in marks)
+            if any(r.no_move_size for r in enough):
+                lines.append(_NO_SIZE_NOTE)
+            if any(r.unpriced for r in enough):
+                lines.append(_UNPRICED_NOTE)
     lines.extend(
         f"{r.horizon}d: too few cases ({r.outcomes} Outcomes, {TOO_FEW_CASES_BELOW} needed)"
         for r in track_record
@@ -1092,8 +1108,6 @@ _HOW_POPULARITY = "Normal: the median of the 14 days before."
 _HOW_PRICE = "vs SPY: less SPY's move. x typical: of its usual move. Normal volume: 60-session median."
 _HOW_OPTIONS = "Priced-in: the move option prices imply."
 _HOW_PAST_HITS = "What the stock did 1, 5 and 20 days after each hit."
-_HOW_TRACK_RECORD = "vs SPY: median excess. 2x+: share moving 2x typical. x typical: median."
-_HOW_AS_ABOVE = "Read as above."
 
 
 def render_report(report: ReportData) -> Post:
@@ -1142,7 +1156,7 @@ def render_report(report: ReportData) -> Post:
 
 def _with_track_records(layout: Layout, history: HistorySection | None) -> Layout:
     """A `/report` with its Track record rows, inside Discord's limits. A stock with every kind
-    can run over, and then the tables are explained once rather than under each."""
+    can run over, and then those rows say the same in fewer words."""
     full = replace(layout, rows=(*layout.rows, *_track_record_rows(history, brief=False)))
     try:
         check_finished(full)
@@ -1421,21 +1435,17 @@ def _past_hits_row(section: HistorySection | None, symbol: str, as_of: datetime)
 
 
 def _track_record_rows(history: HistorySection | None, *, brief: bool) -> list[Row]:
-    """A `brief` list explains its tables once: later rows point back and repeat no note."""
+    """`brief` rows say the same figures in fewer words; each still explains its own."""
     if history is None:
         return [_row("Track record", _COULD_NOT_READ, [_SECTION_UNREADABLE], _HOW_TRACK_RECORD)]
     rows: list[Row] = []
-    said: set[str] = set()
     for trigger, kind, records in history.records:
         label = f"Track record: {TRIGGER_LABELS[trigger]}"
         if kind:
             label += f" ({_KIND_LABELS[VolumeKind(kind)]})"
         finding, _ = _record_summary(records, False)
-        text = _track_record_text(records, False, explain=False, said=said)
-        how_to_read = _HOW_AS_ABOVE if brief and rows else _HOW_TRACK_RECORD
-        rows.append(_row(label, finding, [text], how_to_read))
-        if brief:
-            said.update(note for note in _TABLE_NOTES if note in text)
+        text = _track_record_text(records, False, brief=brief)
+        rows.append(_row(label, finding, [text], _HOW_TRACK_RECORD))
     return rows
 
 
