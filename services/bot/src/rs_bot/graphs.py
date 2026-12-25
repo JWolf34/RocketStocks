@@ -38,7 +38,7 @@ async def popularity_graph(
         async with deadline:
             async with session_factory() as session:
                 graph = mentions_graph(*await mention_history(session, symbol, polled_at))
-            # Cancelling a late one leaves its thread to finish; nothing waits for it.
+            # A late drawing cannot be stopped: its thread finishes, and the next drawing waits for it.
             image = await asyncio.to_thread(draw_mentions_graph, symbol, graph)
             return PostImage("mentions.png", image, _description(symbol, graph))
     except Exception:

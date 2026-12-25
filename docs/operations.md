@@ -1331,7 +1331,7 @@ Which pings to expect, by cause:
   The trade itself is filled.
   Check the bot's permissions in the paper trading channel (see "The paper trading channel").
 - `Paper trading: <stock> has been on hold since <day> ...`: see "Splits and holds".
-- `The bot may not attach files, so Reports post without their charts. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
+- `The bot may not attach files, so Alerts post without their graphs and Reports without their charts. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
 - The evening sweep or the morning pass failing for a reason that is not Schwab (`Ingest job evening_sweep is failing ...`, `Ingest job morning_open_interest is failing ...`).
   When the Outcomes stage is what failed, the stored Track record stays as it was until the next successful run.
   A few bar symbols failing fails the run without a ping of its own, because one stock never pings.

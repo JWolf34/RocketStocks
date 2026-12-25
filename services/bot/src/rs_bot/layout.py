@@ -171,5 +171,7 @@ def check_layout(components: list[dict[str, Any]], *, images: int) -> None:
 
 
 def check_finished(layout: Layout) -> None:
-    """`check_layout` on a layout as it will be sent, with room for its role ping."""
-    check_layout(layout.view([_ANY_ROLE]).to_components(), images=len(layout.images))
+    """`check_layout` on a layout as it will be sent, with room for its role ping, and as it
+    goes again if Discord refuses its images."""
+    for shown in (layout, layout.without_images()):
+        check_layout(shown.view([_ANY_ROLE]).to_components(), images=len(shown.images))
