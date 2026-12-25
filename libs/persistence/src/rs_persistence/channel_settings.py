@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from rs_persistence.models import ChannelSettingRow
 
+# The purpose of the channel Alerts post in.
+ALERT_CHANNEL = "alerts"
 # The purpose of the channel paper trades' fills post in.
 PAPER_TRADING_CHANNEL = "paper_trading"
 

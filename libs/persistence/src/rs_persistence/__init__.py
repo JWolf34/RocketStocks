@@ -19,6 +19,7 @@ from rs_persistence.auth_requests import (
 from rs_persistence.candidates import CandidateRepository
 from rs_persistence.chains import ChainRepository
 from rs_persistence.channel_settings import (
+    ALERT_CHANNEL,
     PAPER_TRADING_CHANNEL,
     ChannelSetting,
     ChannelSettingRepository,
@@ -103,6 +104,7 @@ def migration_config(db_url: str) -> Config:
 
 
 __all__ = [
+    "ALERT_CHANNEL",
     "NOTICE_NOTIFY_CHANNEL",
     "AUTH_NOTIFY_CHANNEL",
     "AUTH_REQUEST_WINDOW",

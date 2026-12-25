@@ -7,6 +7,7 @@ one Alert (a row with no `reply_to`) per stock per Eastern day.
 
 Delivery marks only move a row forward, from pending or sending to posted or stale,
 and each guard names the states it may leave, so a second mark never overwrites the first.
+The one way back is a send Discord refused, which posted nothing: sending to pending.
 """
 
 from datetime import UTC, date, datetime
@@ -191,6 +192,15 @@ class AlertRepository:
         none. False when the row is no longer undelivered."""
         values = {} if channel_id is None else {"channel_id": channel_id}
         return await cursor.mark_sending(self._session, AlertRow, AlertRow.id == alert_id, **values)
+
+    async def mark_unsent(self, alert_id: int) -> None:
+        """Discord refused the send, so nothing was posted: the row waits as if never sent,
+        with no channel to be checked in."""
+        await self._session.execute(
+            cursor.update_undelivered(
+                AlertRow, AlertRow.id == alert_id, delivery=Delivery.PENDING, sending_at=None, channel_id=None
+            )
+        )
 
     async def mark_posted(
         self, alert_id: int, message_id: int, posted_at: datetime | None = None

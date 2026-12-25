@@ -9,7 +9,9 @@ import discord
 import pytest
 
 from rs_bot.discord_sender import HISTORY_MARGIN, ChannelSender
+from rs_bot.pings import GuildUnavailable
 from rs_bot.render import Report, footer_marker, report_marker
+from rs_bot.testing import refusal
 
 BOT_ID = 42
 CHANNEL_ID = 10
@@ -244,3 +246,71 @@ async def test_a_report_and_a_reply_with_the_same_id_are_never_taken_for_each_ot
 
     thread.planted = [_message(2, 8)]
     assert await sender.find_report(555, 8, SINCE) is None
+
+
+# -- whether Alerts can post in a channel --------------------------------------------------
+
+
+class _Guild:
+    def __init__(self, *, unavailable: bool = False) -> None:
+        self.me = object()
+        self.unavailable = unavailable
+
+
+def _judged(channel: _Channel, guild: _Guild | None = None, **denied: bool) -> _Channel:
+    """`channel` in a server, with every permission for the bot but the ones `denied`."""
+    permissions = discord.Permissions.all()
+    permissions.update(**denied)
+    channel.guild = guild or _Guild()
+    channel.permissions_for = lambda _member: permissions  # type: ignore[method-assign]
+    return channel
+
+
+async def test_a_channel_with_every_permission_has_no_problem():
+    channel = _judged(_Channel())
+
+    assert await _sender(channel).channel_problem(channel.id) is None
+
+
+async def test_a_missing_permission_is_named_but_attach_files_is_not_needed():
+    channel = _judged(_Channel(), send_messages=False, create_public_threads=False)
+    assert await _sender(channel).channel_problem(channel.id) == (
+        "I am missing: Send Messages, Create Public Threads"
+    )
+
+    channel = _judged(_Channel(), attach_files=False)
+    assert await _sender(channel).channel_problem(channel.id) is None
+
+
+def _fetching(outcome: Exception | object) -> ChannelSender:
+    """A sender whose cache has no channel, and whose fetch ends in `outcome`."""
+
+    async def fetch_channel(_channel_id: int):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    client = SimpleNamespace(get_channel=lambda _channel_id: None, fetch_channel=fetch_channel)
+    return ChannelSender(client, BOT_ID)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "problem"),
+    [
+        (refusal(discord.NotFound, 404), "it no longer exists"),
+        (refusal(discord.Forbidden, 403), "I am missing: View Channel"),
+        (_Thread(555), "it is not a text channel"),
+    ],
+)
+async def test_a_channel_that_cannot_be_reached_has_a_problem(outcome, problem):
+    assert await _fetching(outcome).channel_problem(CHANNEL_ID) == problem
+
+
+async def test_an_outage_is_no_verdict_on_the_channel():
+    with pytest.raises(discord.HTTPException):
+        await _fetching(refusal(discord.DiscordServerError, 503)).channel_problem(CHANNEL_ID)
+
+    channel = _judged(_Channel(), _Guild(unavailable=True), send_messages=False)
+    with pytest.raises(GuildUnavailable):
+        await _sender(channel).channel_problem(channel.id)
+

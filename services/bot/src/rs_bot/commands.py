@@ -132,14 +132,16 @@ def add_channels_commands(setup: app_commands.Group, channels: ChannelSettings) 
     @app_commands.choices(purpose=_PURPOSE_CHOICES)
     async def add(interaction: discord.Interaction, purpose: str, channel: discord.TextChannel) -> None:
         await interaction.response.send_message(
-            await channels.add(purpose, channel_info(channel)), ephemeral=True
+            await channels.add(purpose, channel_info(channel, purpose), interaction.user.id), ephemeral=True
         )
 
     @group.command(name="remove", description="Stop posting a kind of post")
     @app_commands.describe(purpose="What should no longer post")
     @app_commands.choices(purpose=_PURPOSE_CHOICES)
     async def remove(interaction: discord.Interaction, purpose: str) -> None:
-        await interaction.response.send_message(await channels.remove(purpose), ephemeral=True)
+        await interaction.response.send_message(
+            await channels.remove(purpose, interaction.user.id), ephemeral=True
+        )
 
     @group.command(name="show", description="Show which channel each kind of post goes to")
     async def show(interaction: discord.Interaction) -> None:
