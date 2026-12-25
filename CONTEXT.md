@@ -25,7 +25,7 @@ A stock's own recent normal for a measure (its typical call volume, its typical 
 _Avoid_: threshold, average
 
 **Usual range**:
-The middle 80% of a stock's daily values over a stretch before the day shown (for mentions, 90 days), shaded on a graph; the **Baseline**, not this, decides what is Unusual.
+The middle 80% of a stock's daily values over a stretch before the day shown (90 days for mentions, 60 sessions for volume), shaded on a graph; the **Baseline**, not this, decides what is Unusual.
 _Avoid_: normal range, band
 
 **Unusual**:

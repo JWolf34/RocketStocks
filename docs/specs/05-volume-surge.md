@@ -73,21 +73,21 @@ The Report gains today's price and volume while the market is open, and an optio
 - If volume only fails, it is withheld and only price moves post. If both fail, posting is turned off and John decides on the numbers.
 
 ### Alert
-- An embed, in descriptive words only:
-
-```
-ABCD · Volume surge
-ABCD has traded 6.2x its normal volume for this time of day,
-while its price is little changed.
-  Trigger: Volume surge v1
-  - Unusual volume: 2.1M shares by 11:00 AM vs a normal 340K
-Price          $20.14, +0.4% today (SPY +0.2%)
-Track record   (volume only)
-Next Catalyst  Earnings, estimated Feb 4
-```
-
-- With a price move, the talking point says how far the price is up or down, and a second reason gives the move against SPY and its multiple.
-- Price and volume come from the reading that fired, so they share one As-of time.
+- The Alert is in Discord's component layout, in descriptive words only and in the Volume colour (amber):
+  1. A header line: the role ping, the ticker and its multiple of normal volume for the time of day.
+  2. A panel with the ticker, company name, price with its change from the previous close, and next earnings or why it is unavailable.
+  3. The main graph: the last five sessions in 15-minute steps, price above shares traded, with a typical day dashed.
+  4. A note: a bold conclusion, then labelled facts for Activity, Price response and Track record, plus Earnings when the date is unavailable.
+  5. Rows that start closed: Activity, Price response, Track record and Trigger criteria.
+  6. A source line with the As-of time of the reading that fired, ending in the post's marker.
+- The conclusion's first part is "Volume is at a three-month high" when the shares so far are at least every full day of the three months before, otherwise the multiple of normal by this time of day. A history shorter than that, or holding a suspected split, claims no high.
+- Its second part is "barely moved" up to 1x the stock's typical daily move, the percentage between 1x and 2x, and a notable move from 2x, or that the price moved first when the 2x move came in the session before. A Price move whose own change is under 2x is a notable move against SPY. With no previous close it says the change could not be measured, and with no typical move it gives the percentage alone.
+- The Activity row opens on a graph of the shares so far today against the usual range and the latest two Past hits of Volume surge with stored readings, above the stock's and SPY's change today. Its **Usual range** is the middle 80% of the 60 sessions before (at least 20).
+- The Track record row names the kind of hit it covers and keeps the rest-of-day line.
+- Shares per 15 minutes are the differences of the stored readings, a backfilled one with its scale factor. A missed reading or one without a factor is a gap, never zero. A half day is drawn as long as it was.
+- With fewer than five sessions stored the main graph shows those there are, and with none it is left out with the reason. A window holding a suspected split has no price line, and says why.
+- Nothing newer than the reading that fired is shown: the figures are the Alert's payload, the rest is read as of that reading.
+- A graph that cannot be read or drawn, or is not ready within 10 seconds, is replaced by a line saying why. If Discord refuses the images the post goes once more without them.
 - Volume surge has its own role in `/pings`, mapped with `/setup roles`.
 
 ### Report
@@ -132,7 +132,7 @@ Options (session of Mon Dec 21)
 - Gates: ruff, mypy, import-linter, the clock and plan-citation gates, and the migration drift check.
 
 ## Out of scope
-Options activity and open-interest Triggers (milestone 6); intraday chains; pre-market and after-hours; price-only hits; per-stock volume curves; Greeks, max pain and IV rank; open-interest changes; an intraday chart; combined Track records for two Triggers; Volume surge data through the API; earnings.
+Options activity and open-interest Triggers (milestone 6); intraday chains; pre-market and after-hours; price-only hits; per-stock volume curves; Greeks, max pain and IV rank; open-interest changes; combined Track records for two Triggers; Volume surge data through the API; earnings.
 
 ## Done
 - The probe and the backfill are recorded, and Volume surge is posting in the friends' channel. It launches before its launch test and is tuned afterwards; there is no silent period.
