@@ -9,6 +9,7 @@ import pytest
 
 import rs_bot.chart
 import rs_bot.graphs
+import rs_bot.report
 from rs_bot.counters import new_counters
 from rs_bot.graphs import NO_READINGS
 from rs_bot.layout import ROW_GRAPH_FAILED, ROW_GRAPH_REFUSED
@@ -244,6 +245,26 @@ async def test_a_reply_whose_graph_cannot_be_drawn_goes_without_it(session_facto
     (message,) = _replies(fake)
     assert message.post.images == () and _row(message).graph == ROW_GRAPH_FAILED
     assert counters["graph_failures_total"] == 1
+
+
+@pytest.mark.parametrize("trigger", [POPULARITY_SURGE, VOLUME_SURGE])
+async def test_a_reply_fact_that_cannot_be_read_is_counted_and_the_reply_still_posts(
+    session_factory, monkeypatch, trigger
+):
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    await _history(session_factory)
+    fake = FakeDiscord()
+    alert_id = await _alerted(session_factory, fake)
+    monkeypatch.setattr(rs_bot.report, "security_name", fail)
+    await _insert(session_factory, _reply(trigger, alert_id))
+    counters = new_counters()
+
+    await _worker(session_factory, fake, counters).sweep()
+
+    assert len(_replies(fake)) == 1
+    assert counters["fact_read_failures_total"] == 1
 
 
 async def test_a_reply_discord_refuses_with_its_graph_goes_once_without_it(session_factory, notices):

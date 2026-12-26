@@ -356,11 +356,12 @@ async def read_reply_facts(
     *,
     calendar: TradingCalendar,
     price: bool,
+    counters: dict[str, int],
 ) -> ReplyFacts:
     """What a reply in an Alert's thread shows of its stock, as of its own poll, read as a
     Report reads it. `price` is False when the payload holds the price, which is then not
-    read. Each part reads for itself: one that fails is logged and is None."""
-    part = partial(read_part, session_factory, symbol, post="reply")
+    read. Each part reads for itself: one that fails is logged, counted and is None."""
+    part = partial(read_part, session_factory, symbol, counters=counters, post="reply")
 
     async def read_price() -> PriceSection | None:
         return await part("price", lambda s: _price(s, symbol, as_of, calendar=calendar)) if price else None

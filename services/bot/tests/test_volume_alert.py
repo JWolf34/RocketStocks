@@ -8,6 +8,7 @@ import discord
 import pytest
 from sqlalchemy import update
 
+import rs_bot.alert_facts
 import rs_bot.chart
 from rs_bot.counters import new_counters
 from rs_bot.graphs import NO_READINGS
@@ -262,6 +263,19 @@ async def test_the_track_record_row_graphs_the_alerts_own_kind(session_factory):
 
     message, _ = await _posted(session_factory)
 
-    (row,) = [row for row in message.post.layout.rows if row.label == "Track record"]
+    (row,) = [row for row in message.post.layout.rows if row.label == "Track record: volume only"]
     assert row.graph in message.post.images
     assert f"{kind_count} past cases" in row.graph.description
+
+
+async def test_a_fact_that_cannot_be_read_is_counted_and_the_alert_still_posts(session_factory, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.alert_facts, "usual_volume", fail)
+    await _history(session_factory)
+
+    message, worker = await _posted(session_factory)
+
+    assert "Usual full day: unavailable, it could not be read" in message.text
+    assert worker.counters["fact_read_failures_total"] == 1
