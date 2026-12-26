@@ -35,10 +35,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_domain import (
+    FRESH_FOR_SESSIONS,
     Clock,
     EarningsOrigin,
     StoredEarnings,
     TradingCalendar,
+    sessions_old,
 )
 from rs_ingest.sessions import last_evening_session
 from rs_persistence import EarningsSnapshotRepository
@@ -56,8 +58,6 @@ PAST_DAYS = 7
 FORWARD_WEEKDAYS = 65
 # A day that fails is asked again after each of these pauses (seconds) before it counts as failed.
 RETRY_DELAYS = (30.0, 120.0)
-# A snapshot is trusted this many trading sessions after the one it was taken on.
-FRESH_FOR_SESSIONS = 2
 
 
 class DaySource(Protocol):
@@ -213,7 +213,7 @@ class StoredEarningsCalendar:
                 latest = await repository.latest_snapshot_date(EarningsOrigin.NIGHTLY)
                 if latest is None:
                     return None
-                age = len(self._calendar.sessions_in_range(latest + timedelta(days=1), today))
+                age = sessions_old(latest, today, self._calendar.sessions_in_range)
                 if age > FRESH_FOR_SESSIONS:
                     logger.info("earnings snapshot of %s is %d sessions old; not used", latest, age)
                     return None

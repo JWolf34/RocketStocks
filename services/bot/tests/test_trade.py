@@ -18,6 +18,7 @@ from sqlalchemy import select
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
+from rs_bot.layout import Layout, Row, paper_trade_button
 from rs_bot.paper_render import (
     BAD_SELL_SHARES,
     BAD_SHARES,
@@ -380,15 +381,39 @@ def registered(session_factory, ingest: FakeIngest) -> app_commands.CommandTree:
     return tree
 
 
-def posted(symbol: str = "NVDA") -> discord.ui.View:
-    """The buttons of a Report as it was sent."""
-    return Post(discord.Embed(), paper_trade=symbol).message()["view"]
+def report_post(symbol: str = "NVDA") -> Post:
+    layout = Layout(
+        header=f"**{symbol}** Report",
+        panel=f"**{symbol}**",
+        colour=discord.Colour.light_grey(),
+        note="note",
+        rows=(Row("Popularity", "finding", "text"),),
+        as_of=("Report as of now",),
+        marker=None,
+        paper_trade=symbol,
+    )
+    return Post(layout=layout)
 
 
-async def press(client: discord.Client, view: discord.ui.View, member: int = PLAYER) -> TradeForm:
+def posted(symbol: str = "NVDA") -> discord.ui.LayoutView:
+    """A Report as it was sent."""
+    return report_post(symbol).message()["view"]
+
+
+def posted_before(symbol: str = "NVDA") -> discord.ui.View:
+    """The button under a Report posted as an embed."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(paper_trade_button(symbol))
+    view.stop()
+    return view
+
+
+async def press(
+    client: discord.Client, view: discord.ui.View | discord.ui.LayoutView, member: int = PLAYER
+) -> TradeForm:
     """Press Paper trade on a message showing `view`, as Discord's gateway reports it, and
     return the form that opened."""
-    (button,) = [b for b in view.children if b.label == "Paper trade"]
+    (button,) = [b for b in view.walk_children() if isinstance(b, discord.ui.Button) and b.label == "Paper trade"]
     forms: list[TradeForm] = []
 
     async def send_modal(form: TradeForm) -> None:
@@ -396,8 +421,9 @@ async def press(client: discord.Client, view: discord.ui.View, member: int = PLA
 
     message = SimpleNamespace(
         id=1234,
-        flags=discord.MessageFlags(),
-        components=[_component_factory(row, None) for row in view.to_components()],
+        flags=discord.MessageFlags(components_v2=view.has_components_v2()),
+        # As discord.py reads a message back: a component it does not know, the rows, is dropped.
+        components=[part for sent in view.to_components() if (part := _component_factory(sent, None)) is not None],
     )
     interaction = SimpleNamespace(
         user=SimpleNamespace(id=member),
@@ -439,10 +465,11 @@ async def test_the_form_names_the_stock_and_suggests_nothing(session_factory):
     assert not shares["component"].get("value") and not shares["component"].get("placeholder")
 
 
-async def test_a_press_after_a_restart_by_any_member_trades_as_the_command_does(session_factory):
+@pytest.mark.parametrize("sent", [posted, posted_before])
+async def test_a_press_after_a_restart_by_any_member_trades_as_the_command_does(session_factory, sent):
     client = registered(session_factory, FakeIngest(session_factory)).client
 
-    form = await press(client, posted(), member=99)
+    form = await press(client, sent(), member=99)
     answer = await submit(form, TradeSide.BUY, "10", member=99)
 
     assert answer == "Bought 10 NVDA at $182.40, $1,824.00 total (last trade 10:41 AM ET)."
@@ -462,7 +489,7 @@ async def test_the_button_works_any_number_of_times_and_a_sell_takes_all(session
 
 async def test_the_button_outlives_the_share_button_beside_it(session_factory):
     client = registered(session_factory, FakeIngest(session_factory)).client
-    view = ShareView(Post(discord.Embed(), paper_trade="NVDA"), ReportUses(session_factory))
+    view = ShareView(report_post(), ReportUses(session_factory))
     client._connection.store_view(view, 1234)  # as sending the private answer does
 
     view.stop()  # as Share being used, or expiring, does

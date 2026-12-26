@@ -19,7 +19,7 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS
-from rs_bot.render import Post, alert_price_field, report_marker
+from rs_bot.render import Post
 from rs_bot.report import (
     AttachFilesPing,
     build_report,
@@ -127,8 +127,7 @@ class ReportDelivery:
                 item.alert.triggered_at,  # the Alert's poll: nothing newer is read, however late it is sent
                 counters=self._counters,
                 calendar=self._calendar,
-                at_alert=alert_price_field(item.alert),
-                footer=report_marker(item.alert_id),
+                thread=(item.alert_id, item.alert),
             )
         )
         async with self._session_factory() as session:
@@ -141,7 +140,7 @@ class ReportDelivery:
             send_with_fallback(
                 report,
                 lambda shown: self._send_once(thread_id, shown, item.alert_id),
-                refusal_log="Discord refused the chart of the thread Report",
+                refusal_log="Discord refused the graph of the thread Report",
             )
         )
         await self._health.report_ok(Source.DISCORD)

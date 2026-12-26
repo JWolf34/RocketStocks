@@ -16,13 +16,10 @@ from rs_analysis.price import Gap, Missing, Move, PriceReading
 from rs_bot.alert_facts import AlertFacts, MentionFacts, MoveFacts, VolumeFacts
 from rs_bot.layout import PostImage
 from rs_bot.render import (
-    CHART_UNAVAILABLE,
-    MAX_TOTAL,
     Post,
     marked_row_id,
     past_hits_field,
     price_field,
-    render_report,
 )
 from rs_bot.render import render as render_post
 from rs_bot.render import render_generic as render_generic_post
@@ -515,6 +512,32 @@ def test_cases_that_could_not_be_priced_are_counted():
     value = _record_row(render_post(_pending(), _track_record()))
 
     assert re.search(r"unpriced\s+3\s+3\s+3", value)
+    assert "unpriced: cases with a price bar missing." in value
+
+
+def test_the_track_record_row_of_an_alert_says_how_to_read_each_measure():
+    post = render_post(_pending(), _track_record())
+
+    (row,) = [row for row in post.layout.rows if row.label == "Track record"]
+    assert row.text.endswith(
+        "\n-# vs SPY: median excess return. 2x+: share of cases that moved 2x typical or more; ordinary: the "
+        "same stocks' usual share. x typical: median multiple."
+    )
+
+
+def test_a_short_track_record_still_explains_every_mark_and_count():
+    records = _track_record()
+    records[0] = records[0].model_copy(update={"median_excess": None})
+    records[1] = records[1].model_copy(update={"no_move_size": 20})
+
+    lines = rs_bot.render._track_record_text(records, False, brief=True).split("\n")
+
+    assert lines[0] == "120 cases, 8 live"
+    assert lines[-1] == (
+        "n/a: not measurable; few: under 30 with a known typical move; "
+        "1d/5d/20d: no size 2/20/2 (move unknown); unpriced 3/3/3 (no bar)"
+    )
+    assert "no size" not in lines[-2] and "unpriced" not in "".join(lines[:-1])
 
 
 def test_a_payload_without_the_prior_day_still_says_only_what_was_measured():
@@ -608,18 +631,6 @@ def test_a_reply_that_is_not_an_escalation_payload_falls_back():
 # -- limits and fallbacks --------------------------------------------------------------------
 
 
-def test_fields_over_the_total_are_dropped_from_the_end_deterministically():
-    embed = discord.Embed(title="T")
-    fields = [(f"field {i}", "v" * 1000) for i in range(10)]
-
-    fitted = rs_bot.render._fit(embed, fields)
-
-    assert fitted == fields[: len(fitted)]
-    assert 0 < len(fitted) < 10
-    assert sum(len(n) + len(v) for n, v in fitted) + len("T") <= 6000
-    assert rs_bot.render._fit(embed, fields) == fitted
-
-
 GENERIC_PENDING = PendingAlert(
     id=7,
     alert=Alert(
@@ -710,26 +721,6 @@ def test_a_marker_is_matched_as_a_whole_id_and_only_at_the_start_of_the_footer()
     assert _row_id(embed(None)) is None
 
 
-def test_the_line_saying_the_chart_is_unavailable_counts_towards_discords_limit():
-    # Six fields that fill the embed to the limit with no room for the line.
-    fields = [("n", "v" * 999)] * 5 + [("n", "v" * (MAX_TOTAL - 5 * 1000 - len("ABCD") - 1))]
-
-    bare = render_report("ABCD", None, fields, chart=None)
-
-    assert bare.embed.description == CHART_UNAVAILABLE and not bare.images
-    assert len(bare.embed.fields) == 5 and len(bare.embed) <= MAX_TOTAL
-
-
-def test_taking_the_chart_off_a_full_report_keeps_it_inside_discords_limit(monkeypatch):
-    monkeypatch.setattr(rs_bot.render, "draw_chart", lambda symbol, data: b"png")
-    fields = [("n", "v" * 999)] * 5 + [("n", "v" * (MAX_TOTAL - 5 * 1000 - len("ABCD") - 1))]
-    full = render_report("ABCD", None, fields, chart=object())
-
-    bare = full.without_images()
-
-    assert ([image.data for image in full.images], len(full.embed)) == ([b"png"], MAX_TOTAL)
-    assert bare.embed.description == CHART_UNAVAILABLE and len(bare.embed) <= MAX_TOTAL
-    assert len(full.embed.fields) == 6  # the original is untouched
 
 
 # --- Volume surge ---------------------------------------------------------------------------

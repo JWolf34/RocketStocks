@@ -12,13 +12,21 @@ import pytest
 from sqlalchemy import select, text
 
 import rs_bot.chart
-import rs_bot.render
+import rs_bot.graphs
 from rs_analysis.popularity import MentionDay
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_nonce
-from rs_bot.render import CHART_UNAVAILABLE, Post, report_marker
+from rs_bot.layout import GRAPH_FAILED, GRAPH_REFUSED, Layout, Row
+from rs_bot.render import Post, marked_report_id, marked_row_id, report_marker
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert, volume_figures
+from rs_bot.testing import (
+    HIT,
+    FakeDiscord,
+    FixedClock,
+    sections,
+    volume_alert,
+    volume_figures,
+)
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_bot.tools.stage_alert import stage
@@ -98,6 +106,29 @@ def _planted(fake: FakeDiscord, alert_id: int):
     return fake.plant(Post(embed), report_nonce(alert_id), where=500 + alert_id)
 
 
+def _layout_report(alert_id: int) -> Post:
+    """A thread Report in the component layout, with next to nothing in it."""
+    layout = Layout(
+        header="**AAA** Report",
+        panel="**AAA**",
+        colour=discord.Colour.light_grey(),
+        note="note",
+        rows=(Row("Popularity", "finding", "text"),),
+        as_of=("Report as of now",),
+        marker=report_marker(alert_id),
+        paper_trade="AAA",
+    )
+    return Post(layout=layout)
+
+
+def _panel(report) -> list[str]:
+    return report.post.layout.panel.split("\n")
+
+
+def _marker(report) -> str:
+    return report.post.layout.marker
+
+
 def _refusal(cls: type[discord.HTTPException], status: int) -> discord.HTTPException:
     return cls(SimpleNamespace(status=status, reason="test"), "test")
 
@@ -118,7 +149,9 @@ async def test_each_alert_gets_its_report_in_its_thread_once_and_a_reply_brings_
     (report,) = fake.reports
     (thread_id,) = fake.threads
     assert (report.where, report.nonce, report.mentions_allowed) == (thread_id, f"report-{alert_id}", False)
-    assert report.embed.footer.text == f"report for alert #{alert_id}"
+    assert _marker(report) == f"report for alert #{alert_id}"
+    assert report.text.endswith(f" · report for alert #{alert_id}")
+    assert (marked_report_id(report.post), marked_row_id(report.post)) == (alert_id, None)
     row = await _row(session_factory, alert_id)
     assert (row.delivery, row.message_id) == (Delivery.POSTED, report.id)
     assert row.sending_at is not None and row.posted_at is not None
@@ -242,7 +275,7 @@ async def test_a_refused_thread_post_is_not_discord_failing(session_factory, not
 
 async def test_a_failing_report_never_stops_or_delays_an_alert(session_factory, notices):
     fake = FakeDiscord()
-    fake.fail_when = lambda post: (post.embed.footer.text or "").startswith("report for")
+    fake.fail_when = lambda post: post.layout is not None and post.layout.header.endswith(" Report")
     worker = _worker(session_factory, fake)
     (first,) = await _insert(session_factory, _alert("AAA"))
     await worker.sweep()
@@ -285,13 +318,13 @@ def _snapshot(polled_at: datetime, rank: int, mentions: int) -> PopularitySnapsh
 
 async def test_a_report_sent_late_reads_nothing_newer_than_its_alerts_poll(session_factory, monkeypatch):
     drawn = []
-    draw = rs_bot.render.draw_chart
+    draw = rs_bot.graphs.draw_candle_graph
 
-    def keep(symbol, data):
-        drawn.append(data)
-        return draw(symbol, data)
+    def keep(symbol, graph):
+        drawn.append(graph)
+        return draw(symbol, graph)
 
-    monkeypatch.setattr(rs_bot.render, "draw_chart", keep)
+    monkeypatch.setattr(rs_bot.graphs, "draw_candle_graph", keep)
     before, later = datetime(2026, 7, 2, 23, 0, tzinfo=UTC), HIT + timedelta(minutes=10)
     async with session_factory() as s:
         await DailyBarRepository(s).insert_many(
@@ -312,15 +345,15 @@ async def test_a_report_sent_late_reads_nothing_newer_than_its_alerts_poll(sessi
     await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=55))).sweep()
 
     (report,) = fake.reports
-    fields = {f.name: f.value for f in report.embed.fields}
+    fields = sections(report.post.layout)
     assert "Price (closed Thu Jul 2 at $20.00)" in fields
     assert fields["Popularity"].split("\n") == [
         f"As of <t:{int(HIT.timestamp())}:f> (<t:{int(HIT.timestamp())}:R>)",
         "#12 with 340 mentions; too little history to say what's normal",
     ]
-    (data,) = drawn
-    assert data.days[-1] == MentionDay(HIT.date(), 340)
-    assert data.closes == ((date(2026, 7, 2), 20.0),)
+    (graph,) = drawn
+    assert graph.days[-1] == MentionDay(HIT.date(), 340)
+    assert [(day, candle.close) for day, candle in graph.candles if candle] == [(date(2026, 7, 2), 20.0)]
 
 
 async def test_the_price_saved_with_the_alert_is_shown_with_its_quote_time(session_factory):
@@ -334,9 +367,12 @@ async def test_the_price_saved_with_the_alert_is_shown_with_its_quote_time(sessi
     await _worker(session_factory, fake).sweep()
 
     (report,) = fake.reports
-    first = report.embed.fields[0]
-    assert first.name == "Price at the Alert"
-    assert first.value.startswith(f"$12.50\nAs of <t:{int(HIT.timestamp())}:f>")
+    stamp = f"<t:{int(HIT.timestamp())}:f> (<t:{int(HIT.timestamp())}:R>)"
+    assert _panel(report) == [
+        "**GME**",
+        f"$12.50 at the Alert, +25.00% from the previous close, as of {stamp}",
+        "Next earnings unavailable: test",
+    ]
 
 
 async def test_a_missing_saved_price_is_named_with_its_reason(session_factory):
@@ -348,7 +384,7 @@ async def test_a_missing_saved_price_is_named_with_its_reason(session_factory):
 
     await _worker(session_factory, fake).sweep()
 
-    assert fake.reports[0].embed.fields[0].value == "unavailable: Schwab did not answer"
+    assert _panel(fake.reports[0])[1] == "Price at the Alert unavailable: Schwab did not answer"
 
 
 async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(session_factory):
@@ -361,9 +397,9 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
     await _worker(session_factory, fake, clock=FixedClock(datetime.now(UTC)), calendar=closed).sweep()
 
     (report,) = fake.reports
-    assert report.embed.title.startswith("TEST-")
-    assert {f.name: f.value for f in report.embed.fields} == {
-        "Price at the Alert": "unavailable: no price was saved with the Alert",
+    assert _panel(report)[0].startswith("**TEST-")
+    assert _panel(report)[1] == "Price at the Alert unavailable: no price was saved with the Alert"
+    assert sections(report.post.layout) == {
         "Popularity": "No Popularity is stored for this stock.",
         "Price": "No daily bars are stored for this stock.",
         "Volume": "No daily bars are stored for this stock.",
@@ -372,15 +408,7 @@ async def test_a_staged_test_alert_outside_the_universe_still_gets_a_report(sess
     }
 
 
-async def test_a_thread_report_leaves_out_its_own_alert_and_the_track_record(session_factory, monkeypatch):
-    drawn = []
-    draw = rs_bot.render.draw_chart
-
-    def keep(symbol, data):
-        drawn.append(data)
-        return draw(symbol, data)
-
-    monkeypatch.setattr(rs_bot.render, "draw_chart", keep)
+async def test_a_thread_report_leaves_out_its_own_alert_and_the_track_record(session_factory):
     earlier = HIT - timedelta(days=4)
     (old,) = await _insert(session_factory, _surge_alert().model_copy(update={"triggered_at": earlier}))
     async with session_factory() as s:
@@ -393,13 +421,11 @@ async def test_a_thread_report_leaves_out_its_own_alert_and_the_track_record(ses
     await _worker(session_factory, fake).sweep()
 
     (report,) = fake.reports
-    fields = {f.name: f.value for f in report.embed.fields}
+    fields = sections(report.post.layout)
     assert [name for name in fields if name.startswith("Track record")] == []
     name = "Past hits (moves vs SPY after each)"
     rows = fields[name].split("\n")[4:-2]
     assert [row.split()[:3] for row in rows] == [["P", f"{earlier:%b}", f"{earlier.day}*"]]
-    (data,) = drawn
-    assert [(hit.day, hit.posted) for hit in data.hits] == [(earlier.date(), True)]
 
 
 async def test_a_thread_report_shows_another_triggers_hit_from_an_earlier_day(session_factory):
@@ -415,7 +441,7 @@ async def test_a_thread_report_shows_another_triggers_hit_from_an_earlier_day(se
     await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=5))).sweep()
 
     (report,) = fake.reports
-    fields = {f.name: f.value for f in report.embed.fields}
+    fields = sections(report.post.layout)
     assert [name for name in fields if name.startswith("Track record")] == []
     lines = fields["Past hits (moves vs SPY after each)"].split("\n")
     # Its own Alert's case is left out, so Volume surge has none.
@@ -488,6 +514,19 @@ async def test_a_report_found_in_the_thread_is_recorded_not_sent_again(session_f
     assert fake.history == [posted]
     row = await _row(session_factory, alert_id)
     assert (row.delivery, row.message_id) == (Delivery.POSTED, posted.id)
+
+
+async def test_a_report_in_the_new_layout_is_found_by_its_marker(session_factory):
+    alert_id = await _posted_alert(session_factory)
+    await _mark_sending(session_factory, alert_id)
+    fake = FakeDiscord()
+    planted = fake.plant(_layout_report(alert_id), report_nonce(alert_id), where=500 + alert_id)
+
+    await _worker(session_factory, fake).sweep()
+
+    assert fake.history == [planted]
+    row = await _row(session_factory, alert_id)
+    assert (row.delivery, row.message_id) == (Delivery.POSTED, planted.id)
 
 
 async def test_a_crash_before_the_send_sends_it(session_factory):
@@ -605,32 +644,31 @@ async def test_a_report_that_cannot_be_built_counts_an_attempt(session_factory, 
     assert (await _row(session_factory, alert_id)).post_attempts == 1
 
 
-# -- the chart ------------------------------------------------------------------------------
+# -- the graph ------------------------------------------------------------------------------
 
 
 def _is_png(image: bytes | None) -> bool:
     return image is not None and image.startswith(b"\x89PNG")
 
 
-async def test_a_thread_report_has_every_section_its_footer_and_the_chart(session_factory):
+async def test_a_thread_report_has_every_section_its_marker_and_the_graph(session_factory):
     await _insert(session_factory, _surge_alert())
     fake = FakeDiscord()
 
     await _worker(session_factory, fake).sweep()
 
     (report,) = fake.reports
-    assert [f.name for f in report.embed.fields] == [
-        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past hits"
-    ]
-    assert report.embed.description is None
+    assert [row.label for row in report.post.layout.rows] == ["Popularity", "Price and volume", "Options", "Past hits"]
+    assert report.post.layout.header == "**GME** Report"
+    assert report.post.layout.paper_trade == "GME"
     assert _is_png(report.post.images[0].data)
 
 
-async def test_a_chart_that_cannot_be_drawn_leaves_the_text_and_its_marker(session_factory, monkeypatch, notices):
+async def test_a_graph_that_cannot_be_drawn_leaves_the_post_and_its_marker(session_factory, monkeypatch, notices):
     def broken(*args):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.render, "draw_chart", broken)
+    monkeypatch.setattr(rs_bot.graphs, "draw_candle_graph", broken)
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
     worker = _worker(session_factory, fake)
@@ -639,13 +677,13 @@ async def test_a_chart_that_cannot_be_drawn_leaves_the_text_and_its_marker(sessi
 
     assert worker.counters["report_part_failures_total"] == 1
     (report,) = fake.reports
-    assert (report.post.images, report.embed.description) == ((), CHART_UNAVAILABLE)
-    assert report.embed.footer.text == report_marker(alert_id)
+    assert (report.post.images, report.post.layout.graph) == ((), GRAPH_FAILED)
+    assert _marker(report) == report_marker(alert_id)
     assert (await _row(session_factory, alert_id)).delivery == Delivery.POSTED
     assert notices == []
 
 
-async def test_without_attach_files_the_text_posts_and_the_operator_is_pinged_once(session_factory, notices):
+async def test_without_attach_files_the_post_goes_and_the_operator_is_pinged_once(session_factory, notices):
     first = await _posted_alert(session_factory, "AAA")
     second = await _posted_alert(session_factory, "BBB")
     fake = FakeDiscord()
@@ -653,8 +691,8 @@ async def test_without_attach_files_the_text_posts_and_the_operator_is_pinged_on
 
     await _worker(session_factory, fake).sweep()
 
-    assert [(m.post.images, m.embed.description) for m in fake.reports] == [((), CHART_UNAVAILABLE)] * 2
-    assert [m.embed.footer.text for m in fake.reports] == [report_marker(first), report_marker(second)]
+    assert [(m.post.images, m.post.layout.graph) for m in fake.reports] == [((), GRAPH_REFUSED)] * 2
+    assert [_marker(m) for m in fake.reports] == [report_marker(first), report_marker(second)]
     for alert_id in (first, second):
         assert (await _row(session_factory, alert_id)).delivery == Delivery.POSTED
     (ping,) = notices
@@ -679,14 +717,14 @@ async def test_a_text_only_report_left_unrecorded_is_found_not_sent_again(sessio
     assert (await _row(session_factory, alert_id)).message_id == report.id
 
 
-async def test_any_other_refused_chart_posts_the_text_without_a_ping(session_factory, notices):
+async def test_any_other_refused_graph_posts_without_a_ping(session_factory, notices):
     await _posted_alert(session_factory)
     fake = FakeDiscord()
     fake.attach_failure = _refusal(discord.HTTPException, 413)
 
     await _worker(session_factory, fake).sweep()
 
-    assert fake.reports[0].embed.description == CHART_UNAVAILABLE
+    assert fake.reports[0].post.layout.graph == GRAPH_REFUSED
     assert notices == []
 
 
@@ -711,7 +749,7 @@ async def test_a_slow_refusal_leaves_the_text_its_own_time_to_send(session_facto
     assert notices == []
 
 
-async def test_a_server_error_on_the_chart_is_retried_with_it(session_factory, notices):
+async def test_a_server_error_on_the_graph_is_retried_with_it(session_factory, notices):
     alert_id = await _posted_alert(session_factory)
     fake = FakeDiscord()
     fake.attach_failure = _refusal(discord.DiscordServerError, 503)
@@ -726,16 +764,16 @@ async def test_a_server_error_on_the_chart_is_retried_with_it(session_factory, n
     assert (await _row(session_factory, alert_id)).post_attempts == 1
 
 
-async def test_a_new_alert_does_not_wait_for_a_chart_being_drawn(session_factory, monkeypatch, notices):
+async def test_a_new_alert_does_not_wait_for_a_graph_being_drawn(session_factory, monkeypatch, notices):
     drawing, finish = threading.Event(), threading.Event()
-    figure = rs_bot.chart.chart_figure
+    figure = rs_bot.chart.candle_figure
 
     def slow(symbol, data):
         drawing.set()
         assert finish.wait(30)
         return figure(symbol, data)
 
-    monkeypatch.setattr(rs_bot.chart, "chart_figure", slow)
+    monkeypatch.setattr(rs_bot.chart, "candle_figure", slow)
     first = await _posted_alert(session_factory, "AAA")
     fake = FakeDiscord()
     worker = _worker(session_factory, fake)
@@ -803,7 +841,7 @@ async def test_a_thread_report_shows_the_reading_at_its_alerts_time(session_fact
 
     (report,) = fake.reports
     lines = [
-        line for f in report.embed.fields for line in f.value.split("\n") if line.startswith("Today")
+        line for text in sections(report.post.layout).values() for line in text.split("\n") if line.startswith("Today")
     ]
     if shown is None:
         assert lines == []
@@ -835,8 +873,9 @@ async def test_a_volume_surge_alert_posts_with_its_report_as_of_the_reading_that
     (message,) = [m for m in fake.history if m.where == 0]
     assert message.post.layout.header.startswith("**ABCD** volume at")
     (report,) = fake.reports
-    values = [f.value for f in report.embed.fields]
-    assert values[0].startswith(f"$20.14\nAs of <t:{int(HIT.timestamp())}:f>")
+    assert _panel(report)[1].startswith(f"$20.14 at the Alert, +0.40% from the previous close, as of <t:{int(HIT.timestamp())}:f>")
+    assert _panel(report)[2] == "Next earnings: Feb 4, 2027, estimated"
+    values = sections(report.post.layout).values()
     today = [line for value in values for line in value.split("\n") if line.startswith("Today")]
     assert today[1].startswith(f"Today (Mon Jul 6): 2.1M shares by <t:{int(HIT.timestamp())}:t>")
 

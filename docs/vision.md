@@ -57,7 +57,7 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 - Triggers on Popularity, Unusual volume (with or without a price move), and options activity.
 - Alerts: at most one per stock per day; later Triggers on the same stock become replies in the Alert's thread; a hard daily budget shared by all Triggers (6, at most 4 from one Trigger); the strongest candidates win, ranked by how Unusual they are; every candidate is recorded, posted or not.
 - Role pings by Trigger, so people opt in to what pings them.
-- The Report, attached to every Alert and on demand with `/report TICKER` (private, with a button to share it), including a Popularity-plus-price chart.
+- The Report, attached to every Alert and on demand with `/report TICKER` (private, with a button to share it), including a graph of daily candles, volume and mentions.
 - Track records and the rule for cutting Triggers.
 - Export of all collected data (Popularity, the Universe, daily bars, intraday readings, options chains), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
 - The daily Universe snapshot, daily bars for every in-scope listing seeded back to 1990, the nightly full options chain sweep, and intraday polling.
@@ -222,7 +222,7 @@ Each ends in something used; there are no dates.
    The read-only `serve` API over `rs_query` serving collected data for any stock: Popularity history, the Universe, daily bars, options chains with their fetch records; no Alerts, Outcomes or Track records.
    Done when John's research agent, working from its own instructions, builds an analysis of a stock he picks from data pulled through the API.
 4. **The Report.**
-   `/report TICKER` and a Report in every Alert's thread: Popularity-plus-price chart, price and volume against Baseline and against the market, and the stock's past Trigger hits with what followed.
+   `/report TICKER` and a Report in every Alert's thread: a graph of daily candles above volume and mentions, price and volume against Baseline and against the market, and the stock's past Trigger hits with what followed.
    `/report` adds the Track record of the Triggers that have fired on the stock; in a thread the Alert already shows it.
    Done when friends open Reports from Alerts and on demand.
 5. **Volume surge.**

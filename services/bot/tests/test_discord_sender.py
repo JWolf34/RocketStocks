@@ -196,15 +196,13 @@ async def test_a_report_is_sent_to_the_thread_with_its_image_a_text_nonce_and_no
     embed = discord.Embed(title="x")
 
     await _sender(_Channel(), thread).send_report(
-        555, Post(embed, (PostImage("report.png", b"png", None),), paper_trade="GME"), alert_id=8
+        555, Post(embed, (PostImage("report.png", b"png", None),)), alert_id=8
     )
 
     (sent,) = thread.sent
     assert (sent["embed"], sent["nonce"]) == (embed, "report-8")  # never equal to a row id
     (file,) = sent["files"]
     assert file.fp.read() == b"png"
-    (button,) = sent["view"].children
-    assert (button.label, button.custom_id) == ("Paper trade", "paper-trade:GME")
     assert sent["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
 
 
@@ -237,3 +235,18 @@ async def test_a_layout_post_is_found_by_its_marker_in_the_message_discord_holds
     assert len(message.components) == 4
     assert await _sender(channel).find_alert(7, SINCE) == 55
     assert await _sender(channel).find_alert(9, SINCE) is None
+
+
+async def test_a_report_in_the_new_layout_is_found_in_the_message_discord_holds():
+    layout = Layout(
+        "**GME** Report", "panel", discord.Colour.light_grey(), "note", (Row("Popularity", "f", "text"),),
+        ("Report as of now",), report_marker(8), paper_trade="GME",
+    )
+    read = [_component_factory(sent) for sent in Post(layout=layout).message()["view"].to_components()]
+    message = SimpleNamespace(
+        id=55, author=SimpleNamespace(id=BOT_ID), embeds=[], components=[c for c in read if c is not None]
+    )
+    sender = _sender(_Channel(), _Thread(555, [message]))
+
+    assert await sender.find_report(555, 8, SINCE) == 55
+    assert await sender.find_reply(555, 8, SINCE) is None
