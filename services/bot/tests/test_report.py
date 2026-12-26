@@ -32,6 +32,7 @@ from rs_bot.graphs import SIZES_NOT_MEASURED
 from rs_bot.layout import (
     GRAPH_FAILED,
     GRAPH_REFUSED,
+    ROW_GRAPH_FAILED,
     Layout,
     PostImage,
     Row,
@@ -736,10 +737,52 @@ async def test_a_graph_that_cannot_be_read_or_drawn_is_left_out(universe, monkey
 
     sent = await report(universe, "ABCD")
 
-    assert "files" not in sent
+    assert [file.filename for file in sent["files"]] == ["recent.png", "change.png"]
     assert layout_of(sent).graph == GRAPH_FAILED
     assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
     assert "draw the graph of the Report on ABCD" in caplog.text
+
+
+def row_images(sent: dict) -> dict[str, PostImage]:
+    return {r.label: r.graph for r in layout_of(sent).rows if isinstance(r.graph, PostImage)}
+
+
+async def test_the_popularity_and_price_rows_each_hold_a_graph(universe):
+    await store_bars(universe, series("ABCD", rising(100, 0.01)), series("SPY", [100.0] * 100))
+
+    sent = await report(universe, "ABCD")
+
+    graphs = row_images(sent)
+    assert list(graphs) == ["Popularity", "Price and volume"]
+    assert [file.filename for file in sent["files"]] == ["report.png", "recent.png", "change.png"]
+    assert "no 15-minute readings are stored" in graphs["Popularity"].description
+    assert "SPY: latest +0.0%" in graphs["Price and volume"].description
+
+
+async def test_spys_own_report_draws_no_comparison_with_itself_and_says_so(universe):
+    await store_bars(universe, series("SPY", rising(100, 0.01)))
+
+    sent = await report(universe, "SPY")
+
+    said = row_images(sent)["Price and volume"].description
+    assert "SPY is the benchmark, so there is nothing to compare it with." in said
+    assert said.count("SPY: latest") == 1
+
+
+@pytest.mark.parametrize(
+    ("broken", "label"), [("draw_recent_graph", "Popularity"), ("draw_change_graph", "Price and volume")]
+)
+async def test_one_failed_row_graph_is_left_out_alone_and_counted(universe, monkeypatch, broken, label):
+    def fail(*args):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.graphs, broken, fail)
+    counters = new_counters()
+
+    sent = await report(universe, "ABCD", counters=counters)
+
+    assert row(sent, label).graph == ROW_GRAPH_FAILED
+    assert len(sent["files"]) == 2 and counters["report_part_failures_total"] == 1
 
 
 def a_report(*, graph: PostImage | None = None) -> Post:
@@ -2314,7 +2357,11 @@ async def test_a_section_that_cannot_be_read_keeps_its_row(universe, monkeypatch
 
 @pytest.mark.parametrize(
     ("spread", "broken"),
-    [(None, ()), (SPREAD, ()), (SPREAD, ("draw_candle_graph", "draw_sizes_graph"))],
+    [
+        (None, ()),
+        (SPREAD, ()),
+        (SPREAD, ("draw_candle_graph", "draw_recent_graph", "draw_change_graph", "draw_sizes_graph")),
+    ],
     ids=["not measured", "graphs", "graphs failing"],
 )
 async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monkeypatch, spread, broken):
@@ -2352,6 +2399,11 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monke
     sent = await report(universe, "ABCD")
 
     assert len(layout_of(sent).rows) == 7
+    # Every graph of the post: the main one and one in each row but Options and Past hits.
+    graphs = [layout_of(sent).graph, *(r.graph for r in layout_of(sent).rows if r.graph is not None)]
+    assert len(graphs) == 6
+    drawn = 0 if broken else 6 if spread else 3
+    assert len(layout_of(sent).images) == drawn
     assert_fits(sent)
     # Too long in full, so the Track record rows are shorter; each still explains its own figures.
     how = "-# vs SPY, x typical: medians. 2x+: share moving 2x typical; ordinary: usual."
