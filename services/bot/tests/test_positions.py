@@ -29,6 +29,7 @@ from rs_bot.positions import PositionsCommand
 from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
+from rs_bot.setup_show import SetupOverview
 from rs_bot.testing import FixedClock
 from rs_bot.trade import TradeCommand
 from rs_domain import (
@@ -445,6 +446,7 @@ async def test_positions_is_a_trade_subcommand_for_every_member(session_factory)
         trades=TradeCommand(session_factory, FixedClock(NOW)),
         channels=ChannelSettings(session_factory, FixedClock(NOW)),
         posting=PostingSettings(session_factory),
+        overview=SetupOverview(session_factory, FixedClock(NOW), ops_webhook=None, admin_user_id=None),
         admin_user_id=None,
     )
     command = tree.get_command("trade").get_command("positions")

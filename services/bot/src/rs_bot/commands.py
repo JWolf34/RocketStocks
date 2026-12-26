@@ -1,8 +1,9 @@
 """The slash commands the bot registers: `/report`, `/trade` and `/pings` for every member and
 the admin `/setup`.
 
-Handlers are thin: each hands its arguments to `ReportCommand`, `TradeCommand`, `PingRoles` or
-`PostingSettings`, `ChannelSettings` or `SchwabAuthFlow` and sends the answer back. `/setup` is hidden from members who are not server administrators (Discord's
+Handlers are thin: each hands its arguments to `ReportCommand`, `TradeCommand`, `PingRoles`,
+`PostingSettings`, `ChannelSettings`, `SetupOverview` or `SchwabAuthFlow` and sends the answer
+back. `/setup` is hidden from members who are not server administrators (Discord's
 default member permissions; the Schwab sign-in then checks the owner or configured admin on
 its own). Administrator is the one permission both John and the operator hold and no member
 has by default; a server admin can still widen or narrow it in Server Settings, Integrations.
@@ -15,7 +16,7 @@ from typing import cast
 import discord
 from discord import app_commands
 
-from rs_bot.channels import PURPOSE_LABELS, ChannelSettings, channel_info
+from rs_bot.channels import PURPOSE_LABELS, ChannelInfo, ChannelSettings, channel_info
 from rs_bot.pings import (
     DiscordGuildRoles,
     PingMember,
@@ -26,6 +27,7 @@ from rs_bot.pings import (
 from rs_bot.posting import CHOICE_LABELS, PostingSettings
 from rs_bot.report_command import ReportCommand, add_report_command
 from rs_bot.schwab_auth import SchwabAuthFlow, add_schwab_command
+from rs_bot.setup_show import SetupOverview
 from rs_bot.trade import TradeCommand, add_trade_commands
 from rs_bot.trade_button import add_paper_trade_button
 from rs_bot.triggers import TRIGGER_LABELS
@@ -148,6 +150,20 @@ def add_channels_commands(setup: app_commands.Group, channels: ChannelSettings) 
         await interaction.response.send_message(await channels.show(), ephemeral=True)
 
 
+def add_show_command(setup: app_commands.Group, overview: SetupOverview) -> None:
+    @setup.command(name="show", description="Show every setting and what is missing")
+    async def show(interaction: discord.Interaction) -> None:
+        def find_channel(channel_id: int, purpose: str) -> ChannelInfo | None:
+            # /setup is guild_only, and only a text channel can be chosen.
+            guild = cast(discord.Guild, interaction.guild)
+            channel = cast("discord.TextChannel | None", guild.get_channel(channel_id))
+            return None if channel is None else channel_info(channel, purpose)
+
+        await interaction.response.send_message(
+            await overview.show(find_channel, _guild_roles(interaction)), ephemeral=True
+        )
+
+
 def register_commands(
     tree: app_commands.CommandTree,
     *,
@@ -157,6 +173,7 @@ def register_commands(
     trades: TradeCommand,
     channels: ChannelSettings,
     posting: PostingSettings,
+    overview: SetupOverview,
     admin_user_id: int | None,
 ) -> None:
     setup = app_commands.Group(
@@ -169,6 +186,7 @@ def register_commands(
     add_roles_commands(setup, pings)
     add_channels_commands(setup, channels)
     add_posting_command(setup, posting)
+    add_show_command(setup, overview)
     tree.add_command(setup)
     add_pings_command(tree, pings)
     add_report_command(tree, reports)

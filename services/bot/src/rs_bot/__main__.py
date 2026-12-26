@@ -35,6 +35,7 @@ from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.settings import BotSettings
+from rs_bot.setup_show import SetupOverview
 from rs_bot.sweep import SweepWorker
 from rs_bot.token_notices import TokenAgeNotifier
 from rs_bot.trade import TradeCommand
@@ -42,6 +43,7 @@ from rs_domain import SystemClock
 from rs_observability import (
     DictCounterCollector,
     HealthTracker,
+    OpsSettings,
     configure_logging,
     install_excepthooks,
     log_version,
@@ -110,6 +112,12 @@ async def run_bot(settings: BotSettings) -> int:
             trades=TradeCommand(session_factory, SystemClock()),
             channels=ChannelSettings(session_factory, SystemClock()),
             posting=PostingSettings(session_factory),
+            overview=SetupOverview(
+                session_factory,
+                SystemClock(),
+                ops_webhook=OpsSettings().rs_ops_webhook_url,
+                admin_user_id=settings.admin_user_id,
+            ),
             admin_user_id=settings.admin_user_id,
         )
         try:

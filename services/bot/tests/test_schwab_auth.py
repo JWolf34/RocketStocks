@@ -23,6 +23,7 @@ from rs_bot.schwab_auth import (
     is_authorized,
     looks_like_callback,
 )
+from rs_bot.setup_show import SetupOverview
 from rs_bot.testing import FixedClock
 from rs_bot.trade import TradeCommand
 from rs_domain import AuthRequestState
@@ -124,6 +125,7 @@ def _command(session_factory, ingest: FakeIngest, admin_user_id: int | None):
         trades=TradeCommand(session_factory, FixedClock()),
         channels=ChannelSettings(session_factory, FixedClock()),
         posting=PostingSettings(session_factory),
+        overview=SetupOverview(session_factory, FixedClock(), ops_webhook=None, admin_user_id=None),
         admin_user_id=admin_user_id,
     )
     return tree.get_command("setup").get_command("schwab")

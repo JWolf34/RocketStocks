@@ -4,13 +4,12 @@ import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-import discord
 import pytest
 from discord import app_commands
 
 from rs_bot.channels import ChannelSettings, channel_info
 from rs_bot.commands import add_channels_commands
-from rs_bot.testing import FixedClock
+from rs_bot.testing import FixedClock, discord_channel
 from rs_persistence import (
     ALERT_CHANNEL,
     PAPER_TRADING_CHANNEL,
@@ -31,26 +30,6 @@ class Interaction:
     async def _send(self, content: str, *, ephemeral: bool) -> None:
         assert ephemeral
         self.sent.append(content)
-
-
-def _channel(channel_id: int = 55, **denied: bool) -> SimpleNamespace:
-    """A text channel where the bot has every permission but the ones `denied`."""
-    held = dict.fromkeys(
-        (
-            "view_channel",
-            "send_messages",
-            "embed_links",
-            "attach_files",
-            "read_message_history",
-            "create_public_threads",
-            "send_messages_in_threads",
-        ),
-        True,
-    ) | denied
-    permissions = discord.Permissions(**held)
-    return SimpleNamespace(
-        id=channel_id, guild=SimpleNamespace(me=object()), permissions_for=lambda _member: permissions
-    )
 
 
 @pytest.fixture
@@ -82,13 +61,13 @@ async def _stored(session_factory, purpose: str = PAPER_TRADING_CHANNEL) -> Chan
 async def test_add_show_and_remove(channels, session_factory, clock):
     assert await channels("show") == "Alerts: no channel\nPaper trading: no channel"
 
-    added = await channels("add", purpose=PAPER_TRADING_CHANNEL, channel=_channel())
+    added = await channels("add", purpose=PAPER_TRADING_CHANNEL, channel=discord_channel())
     assert added == "Paper trading now posts in <#55>."
     assert await channels("show") == "Alerts: no channel\nPaper trading: <#55>"
 
     # Moving it keeps the time a channel was first chosen, so a fill in flight still posts.
     clock.advance(timedelta(minutes=5))
-    await channels("add", purpose=PAPER_TRADING_CHANNEL, channel=_channel(66))
+    await channels("add", purpose=PAPER_TRADING_CHANNEL, channel=discord_channel(66))
     assert await _stored(session_factory) == ChannelSetting(channel_id=66, set_at=NOW)
 
     removed = await channels("remove", purpose=PAPER_TRADING_CHANNEL)
@@ -107,7 +86,7 @@ async def test_add_show_and_remove(channels, session_factory, clock):
     ],
 )
 async def test_add_refuses_a_channel_the_bot_cannot_post_in(channels, session_factory, denied, missing):
-    text = await channels("add", purpose=PAPER_TRADING_CHANNEL, channel=_channel(**denied))
+    text = await channels("add", purpose=PAPER_TRADING_CHANNEL, channel=discord_channel(**denied))
 
     assert text == f"I cannot post in <#55>, so I did not set it. I am missing: {missing}."
     assert await _stored(session_factory) is None
@@ -115,13 +94,13 @@ async def test_add_refuses_a_channel_the_bot_cannot_post_in(channels, session_fa
 
 @pytest.mark.parametrize("purpose", [ALERT_CHANNEL, PAPER_TRADING_CHANNEL])
 def test_a_channel_with_every_permission_is_missing_none(purpose):
-    info = channel_info(_channel(), purpose)
+    info = channel_info(discord_channel(), purpose)
 
     assert (info.missing, info.charts_left_out) == ((), False)
 
 
 async def test_alerts_are_chosen_shown_and_removed(channels, session_factory):
-    added = await channels("add", purpose=ALERT_CHANNEL, channel=_channel())
+    added = await channels("add", purpose=ALERT_CHANNEL, channel=discord_channel())
     assert added == "Alerts now post in <#55>."
     assert await channels("show") == "Alerts: <#55>\nPaper trading: no channel"
     assert await _stored(session_factory) is None  # paper trading's is its own
@@ -149,14 +128,14 @@ async def test_alerts_are_chosen_shown_and_removed(channels, session_factory):
 async def test_alerts_refuse_a_channel_missing_any_permission_they_need(
     channels, session_factory, permission, name
 ):
-    text = await channels("add", purpose=ALERT_CHANNEL, channel=_channel(**{permission: False}))
+    text = await channels("add", purpose=ALERT_CHANNEL, channel=discord_channel(**{permission: False}))
 
     assert text == f"I cannot post in <#55>, so I did not set it. I am missing: {name}."
     assert await _stored(session_factory, ALERT_CHANNEL) is None
 
 
 async def test_alerts_without_attach_files_are_set_with_a_warning(channels, session_factory):
-    text = await channels("add", purpose=ALERT_CHANNEL, channel=_channel(attach_files=False))
+    text = await channels("add", purpose=ALERT_CHANNEL, channel=discord_channel(attach_files=False))
 
     assert text == "Alerts now post in <#55>. I am missing Attach Files there, so charts will be left out."
     assert (await _stored(session_factory, ALERT_CHANNEL)).channel_id == 55
@@ -164,7 +143,7 @@ async def test_alerts_without_attach_files_are_set_with_a_warning(channels, sess
 
 @pytest.mark.parametrize("permission", ["embed_links", "create_public_threads", "attach_files"])
 async def test_paper_trading_needs_no_more_than_it_did(channels, permission):
-    text = await channels("add", purpose=PAPER_TRADING_CHANNEL, channel=_channel(**{permission: False}))
+    text = await channels("add", purpose=PAPER_TRADING_CHANNEL, channel=discord_channel(**{permission: False}))
 
     assert text == "Paper trading now posts in <#55>."
 
@@ -172,9 +151,9 @@ async def test_paper_trading_needs_no_more_than_it_did(channels, permission):
 @pytest.mark.parametrize("purpose", [ALERT_CHANNEL, PAPER_TRADING_CHANNEL])
 async def test_each_change_is_logged_with_the_member_and_the_old_and_new_channel(channels, caplog, purpose):
     with caplog.at_level(logging.INFO, logger="rs_bot.channels"):
-        await channels("add", purpose=purpose, channel=_channel())
-        await channels("add", purpose=purpose, channel=_channel(66))
-        await channels("add", purpose=purpose, channel=_channel(77, send_messages=False))  # refused
+        await channels("add", purpose=purpose, channel=discord_channel())
+        await channels("add", purpose=purpose, channel=discord_channel(66))
+        await channels("add", purpose=purpose, channel=discord_channel(77, send_messages=False))  # refused
         await channels("remove", purpose=purpose)
         await channels("remove", purpose=purpose)  # nothing to change
 
