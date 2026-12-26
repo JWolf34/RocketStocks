@@ -897,14 +897,19 @@ def _table(records: Sequence[TrackRecord], *, counts: bool = True) -> str:
     return "```\n" + "\n".join([header, *body]) + "\n```"
 
 
-# The line under every row holding a Track record's table, on how to read its figures.
-_HOW_TRACK_RECORD = "vs SPY, x typical: medians. 2x+: moved 2x typical; ordinary: usual."
+# The line closing every Track record row, on how to read its figures, and the same in fewer
+# characters for a post short of room.
+_HOW_TRACK_RECORD = (
+    "vs SPY: median excess return. 2x+: share of cases that moved 2x typical or more; ordinary: the "
+    "same stocks' usual share. x typical: median multiple."
+)
+_HOW_TRACK_RECORD_BRIEF = "vs SPY, x typical: medians. 2x+: share moving 2x typical; ordinary: usual."
 # What explains a table's marks and counts, under each table that has them: as a line each, or
 # for a post short of room in fewer words.
 _NA_NOTE = ("n/a: not measurable (too little price history or missing bars).", "n/a: not measurable")
 _FEW_NOTE = (
     f"few: too few cases ({TOO_FEW_CASES_BELOW} needed) with a known typical move.",
-    f"few: under {TOO_FEW_CASES_BELOW} sized cases",
+    f"few: under {TOO_FEW_CASES_BELOW} with a known typical move",
 )
 _NO_SIZE_NOTE = "no size: cases with too little price history to know the stock's typical move."
 _UNPRICED_NOTE = "unpriced: cases with a price bar missing."
@@ -1445,7 +1450,7 @@ def _track_record_rows(history: HistorySection | None, *, brief: bool) -> list[R
             label += f" ({_KIND_LABELS[VolumeKind(kind)]})"
         finding, _ = _record_summary(records, False)
         text = _track_record_text(records, False, brief=brief)
-        rows.append(_row(label, finding, [text], _HOW_TRACK_RECORD))
+        rows.append(_row(label, finding, [text], _HOW_TRACK_RECORD_BRIEF if brief else _HOW_TRACK_RECORD))
     return rows
 
 
