@@ -77,17 +77,20 @@ class AlertFacts:
     volume: VolumeFacts | None = None
 
 
-async def _read[T](
+async def read_part[T](
     session_factory: async_sessionmaker[AsyncSession],
     symbol: str,
     what: str,
     read: Callable[[AsyncSession], Awaitable[T]],
+    *,
+    post: str = "Alert",
 ) -> T | None:
+    """What `read` answers in its own session, or None, logged, when it fails."""
     try:
         async with session_factory() as session:
             return await read(session)
     except Exception:
-        logger.exception("could not read the %s of the Alert on %s", what, symbol)
+        logger.exception("could not read the %s of the %s on %s", what, post, symbol)
         return None
 
 
@@ -99,7 +102,7 @@ async def read_alert_facts(
 ) -> AlertFacts:
     as_of = payload.polled_at
 
-    part = partial(_read, session_factory, symbol)
+    part = partial(read_part, session_factory, symbol)
 
     price = payload.facts.price_move
     # A quote from before the poll's day is that day's move, not the poll day's.
@@ -128,7 +131,7 @@ async def read_volume_facts(
             at_high=volume_three_month_high(figures.volume, stock, day),
         )
 
-    part = partial(_read, session_factory, symbol)
+    part = partial(read_part, session_factory, symbol)
     name, traded, move = await asyncio.gather(
         part("company name", lambda s: security_name(s, symbol, as_of)),
         part("usual volume", volume),

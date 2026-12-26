@@ -103,6 +103,7 @@ GRAPH_SECONDS = 10.0
 # The past surges the Activity row's graph draws, the latest with stored readings.
 PAST_SURGES = 2
 RECENT_FILE = "recent.png"
+SESSIONS_FILE = "sessions.png"
 CHANGE_FILE = "change.png"
 NO_READINGS = "The graph is unavailable: no 15-minute readings are stored for this stock."
 # Why a Report's row has no graph, kept short: the post's characters are limited.
@@ -156,9 +157,9 @@ def _image(filename: str, data: bytes, description: str) -> PostImage:
 
 
 def _alert_graph_failed(symbol: str, filename: str, counters: dict[str, int]) -> None:
-    """Log and count one graph of an Alert; call while handling the exception."""
+    """Log and count one graph of an Alert or a reply; call while handling the exception."""
     counters["graph_failures_total"] += 1
-    logger.exception("could not show the graph of the Alert on %s: %s", symbol, filename)
+    logger.exception("could not show the graph of the Alert or reply on %s: %s", symbol, filename)
 
 
 async def sizes_graph(
@@ -495,18 +496,6 @@ async def volume_graphs(
     or the line saying why it is missing. Nothing newer than `polled_at` is read."""
     day = eastern_day(polled_at)
 
-    async def main() -> PostImage | str:
-        days = graph_days(calendar, day)
-        async with session_factory() as session:
-            readings = await _readings(session, calendar, symbol, polled_at, days[0], day)
-            if not readings:
-                return NO_READINGS
-            stock, benchmark = await bars_with_benchmark(session, symbol, polled_at, lookback=LOOKBACK)
-        graph = sessions_graph(days, readings, stock, benchmark, calendar, polled_at)
-        assert graph is not None  # None only with no reading
-        image = await asyncio.to_thread(draw_sessions_graph, symbol, graph)
-        return _image("sessions.png", image, _sessions_description(symbol, graph))
-
     async def activity() -> PostImage | str:
         async with session_factory() as session:
             today = await _readings(session, calendar, symbol, polled_at, day, day)
@@ -537,10 +526,49 @@ async def volume_graphs(
         return _image("today.png", image, _today_description(symbol, graph))
 
     return await asyncio.gather(
-        _shown(main, partial(_alert_graph_failed, symbol, "sessions.png", counters)),
+        _shown(
+            partial(_draw_sessions, session_factory, symbol, polled_at, calendar),
+            partial(_alert_graph_failed, symbol, SESSIONS_FILE, counters),
+        ),
         _shown(activity, partial(_alert_graph_failed, symbol, "today.png", counters)),
         change_row_graph(session_factory, symbol, polled_at, failed=partial(_alert_graph_failed, symbol, CHANGE_FILE, counters)),
     )
+
+
+async def _draw_sessions(
+    session_factory: async_sessionmaker[AsyncSession], symbol: str, polled_at: datetime, calendar: TradingCalendar
+) -> PostImage | str:
+    """The last five sessions up to `polled_at`, or the line saying there are no readings."""
+    day = eastern_day(polled_at)
+    days = graph_days(calendar, day)
+    async with session_factory() as session:
+        readings = await _readings(session, calendar, symbol, polled_at, days[0], day)
+        if not readings:
+            return NO_READINGS
+        stock, benchmark = await bars_with_benchmark(session, symbol, polled_at, lookback=LOOKBACK)
+    graph = sessions_graph(days, readings, stock, benchmark, calendar, polled_at)
+    assert graph is not None  # None only with no reading
+    image = await asyncio.to_thread(draw_sessions_graph, symbol, graph)
+    return _image(SESSIONS_FILE, image, _sessions_description(symbol, graph))
+
+
+async def reply_graph(
+    session_factory: async_sessionmaker[AsyncSession],
+    trigger: str,
+    symbol: str,
+    polled_at: datetime,
+    calendar: TradingCalendar,
+    *,
+    counters: dict[str, int],
+) -> PostImage | str:
+    """The graph of a reply's row, of its own Trigger's measure, or the line saying why it is
+    missing. Nothing newer than `polled_at` is read."""
+    if trigger == POPULARITY_SURGE:
+        failed = partial(_alert_graph_failed, symbol, RECENT_FILE, counters)
+        return await recent_row_graph(session_factory, symbol, polled_at, calendar, failed=failed)
+    failed = partial(_alert_graph_failed, symbol, SESSIONS_FILE, counters)
+    draw = partial(_draw_sessions, session_factory, symbol, polled_at, calendar)
+    return await _shown(draw, failed, broken=ROW_GRAPH_FAILED, late=ROW_GRAPH_LATE)
 
 
 async def _readings(

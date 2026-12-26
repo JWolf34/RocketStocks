@@ -1,5 +1,5 @@
-"""render(PendingAlert, track_record, facts=...) -> Post: an Alert in the component layout and a
-reply as an embed, all inside Discord's limits. Anything that
+"""render(PendingAlert, track_record, facts=...) -> Post: an Alert or a reply in the component
+layout, all inside Discord's limits. Anything that
 cannot render typed falls back to the generic embed. Tests assert what a reader sees."""
 
 import re
@@ -14,12 +14,15 @@ from rs_analysis.past_hits import PastHit
 from rs_analysis.popularity import Normal, UsualRange
 from rs_analysis.price import Gap, Missing, Move, PriceReading
 from rs_bot.alert_facts import AlertFacts, MentionFacts, MoveFacts, VolumeFacts
-from rs_bot.layout import PostImage
+from rs_bot.layout import VOLUME_COLOUR, PostImage
 from rs_bot.render import (
     Post,
+    PriceSection,
+    ReplyFacts,
     marked_row_id,
     past_hits_field,
     price_field,
+    render_reply,
 )
 from rs_bot.render import render as render_post
 from rs_bot.render import render_generic as render_generic_post
@@ -140,12 +143,6 @@ def _row_id(embed) -> int | None:
 
 def _fields(embed) -> dict[str, str]:
     return {f.name: f.value for f in embed.fields}
-
-
-def _embed_text(embed) -> str:
-    """Everything an embed shows a reader, apart from the footer."""
-    parts = [embed.title or "", embed.description or "", *(f"{f.name}\n{f.value}" for f in embed.fields)]
-    return "\n".join(parts)
 
 
 def _assert_within_discord_limits(embed) -> None:
@@ -585,35 +582,143 @@ def test_new_payloads_are_written_as_version_3():
 
 # -- a reply in the Alert's thread -----------------------------------------------------------
 
-
-def test_a_reply_says_what_escalated_and_when():
-    embed = render(_reply(new_rules=("rank_jump",), strength_before=0.8, strength_after=0.97))
-
-    text = _embed_text(embed)
-    assert "rank jump" in text.lower() and "did not carry" in text
-    assert "97" in text and "80" in text
-    assert f"<t:{_unix(REPLY_AT)}:f>" in text
-    assert "GME" in embed.title
-    assert not embed.fields  # a short reply, not a second Alert
-    assert "Track record" not in text and "Price" not in text
+POPULARITY_FIGURES = PopularityFigures(rank=12, mentions=150, rank_24h_ago=70, mentions_24h_ago=40)
+REPLY_FACTS = ReplyFacts(
+    name="GameStop Corp",
+    price=PriceSection(None),
+    earnings=NextEarningsFact(date=date(2026, 8, 4), estimated=True),
+)
+STRONGER = {"strength_before": 0.8, "strength_after": 0.97}
 
 
-def test_a_reply_footer_names_its_own_row_and_the_alert_it_continues():
-    embed = render(_reply(new_rules=("mention_surge",)))
-
-    assert _row_id(embed) == 43
-    assert "reply to #42" in embed.footer.text
-
-
-def test_a_strength_only_escalation_needs_no_new_sub_rule():
-    embed = render(_reply(strength_after=0.97))
-
-    assert "also fired" not in embed.description
-    assert "97" in embed.description
+def _replied(trigger: str = POPULARITY_SURGE, **payload) -> Post:
+    reply = _reply(**payload)
+    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": trigger})})
+    return render_reply(reply, REPLY_FACTS)
 
 
-def test_a_reply_without_detail_says_so():
-    assert "details were not stored" in render(_reply()).description
+def _header_and_panel(post: Post) -> tuple[str, list[str]]:
+    header, panel, *_ = _sent(post)
+    (inside,) = panel["components"]
+    return header["content"], inside["content"].split("\n")
+
+
+def test_a_reply_reads_header_panel_one_row_and_source_line():
+    post = _replied(new_rules=("rank_jump",), figures=POPULARITY_FIGURES)
+
+    header, panel, rows, source = _sent(post)
+    assert header["content"] == "**GME** Popularity surge rank jump rule now fired"
+    assert panel["accent_color"] == discord.Colour.blue().value
+    assert panel["components"][0]["content"].split("\n") == [
+        "**GME** · GameStop Corp",
+        "Price unavailable: no daily bars are stored",
+        "Next earnings: Aug 4, 2026, estimated",
+        "Mentions: 150, 40 a day earlier",
+        "Rank: #12, #70 a day earlier",
+    ]
+    (row,) = rows["items"]
+    assert (row["label"], row["description"], row["expanded"]) == (
+        "Activity since the Alert", "150 mentions, rank #12", False,
+    )
+    assert row["components"][0]["content"].split("\n") == [
+        "The rank jump rule also fired now; the Alert did not carry it.",
+        "- Rank jump: #70 to #12",
+        "-# Mentions are counted on Reddit, and rank #1 is the most mentioned stock.",
+    ]
+    assert source["content"] == f"-# Popularity as of <t:{_unix(REPLY_AT)}:f> · alert #43"
+    assert "embed" not in post.message() and "content" not in post.message()
+
+
+@pytest.mark.parametrize(
+    ("payload", "header", "explains_strength"),
+    [
+        ({"first_of_trigger": True}, "Popularity surge also fired", False),
+        ({"new_rules": ("rank_jump",)}, "Popularity surge rank jump rule now fired", False),
+        (
+            {"new_rules": ("mention_surge", "rank_jump")},
+            "Popularity surge mention surge and rank jump rules now fired",
+            False,
+        ),
+        (STRONGER, "Popularity surge strength up to percentile 97", True),
+        (
+            {"new_rules": ("rank_jump",), **STRONGER},
+            "Popularity surge rank jump rule now fired and strength up to percentile 97",
+            True,
+        ),
+        ({"first_of_trigger": True, **STRONGER}, "Popularity surge also fired and strength up to percentile 97", True),
+    ],
+)
+def test_each_kind_of_escalation_reads_correctly_alone_and_together(payload, header, explains_strength):
+    said, panel = _header_and_panel(_replied(figures=POPULARITY_FIGURES, **payload))
+
+    assert said == f"**GME** {header}"
+    assert [line for line in panel if line.startswith("Strength:")] == (
+        [
+            "Strength: percentile 97, up from 80, ranking how far from normal this is among Popularity surge "
+            "hits of the 30 days before."
+        ]
+        if explains_strength
+        else []
+    )
+    assert not any("details were not stored" in line for line in panel)
+
+
+def test_a_strength_with_nothing_earlier_names_no_earlier_figure():
+    _, panel = _header_and_panel(_replied(strength_after=0.97))
+
+    assert panel[-1].startswith("Strength: percentile 97, ranking how far")
+
+
+def test_a_popularity_reply_on_another_triggers_alert_says_what_its_rules_saw():
+    post = _replied(first_of_trigger=True, new_rules=("mention_surge", "rank_jump"), figures=POPULARITY_FIGURES)
+
+    row = _rows(post)["Activity since the Alert"]
+    assert "- Mention surge: 150 mentions vs 40 a day ago\n- Rank jump: #70 to #12\n" in row
+    assert "the Alert did not carry it" not in row
+
+
+def test_a_volume_reply_on_another_triggers_alert_keeps_every_figure():
+    post = _replied(VOLUME_SURGE, first_of_trigger=True, new_rules=("unusual_volume",), figures=volume_figures())
+
+    header, panel = _header_and_panel(post)
+    assert header == "**GME** Volume surge also fired"
+    assert _sent(post)[1]["accent_color"] == VOLUME_COLOUR
+    assert panel[1] == "$20.14, +0.4% today (SPY +0.2%)"
+    assert panel[3] == f"Shares: 2.1M by <t:{_unix(HIT)}:t>, 6.2x the 340.0K normal by then"
+    finding, *lines = _rows(post)["Activity since the Alert"].split("\n")
+    assert finding == "2.1M shares, 6.2x normal by this time of day"
+    assert lines[0] == "GME has traded 6.2x its normal volume for this time of day,"
+    assert lines[1] == "while its price is little changed."
+    assert lines[2] == f"- Unusual volume: 2.1M shares by <t:{_unix(HIT)}:t> vs a normal 340.0K"
+    assert lines[-1].startswith("-# Volume is compared with the same time of day")
+    assert f"-# Price and volume as of <t:{_unix(REPLY_AT)}:f>" in _text(post)
+
+
+def test_a_price_move_reply_within_volume_surge_gives_its_numbers():
+    post = _replied(VOLUME_SURGE, new_rules=("price_move",), figures=volume_figures(price_move=True))
+
+    assert _header_and_panel(post)[0] == "**GME** Volume surge price move rule now fired"
+    row = _rows(post)["Activity since the Alert"]
+    assert "The price move rule also fired now; the Alert did not carry it.\n" in row
+    assert "- Price move: +6.9% against SPY, 2.3x its typical daily move" in row
+
+
+@pytest.mark.parametrize("trigger", [POPULARITY_SURGE, VOLUME_SURGE])
+def test_a_reply_without_stored_details_says_so(trigger):
+    post = _replied(trigger)
+
+    header, panel = _header_and_panel(post)
+    assert header.endswith(" escalated")
+    assert panel[-1] == "It escalated; the details were not stored."
+    assert marked_row_id(post) == 43
+
+
+def test_a_reply_never_calls_a_stock_unusual_or_advises():
+    post = _replied(VOLUME_SURGE, first_of_trigger=True, figures=volume_figures(price_move=True), **STRONGER)
+
+    text = _text(post).lower().replace("unusual volume", "")
+    for word in ("unusual", "buy", "sell", "should", "target"):
+        assert word not in text
 
 
 def test_a_reply_that_is_not_an_escalation_payload_falls_back():
@@ -622,7 +727,7 @@ def test_a_reply_that_is_not_an_escalation_payload_falls_back():
         alert=Alert(symbol="GME", trigger="popularity_surge", triggered_at=T0, payload={"junk": 1}, reply_to=42),
     )
 
-    embed = render(pending)
+    embed = render_reply(pending).embed
 
     assert _row_id(embed) == 44
     assert not embed.fields
@@ -907,41 +1012,6 @@ def test_a_volume_alert_never_advises():
         text = _text(_volume_post(volume_figures(price_move=price_move))).lower()
         for word in ("buy", "sell", "target", "should", "position", "unusual:", "because of"):
             assert word not in text
-
-
-def test_a_volume_reply_on_another_triggers_alert_says_which_trigger_and_why():
-    reply = _reply(first_of_trigger=True, new_rules=("unusual_volume",), figures=volume_figures())
-    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": "volume_surge"})})
-
-    embed = render(reply)
-
-    assert embed.title == "GME · Volume surge escalated"
-    assert embed.description.startswith("Volume surge also fired on GME today.\nGME has traded 6.2x")
-    assert "- Unusual volume: 2.1M shares by " in embed.description
-    assert "$20.14, +0.4% today (SPY +0.2%)" in embed.description
-
-
-def test_a_popularity_reply_on_another_triggers_alert_says_why():
-    figures = PopularityFigures(rank=12, mentions=150, rank_24h_ago=70, mentions_24h_ago=40)
-
-    embed = render(_reply(first_of_trigger=True, new_rules=("mention_surge", "rank_jump"), figures=figures))
-
-    assert embed.title == "GME · Popularity surge escalated"
-    assert embed.description.startswith(
-        "Popularity surge also fired on GME today.\n"
-        "- Mention surge: 150 mentions vs 40 a day ago\n- Rank jump: #70 to #12\n"
-    )
-
-
-def test_a_price_move_reply_within_volume_surge_gives_its_numbers():
-    figures = volume_figures(price_move=True)
-    reply = _reply(new_rules=("price_move",), figures=figures)
-    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": "volume_surge"})})
-
-    description = render(reply).description
-
-    assert description.startswith("The price move rule also fired now; the Alert did not carry it.\n")
-    assert "- Price move: +6.9% against SPY, 2.3x its typical daily move" in description
 
 
 def _widest_row(value: str) -> int:

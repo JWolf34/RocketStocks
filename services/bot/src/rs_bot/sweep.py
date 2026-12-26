@@ -3,7 +3,7 @@ OR the sweep interval), then drains every undelivered Alert and reply in id orde
 NOTIFY never posts - the LISTEN loop only sets the wake event, so the correctness
 mechanism (cursor sweep) runs on every post and cannot rot unnoticed.
 
-Per row: read track record and an Alert's facts and graph, render, commit a sending mark, send with the row id as the
+Per row: read track record and an Alert's or reply's facts and graph, render, commit a sending mark, send with the row id as the
 nonce, record the message id, commit. A crash inside the send-to-record gap leaves the
 row marked sending, so the next sweep looks the bot's own message for that row up in the
 channel's (an Alert's) or the thread's (a reply's) recent history before it sends
@@ -40,11 +40,16 @@ from rs_analysis.past_hits import hit_kind
 from rs_bot.alert_facts import AlertFacts, read_alert_facts, read_volume_facts
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.graphs import alert_sizes_graph, popularity_graphs, volume_graphs
+from rs_bot.graphs import (
+    alert_sizes_graph,
+    popularity_graphs,
+    reply_graph,
+    volume_graphs,
+)
 from rs_bot.layout import PostImage
 from rs_bot.pings import GuildRoles, GuildUnavailable
-from rs_bot.render import Post, render, render_generic
-from rs_bot.report import AttachFilesPing, send_with_fallback
+from rs_bot.render import Post, ReplyFacts, render, render_generic, render_reply
+from rs_bot.report import AttachFilesPing, read_reply_facts, send_with_fallback
 from rs_bot.report_delivery import ReportDelivery, ReportSender
 from rs_bot.retry_gate import RetryGate
 from rs_bot.triggers import TRIGGER_LABELS
@@ -55,9 +60,11 @@ from rs_domain import (
     Alert,
     Clock,
     Delivery,
+    EscalationPayload,
     PopularitySurgePayload,
     TrackRecord,
     TradingCalendar,
+    VolumeSurgeFigures,
     VolumeSurgePayload,
     fired_rules,
 )
@@ -181,11 +188,9 @@ class SweepWorker:
         self, alert: Alert, track_record: Sequence[TrackRecord]
     ) -> tuple[AlertFacts | None, Sequence[PostImage | str | None], PostImage | str | None]:
         """What an Alert shows beyond its payload, its graphs (the main one, its Activity row's
-        and its Price response row's) and its Track record row's graph. None of them for a reply
-        or a payload that does not parse, which the render handles."""
+        and its Price response row's) and its Track record row's graph. None of them for a
+        payload that does not parse, which the render handles."""
         none = (None, (None, None, None), None)
-        if alert.reply_to is not None:
-            return none
         popularity = volume = None
         try:
             if alert.trigger == POPULARITY_SURGE:
@@ -220,6 +225,34 @@ class SweepWorker:
                 alert_sizes_graph(track_record, alert.symbol, figures.polled_at, counters=self.counters),
             )
         return none
+
+    async def _reply_parts(self, alert: Alert) -> tuple[ReplyFacts | None, PostImage | str | None]:
+        """What a reply shows beyond its payload, and its row's graph; neither for another
+        Trigger or a payload that does not parse, which the render handles."""
+        if alert.trigger not in TRIGGER_LABELS:
+            return None, None
+        try:
+            payload = EscalationPayload.model_validate(alert.payload)
+        except ValueError:
+            return None, None
+        return await asyncio.gather(
+            read_reply_facts(
+                self._session_factory,
+                alert.symbol,
+                payload.polled_at,
+                calendar=self._calendar,
+                # A Volume surge reply quotes the price it was judged on.
+                price=not isinstance(payload.figures, VolumeSurgeFigures),
+            ),
+            reply_graph(
+                self._session_factory,
+                alert.trigger,
+                alert.symbol,
+                payload.polled_at,
+                self._calendar,
+                counters=self.counters,
+            ),
+        )
 
     async def sweep(self) -> None:
         """One drain pass over the cursor: every row still pending or sending, id
@@ -300,6 +333,9 @@ class SweepWorker:
         if item.post_attempts + 1 >= self._max_attempts:
             # Last try: the plain embed cannot be rejected for its shape.
             post = render_generic(item)
+        elif alert.reply_to is not None:
+            reply_facts, row_graph = await self._reply_parts(alert)
+            post = render_reply(item, reply_facts, row_graph)
         else:
             facts, (graph, activity_graph, price_graph), record_graph = await self._alert_parts(alert, track_record)
             post = render(
