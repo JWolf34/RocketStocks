@@ -240,17 +240,11 @@ Before step 1:
 
 - Note the Alert channel the stack's variables name, and give the bot there the permissions in "The Alert channel"; `add` refuses a channel where one is missing.
 - Note whether Volume surge posts, and whether it posts price moves only: the running release's `env.example` explains its two posting variables.
+- Keep a copy of the stack's variables while you may still roll back: an earlier release reads the old ones.
 
-Then run steps 1 to 4 above, and **within an hour of upgrading**, as an administrator:
-
-1. Run `/setup channels add`, purpose "Alerts", and choose that channel.
-   No Alert posts until you do: they wait, and one whose hit is over an hour old is recorded as stale and never posts.
-2. If Volume surge should post, run `/setup posting`, choose Volume surge and On, or Price moves only.
-   It is off until you do, and a hit while it is off is stored `withheld` and never posts.
-3. Run `/setup show` and fix every line with a warning mark, as in "First deploy", step 11.
-
-The old variables left in the stack do nothing.
-Delete these from the stack's variables, where present:
+In step 3, edit the variables before you click "Update the stack", so that one update does it all.
+Set `RS_OPS_WEBHOOK_URL` and `RS_BOT_ADMIN_USER_ID` if they are not set.
+The old variables left in the stack do nothing; delete these, where present:
 
 - `RS_BOT_ALERT_CHANNEL_ID`
 - `RS_BOT_SWEEP_SECONDS`
@@ -271,7 +265,14 @@ Delete these from the stack's variables, where present:
 - `RS_DB_PASSWORD_RESEARCH`
 
 Delete any other variable that the release's `env.example` does not list, too.
-Keep a copy of the deleted values while you may still roll back: an earlier release reads them.
+
+After step 4, and **within an hour of upgrading**, as an administrator:
+
+1. Run `/setup channels add`, purpose "Alerts", and choose that channel.
+   No Alert posts until you do: they wait, and one whose hit is over an hour old is recorded as stale and never posts.
+2. If Volume surge should post, run `/setup posting`, choose Volume surge and On, or Price moves only.
+   It is off until you do, and a hit while it is off is stored `withheld` and never posts.
+3. Run `/setup show` and fix every line with a warning mark, as in "First deploy", step 11.
 
 ## Roll back
 
@@ -718,7 +719,7 @@ No restart is needed.
 It applies from the Trigger's next run, within a minute for Volume surge and half an hour for Popularity surge.
 Alerts already posted stay, and one stored but not yet sent by the bot still posts, within an hour of its hit.
 Later hits are stored `withheld`; collection and Track records carry on.
-A Trigger then posting alone is back to its own bar and a budget of 5; on the day itself, Alerts the other one posted earlier still count against those 5.
+A Trigger then posting alone is back to its own bar and budget (see "Volume surge"); on the day itself, Alerts the other one posted earlier still count against that budget.
 To turn it on again, run `/setup posting` and choose On.
 
 ### A failed-to-post Alert
@@ -916,8 +917,8 @@ Each hit is a `candidate` with `trigger` `volume_surge`; `inputs` holds the sub-
 
 What each Trigger posts is chosen with `/setup posting`, as an administrator: pick the Trigger, then Off, On or, for Volume surge alone, Price moves only.
 With nothing chosen, Popularity surge is on and Volume surge is off.
-A change needs no restart: it applies from the Trigger's next run, within a minute for Volume surge and half an hour for Popularity surge, and the `bot` logs each change.
-To turn posting off, see "Turn a Trigger's posting off".
+A change needs no restart: it applies from the Trigger's next run, and the `bot` logs each change.
+To turn posting off, and for when that takes effect, see "Turn a Trigger's posting off".
 
 While Volume surge is off, every hit has the verdict `withheld`.
 While it posts, a hit posts as an Alert under the same rules as Popularity's, and:
@@ -939,7 +940,7 @@ To launch, in this order:
 2. Run the backfill to the end (see "Backfill the intraday readings"), then `docker restart rocketstocks-v2-ingest-1`.
    Hits cannot be ranked, so none posts, without readings on at least 7 of the last 30 days.
 3. Check that new hits have a strength (the query under "Count today's hits").
-4. Create and map the Volume surge role, then run `/setup posting`, choose Volume surge and On.
+4. Create and map the Volume surge role, if that is not done yet, then run `/setup posting`, choose Volume surge and On.
 
 Volume surge launches before its launch test and is tuned afterwards (see "Volume surge Track records and the launch test").
 
