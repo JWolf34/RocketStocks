@@ -611,7 +611,8 @@ def _volume_layout(
     size = move_size(change, typical)
     size_before = None if move is None else move_size(move.change_before, move.typical_before)
     response = price_response(change, size, size_before)
-    kind = _KIND_LABELS[volume_kind(figures.fired)].capitalize()
+    kind_label = _KIND_LABELS[volume_kind(figures.fired)]
+    kind = kind_label.capitalize()
     record_finding, record_fact, record_text = _record_at(track_record, track_record_failed, figures.polled_at)
 
     note = [
@@ -647,8 +648,8 @@ def _volume_layout(
                 price_graph,
             ),
             _row(
-                "Track record",
-                f"{kind}: {record_finding[0].lower()}{record_finding[1:]}",
+                f"Track record: {kind_label}",
+                record_finding,
                 [f"{kind} cases", record_text],
                 _HOW_TRACK_RECORD,
                 record_graph,

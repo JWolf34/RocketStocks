@@ -477,7 +477,7 @@ async def test_a_volume_surge_alert_posts_with_the_track_record_of_its_kind(sess
     await _worker(session_factory, fake, clock=FixedClock(HIT + timedelta(minutes=5))).sweep()
 
     (message,) = [m for m in fake.history if m.where == 0]
-    (shown,) = [row.text.split("\n") for row in message.post.layout.rows if row.label == "Track record"]
+    (shown,) = [row.text.split("\n") for row in message.post.layout.rows if row.label == f"Track record: {label}"]
     count = 57 if price_move else 41
     assert shown[:3] == [
         f"{label.capitalize()} cases",

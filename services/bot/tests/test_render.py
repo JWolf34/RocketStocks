@@ -170,6 +170,8 @@ FACTS = AlertFacts(
     ),
 )
 ROWS = ["Activity", "Price response", "Track record", "Trigger criteria"]
+# A Volume surge Alert's Track record row names its kind of hit.
+VOLUME_ROWS = ["Activity", "Price response", "Track record: volume only", "Trigger criteria"]
 
 
 def _text(post: Post) -> str:
@@ -189,7 +191,8 @@ def _note(post: Post) -> list[str]:
 
 
 def _record_row(post: Post) -> str:
-    return _rows(post)["Track record"]
+    (value,) = [value for label, value in _rows(post).items() if label.startswith("Track record")]
+    return value
 
 
 def _sent(post: Post) -> list[dict]:
@@ -865,7 +868,7 @@ def test_a_volume_alert_reads_header_panel_note_rows_and_source_line():
         "**Price response:** +0.4% from the previous close, 0.1x its typical daily move of 3.0%",
         "**Track record:** Volume only: Not measured yet for this Trigger version.",
     ]
-    assert [row["label"] for row in rows["items"]] == ROWS
+    assert [row["label"] for row in rows["items"]] == VOLUME_ROWS
     assert source["content"] == f"-# Price and volume as of <t:{at}:f> · alert #44"
     assert marked_row_id(post) == 44
 
@@ -985,8 +988,9 @@ def test_a_volume_alert_shows_the_track_record_of_its_kind_with_the_rest_of_the_
 
     post = _volume_post(volume_figures(price_move=price_move), records)
 
+    assert f"Track record: {label.lower()}" in _rows(post)
     finding, kind, *lines = _record_row(post).split("\n")
-    assert finding.startswith(f"{label}: ") and kind == f"{label} cases"
+    assert finding == "25% moved 2x typical in 5 days, ordinary 7%" and kind == f"{label} cases"
     assert re.fullmatch(r"\d+ cases, \d+ live \(the rest replayed from history\)", lines[0])
     assert lines[1] == "Rest of that day: median +0.4% vs SPY, 55% beat it (120 cases)"
     table = lines[lines.index("```") + 1 : lines.index("```", lines.index("```") + 1)]
@@ -998,9 +1002,35 @@ def test_a_volume_alert_shows_the_track_record_of_its_kind_with_the_rest_of_the_
 def test_a_volume_track_record_says_too_few_cases_below_thirty(rest):
     text = _record_row(_volume_post(track_record=_volume_record(outcomes=29, rest=rest)))
 
-    assert text.startswith("Volume only: too few cases (29 Outcomes")
+    assert text.startswith("Too few cases (29 Outcomes")
     assert f"Rest of that day: too few cases ({rest} cases, 30 needed)" in text
     assert "1d: too few cases (29 Outcomes, 30 needed)" in text and "```" not in text
+
+
+def _record_finding(post: Post) -> str:
+    return _record_row(post).split("\n")[0]
+
+
+@pytest.mark.parametrize(("price_move", "kind"), [(False, "volume_only"), (True, "price_move")])
+def test_a_volume_track_record_finding_is_no_longer_than_the_popularity_ones(price_move, kind):
+    every_case = {"share_at_2x": 1.0, "ordinary_share": 1.0}
+
+    def findings(shares: list[TrackRecord], thin: list[TrackRecord], shown) -> tuple[str, str]:
+        return tuple(
+            _record_finding(shown([r.model_copy(update=every_case) for r in records])) for records in (shares, thin)
+        )
+
+    popularity = findings(_track_record(), _track_record(outcomes=29), lambda r: render_post(_pending(), r))
+    volume = findings(
+        _volume_record(kind),
+        _volume_record(kind, outcomes=29),
+        lambda r: _volume_post(volume_figures(price_move=price_move), r),
+    )
+
+    longest = max(len(finding) for finding in popularity)
+    assert volume[0] == "100% moved 2x typical in 5 days, ordinary 100%"
+    assert volume[1].startswith("Too few cases (29 Outcomes")
+    assert all(len(finding) <= longest for finding in volume)
 
 
 def test_a_popularity_track_record_has_no_rest_of_day_line():
