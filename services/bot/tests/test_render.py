@@ -1,9 +1,9 @@
-"""render(PendingAlert, track_record) -> Embed: a popularity-surge Alert rendered typed with
-its talking point, reasons, price, Track record and next Catalyst, a reply in its thread as a
-short reply, inside Discord's embed limits. Anything that cannot render typed falls back to
-the generic embed. Tests assert what the embed says, not its exact bytes."""
+"""render(PendingAlert, track_record, facts=...) -> Post: an Alert or a reply in the component
+layout, all inside Discord's limits. Anything that
+cannot render typed falls back to the generic embed. Tests assert what a reader sees."""
 
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import discord
@@ -11,18 +11,22 @@ import pytest
 
 import rs_bot.render
 from rs_analysis.past_hits import PastHit
-from rs_analysis.price import Move, PriceReading
+from rs_analysis.popularity import Normal, UsualRange
+from rs_analysis.price import Gap, Missing, Move, PriceReading
+from rs_bot.alert_facts import AlertFacts, MentionFacts, MoveFacts, VolumeFacts
+from rs_bot.layout import VOLUME_COLOUR, PostImage
 from rs_bot.render import (
-    CHART_UNAVAILABLE,
-    MAX_TOTAL,
+    Post,
+    PriceSection,
+    ReplyFacts,
     marked_row_id,
     past_hits_field,
     price_field,
-    render,
-    render_generic,
-    render_report,
+    render_reply,
 )
-from rs_bot.testing import HIT, volume_alert, volume_figures
+from rs_bot.render import render as render_post
+from rs_bot.render import render_generic as render_generic_post
+from rs_bot.testing import HIT, post_text, volume_alert, volume_figures
 from rs_domain import (
     POPULARITY_SURGE,
     VOLUME_SURGE,
@@ -124,14 +128,21 @@ def _track_record(outcomes=45) -> list[TrackRecord]:
     ]
 
 
+def render(pending, track_record=(), **kwargs) -> discord.Embed:
+    """The embed of the finished post, which is what most of these tests read."""
+    return render_post(pending, track_record, **kwargs).embed
+
+
+def render_generic(pending) -> discord.Embed:
+    return render_generic_post(pending).embed
+
+
+def _row_id(embed) -> int | None:
+    return marked_row_id(Post(embed))
+
+
 def _fields(embed) -> dict[str, str]:
     return {f.name: f.value for f in embed.fields}
-
-
-def _text(embed) -> str:
-    """Everything the embed shows a reader, apart from the footer."""
-    parts = [embed.title or "", embed.description or "", *(f"{f.name}\n{f.value}" for f in embed.fields)]
-    return "\n".join(parts)
 
 
 def _assert_within_discord_limits(embed) -> None:
@@ -144,89 +155,250 @@ def _unix(moment: datetime) -> int:
     return int(moment.timestamp())
 
 
-# -- a full Alert ----------------------------------------------------------------------------
+# -- a Popularity Alert ----------------------------------------------------------------------
+
+FACTS = AlertFacts(
+    name="GameStop Corp",
+    mentions=MentionFacts(
+        normal=Normal(mentions=40, rank=55),
+        at_high=False,
+        highest=(date(2026, 6, 3), 300),
+        covers_three_months=True,
+    ),
+    move=MoveFacts(
+        day=date(2026, 7, 6), typical=0.03, day_before=date(2026, 7, 2), change_before=0.01, typical_before=0.03
+    ),
+)
+ROWS = ["Activity", "Price response", "Track record", "Trigger criteria"]
+# A Volume surge Alert's Track record row names its kind of hit.
+VOLUME_ROWS = ["Activity", "Price response", "Track record: volume only", "Trigger criteria"]
 
 
-def test_the_talking_point_names_the_mention_multiple_and_the_rank_move():
-    embed = render(_pending(fired=("mention_surge", "rank_jump")), _track_record())
-
-    assert embed.title == "GME · Popularity surge"
-    assert "3.8x" in embed.description and "40 to 150" in embed.description
-    assert "#70 to #12" in embed.description
-    assert "\n" not in embed.description  # one line
+def _text(post: Post) -> str:
+    """Everything the post shows a reader, rows opened."""
+    return post_text(post)
 
 
-@pytest.mark.parametrize("fired", [("mention_surge",), ("rank_jump",)])
-def test_the_talking_point_describes_only_the_sub_rule_that_fired(fired):
-    description = render(_pending(fired=fired), _track_record()).description
-
-    assert ("3.8x" in description) == (fired == ("mention_surge",))
-    assert ("#70 to #12" in description) == (fired == ("rank_jump",))
+def _rows(post: Post) -> dict[str, str]:
+    """Each row as open: its finding, then what it holds."""
+    assert post.layout is not None
+    return {row.label: f"{row.finding}\n{row.text}" for row in post.layout.rows}
 
 
-def test_the_alert_never_advises():
-    text = _text(render(_pending(fired=("mention_surge", "rank_jump")), _track_record())).lower()
-
-    for advice in ("buy", "sell", "target", "should", "position"):
-        assert advice not in text
+def _note(post: Post) -> list[str]:
+    assert post.layout is not None
+    return post.layout.note.split("\n")
 
 
-def test_the_reasons_name_the_trigger_and_each_sub_rule_that_fired():
-    why = _fields(render(_pending(fired=("mention_surge", "rank_jump")), _track_record()))["Why it fired"]
-
-    assert "Popularity surge v1" in why
-    assert "Mention surge: 150 mentions vs 40 a day ago" in why and "needs 3x from at least 15" in why
-    assert "Rank jump: #70 to #12" in why
+def _record_row(post: Post) -> str:
+    (value,) = [value for label, value in _rows(post).items() if label.startswith("Track record")]
+    return value
 
 
-def test_the_price_shows_with_its_as_of_time_and_the_next_catalyst_as_a_date():
-    fields = _fields(render(_pending(), _track_record()))
+def _sent(post: Post) -> list[dict]:
+    return post.message()["view"].to_components()
 
-    assert "$12.50" in fields["Price"] and "+25.00%" in fields["Price"]
-    assert f"<t:{_unix(QUOTE_AT)}:f>" in fields["Price"]
-    assert fields["Next Catalyst"] == "Earnings on Aug 4, 2026, estimated"
+
+def test_an_alert_reads_header_panel_note_rows_and_source_line():
+    post = render_post(_pending(), _track_record(), facts=FACTS)
+
+    header, panel, note, rows, source = _sent(post)
+    assert header["content"] == "**GME** mentions at 3.8x yesterday's level"
+    (inside,) = panel["components"]
+    assert panel["accent_color"] == discord.Colour.blue().value
+    assert inside["content"].split("\n") == [
+        "**GME** · GameStop Corp",
+        "$12.50, +25.00% from the previous close",
+        "Next earnings: Aug 4, 2026, estimated",
+    ]
+    assert note["content"].split("\n") == [
+        "**Mentions are 3.8x normal; the price has made a notable move, up 25.0%.**",
+        "**Activity:** 150 mentions, 3.8x its normal 40, rank #12",
+        "**Price response:** +25.00% from the previous close, 8.3x its typical daily move of 3.0%",
+        "**Track record:** 25% of 43 cases moved 2x typical or more in 5 days, against an ordinary 7%; "
+        "median -1.2% against SPY.",
+    ]
+    assert rows["type"] == 24
+    assert [(item["label"], item["expanded"]) for item in rows["items"]] == [(label, False) for label in ROWS]
+    assert source["content"] == (
+        f"-# Popularity as of <t:{_unix(T0)}:f> · price as of <t:{_unix(QUOTE_AT)}:f> · alert #42"
+    )
+    assert "embed" not in post.message() and "content" not in post.message()
+
+
+def test_each_row_has_a_short_finding_and_ends_with_how_to_read_it():
+    post = render_post(_pending(fired=("mention_surge", "rank_jump")), _track_record(), facts=FACTS)
+
+    assert post.layout is not None
+    assert [row.finding for row in post.layout.rows] == [
+        "150 mentions, 3.8x its normal 40",
+        "+25.0% from the previous close, 8.3x typical",
+        "25% moved 2x typical in 5 days, ordinary 7%",
+        "Mention surge and Rank jump fired",
+    ]
+    for row in post.layout.rows:
+        assert len(row.label) <= 100 and len(row.finding) <= 100 and "<t:" not in row.finding
+        lines = row.text.split("\n")
+        assert lines[-1].startswith("-# ")
+        assert sum(line.startswith("-# ") for line in lines) == 1
+
+
+def test_the_header_pings_the_roles_it_is_sent_with():
+    post = render_post(_pending(), _track_record(), facts=FACTS)
+
+    header, *others = post.message(role_ids=[111])["view"].to_components()
+
+    assert header["content"] == "<@&111> **GME** mentions at 3.8x yesterday's level"
+    assert "<@&" not in str(others)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "header"),
+    [
+        ({"fired": ("rank_jump",)}, "**GME** up to rank #12 from #70 a day ago"),
+        (
+            {"fired": ("rank_jump",), "rank_24h_ago": None},
+            "**GME** at rank #12 with 150 mentions",
+        ),
+    ],
+)
+def test_the_header_names_what_was_found(overrides, header):
+    assert render_post(_pending(**overrides), facts=FACTS).layout.header == header
+
+
+def _conclusion(change_pct: float | None = 25.0, *, facts: AlertFacts = FACTS) -> str:
+    price = GONE if change_pct is None else PriceMoveFact(
+        last_price=12.5, previous_close=10.0, change_pct=change_pct, quote_time=QUOTE_AT
+    )
+    return _note(render_post(_pending(_facts(price_move=price)), facts=facts))[0]
+
+
+@pytest.mark.parametrize(
+    ("change_pct", "said"),
+    [
+        (-3.0, "the price has barely moved"),  # exactly 1x typical
+        (4.5, "the price is up 4.5%"),
+        (-4.5, "the price is down 4.5%"),
+        (6.0, "the price has made a notable move, up 6.0%"),  # exactly 2x typical
+        (None, "the price is unavailable"),
+    ],
+)
+def test_the_conclusion_says_how_far_the_price_moved_for_the_stock(change_pct, said):
+    assert _conclusion(change_pct) == f"**Mentions are 3.8x normal; {said}.**"
+
+
+@pytest.mark.parametrize("change_pct", [0.5, None])
+def test_a_notable_move_in_the_session_before_is_said_to_have_come_first(change_pct):
+    moved = replace(FACTS, move=replace(FACTS.move, change_before=-0.09))
+
+    assert _conclusion(change_pct, facts=moved).endswith("; the price moved first, down 9.0% in the session before.**")
+
+
+@pytest.mark.parametrize(
+    ("mentions", "said"),
+    [
+        (replace(FACTS.mentions, at_high=True), "Mentions are at a three-month high"),
+        (replace(FACTS.mentions, normal=None), "150 mentions, with too little history to say what's normal"),
+        (replace(FACTS.mentions, normal=Normal(0, 400)), "150 mentions for a stock not normally discussed"),
+        (None, "150 mentions, and their history could not be read"),
+    ],
+)
+def test_the_conclusion_says_how_far_from_normal_the_mentions_are(mentions, said):
+    assert _conclusion(facts=replace(FACTS, mentions=mentions)).startswith(f"**{said};")
+
+
+def test_the_rows_keep_every_figure_of_the_mentions_and_the_rules():
+    rows = _rows(render_post(_pending(fired=("mention_surge", "rank_jump")), facts=FACTS))
+
+    for said in (
+        "Mentions: 150, 3.8x the 40 a day earlier",
+        "Rank: #12, from #70 a day earlier",
+        "Normal: 40 mentions, rank #55",
+        "Highest day in three months: 300 mentions on Wed Jun 3",
+    ):
+        assert said in rows["Activity"]
+    criteria = rows["Trigger criteria"]
+    assert "Popularity surge v1" in criteria
+    assert "Mention surge: 150 mentions vs 40 a day ago (3.8x; the rule needs 3x from at least 15)" in criteria
+    assert "Rank jump: #70 to #12 (gained 58)" in criteria
+
+
+def test_the_price_row_gives_the_quote_its_time_and_the_session_before():
+    row = _rows(render_post(_pending(), facts=FACTS))["Price response"]
+
+    assert "Price: $12.50, +25.00% vs previous close $10.00" in row
+    assert f"<t:{_unix(QUOTE_AT)}:f>" in row
+    assert "Session before (Thu Jul 2): +1.0%, 0.3x its typical daily move then" in row
+
+
+def test_a_typical_move_or_a_session_that_cannot_be_measured_says_why():
+    move = replace(
+        FACTS.move,
+        typical=Gap(Missing.SHORT_MOVE_HISTORY),
+        change_before=Gap(Missing.NO_BAR, date(2026, 7, 2)),
+    )
+
+    post = render_post(_pending(), facts=replace(FACTS, move=move))
+
+    why = "typical daily move n/a: under 120 earlier sessions to say what is typical"
+    assert why in _note(post)[2] and why in _rows(post)["Price response"]
+    assert "Session before (Thu Jul 2): n/a: no bar stored for Thu Jul 2" in _rows(post)["Price response"]
+    assert _note(post)[0].endswith("the price is up 25.0%.**")
+
+
+def test_facts_that_could_not_be_read_say_so():
+    post = render_post(_pending())
+
+    assert "could not be read" in _rows(post)["Activity"]
+    assert "could not be read" in _rows(post)["Price response"]
+    assert _note(post)[0] == (
+        "**150 mentions, and their history could not be read; the price is up 25.0%.**"
+    )
 
 
 def test_a_confirmed_earnings_date_is_not_marked_estimated_and_names_the_session():
     facts = _facts(next_earnings=NextEarningsFact(date=date(2026, 8, 4), estimated=False, time_of_day="after_hours"))
 
-    value = _fields(render(_pending(facts), _track_record()))["Next Catalyst"]
+    text = _text(render_post(_pending(facts)))
 
-    assert value == "Earnings on Aug 4, 2026 (after the close)"
+    assert "Next earnings: Aug 4, 2026 (after the close)\n" in text and "**Earnings:**" not in text
+
+
+def test_every_optional_fact_unavailable_says_why():
+    post = render_post(_pending(_facts(price_move=GONE, next_earnings=GONE)), facts=FACTS)
+
+    assert post.layout is not None
+    assert "Price unavailable: quote vendor down" in post.layout.panel
+    assert "Next earnings unavailable: quote vendor down" in post.layout.panel
+    assert "**Price response:** unavailable: quote vendor down" in _note(post)
+    assert _note(post)[-1] == "**Earnings:** unavailable: quote vendor down"
+    assert "Price: unavailable: quote vendor down" in _rows(post)["Price response"]
+    assert not any("price as of" in part for part in post.layout.as_of)
 
 
 def test_every_time_shown_is_discord_timestamp_markup_and_a_date_is_not():
-    embed = render(_pending(), _track_record())
-    shown = _text(embed)
+    shown = _text(render_post(_pending(), _track_record(), facts=FACTS))
 
     assert {int(unix) for unix in STAMP.findall(shown)} == {_unix(T0), _unix(QUOTE_AT)}
     assert not CLOCK_TIME.search(STAMP.sub("", shown))  # no clock time outside the markup
-    assert not STAMP.search(_fields(embed)["Next Catalyst"])  # a date has no zone to convert
-    assert embed.timestamp == T0  # Discord shows this one in the reader's zone too
-    assert not CLOCK_TIME.search(embed.footer.text)
 
 
-def test_volume_and_the_benchmark_are_not_shown():
-    shown = _text(render(_pending(), _track_record()))
+@pytest.mark.parametrize("facts", [FACTS, AlertFacts()])
+def test_an_alert_has_no_advice_no_emoji_and_calls_nothing_unusual(facts):
+    text = _text(render_post(_pending(fired=("mention_surge", "rank_jump")), _track_record(), facts=facts))
 
-    assert "volume" not in shown.lower() and "benchmark" not in shown.lower()
-
-
-def test_the_footer_opens_with_the_row_id_and_names_the_trigger_version():
-    embed = render(_pending(), _track_record())
-
-    assert embed.footer.text.startswith("alert #42")
-    assert "popularity_surge v1" in embed.footer.text
-    _assert_within_discord_limits(embed)
+    for word in ("buy", "sell", "target", "should", "position", "unusual", "because", "benchmark", "volume"):
+        assert word not in text.lower()
+    assert all(ord(character) < 0x2000 for character in text)
 
 
 # -- the Track record ------------------------------------------------------------------------
 
 
 def test_the_track_record_shows_both_measures_at_every_horizon_and_how_many_cases_are_live():
-    value = _fields(render(_pending(), _track_record()))["Track record"]
+    value = _record_row(render_post(_pending(), _track_record()))
 
-    assert value.splitlines()[0].startswith("120 cases, 8 live")
+    assert value.splitlines()[1].startswith("120 cases, 8 live")
     header = next(line for line in value.splitlines() if "1d" in line)
     assert all(horizon in header for horizon in ("1d", "5d", "20d"))
     assert "-1.2%" in value and "SPY" in value  # direction: the median excess return over SPY
@@ -236,7 +408,7 @@ def test_the_track_record_shows_both_measures_at_every_horizon_and_how_many_case
 
 
 def test_the_track_record_is_a_compact_block_a_phone_can_show():
-    block = _fields(render(_pending(), _track_record()))["Track record"].split("```")[1]
+    block = _record_row(render_post(_pending(), _track_record())).split("```")[1]
 
     assert max(len(line) for line in block.splitlines()) <= 30
 
@@ -244,7 +416,7 @@ def test_the_track_record_is_a_compact_block_a_phone_can_show():
 def test_a_track_record_with_large_moves_fits_a_phone():
     records = [record.model_copy(update={"median_excess": -0.123}) for record in _track_record()]
 
-    block = _fields(render(_pending(), records))["Track record"].split("```")[1]
+    block = _record_row(render_post(_pending(), records)).split("```")[1]
 
     assert re.search(r"vs SPY\s+-12.3%\s+-12.3%\s+-12.3%", block)
     assert max(len(line) for line in block.splitlines()) <= 30
@@ -254,7 +426,7 @@ def test_a_horizon_below_thirty_outcomes_says_too_few_cases_and_shows_no_numbers
     thin = _track_record()
     thin[2] = thin[2].model_copy(update={"outcomes": 29, "share_at_2x": 0.9, "median_excess": 0.5})
 
-    value = _fields(render(_pending(), thin))["Track record"]
+    value = _record_row(render_post(_pending(), thin))
 
     assert "20d: too few cases (29 Outcomes" in value
     assert "90%" not in value and "+50" not in value
@@ -267,8 +439,9 @@ def test_a_horizon_with_few_move_sizes_shows_few_for_the_shares_but_keeps_the_ex
     thin = _track_record(outcomes=40)
     thin[1] = thin[1].model_copy(update={"no_move_size": 15})
 
-    value = _fields(render(_pending(), thin))["Track record"]
+    post = render_post(_pending(), thin)
 
+    value = _record_row(post)
     block = value.split("```")[1]
     assert re.search(r"2x\+\s+25%\s+few\s+25%", block)
     assert re.search(r"ordinary\s+7%\s+few\s+7%", block)
@@ -277,18 +450,19 @@ def test_a_horizon_with_few_move_sizes_shows_few_for_the_shares_but_keeps_the_ex
     assert re.search(r"Outcomes\s+40\s+40\s+40", block)
     assert "few: too few cases (30 needed) with a known typical move." in value
     assert max(len(line) for line in block.splitlines()) <= 30
+    assert "**Track record:** too few cases with a known typical move (30 needed); median -1.2%" in _text(post)
 
 
 def test_exactly_thirty_sized_outcomes_are_enough_for_the_shares():
     record = _track_record(outcomes=32)[0].model_copy(update={"no_move_size": 2})
 
-    value = _fields(render(_pending(), [record]))["Track record"]
+    value = _record_row(render_post(_pending(), [record]))
 
     assert "few" not in value and "25%" in value
 
 
 def test_cases_without_a_move_size_are_counted_in_the_table():
-    value = _fields(render(_pending(), _track_record()))["Track record"]
+    value = _record_row(render_post(_pending(), _track_record()))
 
     assert re.search(r"no size\s+2\s+2\s+2", value)
     assert "no size: cases with too little price history" in value
@@ -297,29 +471,29 @@ def test_cases_without_a_move_size_are_counted_in_the_table():
 def test_no_size_row_is_left_out_when_every_case_has_one():
     records = [r.model_copy(update={"no_move_size": 0}) for r in _track_record()]
 
-    value = _fields(render(_pending(), records))["Track record"]
-
-    assert "no size" not in value
+    assert "no size" not in _record_row(render_post(_pending(), records))
 
 
 def test_every_horizon_too_thin_shows_only_too_few_cases():
-    value = _fields(render(_pending(), _track_record(outcomes=10)))["Track record"]
+    post = render_post(_pending(), _track_record(outcomes=10))
 
+    value = _record_row(post)
     assert value.count("too few cases") == 3
     assert "```" not in value
+    assert "**Track record:** too few cases (10 Outcomes in 5 days, 30 needed)" in _note(post)
 
 
 def test_no_track_record_says_so_and_is_not_shown_as_zero():
-    value = _fields(render(_pending()))["Track record"]
+    value = _record_row(render_post(_pending()))
 
     assert "Not measured yet" in value
     assert "0%" not in value and "0 cases" not in value
 
 
 def test_failed_track_record_read_does_not_claim_none_measured():
-    value = _fields(render(_pending(), track_record_failed=True))["Track record"]
+    post = render_post(_pending(), track_record_failed=True)
 
-    assert "could not be read" in value and "Not measured" not in value
+    assert "could not be read" in _record_row(post) and "Not measured" not in _text(post)
 
 
 def test_a_missing_measure_is_labelled_not_shown_as_zero():
@@ -328,43 +502,53 @@ def test_a_missing_measure_is_labelled_not_shown_as_zero():
         for r in _track_record()
     ]
 
-    value = _fields(render(_pending(), bare))["Track record"]
+    value = _record_row(render_post(_pending(), bare))
 
     assert "n/a" in value and "not measurable" in value
     assert "0.0%" not in value and "+0.0" not in value
 
 
 def test_cases_that_could_not_be_priced_are_counted():
-    value = _fields(render(_pending(), _track_record()))["Track record"]
+    value = _record_row(render_post(_pending(), _track_record()))
 
     assert re.search(r"unpriced\s+3\s+3\s+3", value)
+    assert "unpriced: cases with a price bar missing." in value
 
 
-# -- missing facts ---------------------------------------------------------------------------
+def test_the_track_record_row_of_an_alert_says_how_to_read_each_measure():
+    post = render_post(_pending(), _track_record())
+
+    (row,) = [row for row in post.layout.rows if row.label == "Track record"]
+    assert row.text.endswith(
+        "\n-# vs SPY: median excess return. 2x+: share of cases that moved 2x typical or more; ordinary: the "
+        "same stocks' usual share. x typical: median multiple."
+    )
 
 
-def test_every_optional_fact_unavailable_says_why():
-    fields = _fields(render(_pending(_facts(price_move=GONE, next_earnings=GONE)), _track_record()))
+def test_a_short_track_record_still_explains_every_mark_and_count():
+    records = _track_record()
+    records[0] = records[0].model_copy(update={"median_excess": None})
+    records[1] = records[1].model_copy(update={"no_move_size": 20})
 
-    for name in ("Price", "Next Catalyst"):
-        assert fields[name] == "unavailable: quote vendor down"
+    lines = rs_bot.render._track_record_text(records, False, brief=True).split("\n")
+
+    assert lines[0] == "120 cases, 8 live"
+    assert lines[-1] == (
+        "n/a: not measurable; few: under 30 with a known typical move; "
+        "1d/5d/20d: no size 2/20/2 (move unknown); unpriced 3/3/3 (no bar)"
+    )
+    assert "no size" not in lines[-2] and "unpriced" not in "".join(lines[:-1])
 
 
-def test_one_missing_fact_does_not_hide_the_others():
-    fields = _fields(render(_pending(_facts(price_move=GONE)), _track_record()))
-
-    assert "quote vendor down" in fields["Price"]
-    assert "Aug 4, 2026" in fields["Next Catalyst"]
-    assert "Mention surge" in fields["Why it fired"]
-
-
-def test_a_payload_without_the_prior_day_still_gets_a_truthful_talking_point():
+def test_a_payload_without_the_prior_day_still_says_only_what_was_measured():
     pending = _pending(rank_24h_ago=None, mentions_24h_ago=None, rank_gain=None, mention_ratio=None)
 
-    description = render(pending, _track_record()).description
+    post = render_post(pending, facts=FACTS)
 
-    assert "rank #12" in description and "150 mentions" in description
-    assert "3.8x" not in description
+    assert post.layout is not None
+    assert post.layout.header == "**GME** at rank #12 with 150 mentions"
+    assert "Mentions: 150, no reading a day earlier" in _rows(post)["Activity"]
+    assert "Rank: #12, no rank a day earlier" in _rows(post)["Activity"]
 
 
 # -- older payload versions ------------------------------------------------------------------
@@ -388,11 +572,11 @@ def test_a_stored_older_payload_still_renders_typed_without_volume_or_benchmark(
         ),
     )
 
-    embed = render(old, _track_record())
+    post = render_post(old, _track_record())
 
-    assert [f.name for f in embed.fields] == ["Why it fired", "Price", "Track record", "Next Catalyst"]
-    assert "$12.50" in _fields(embed)["Price"]
-    assert "3,000,000" not in _text(embed) and "500.00" not in _text(embed)
+    assert list(_rows(post)) == ROWS
+    assert "$12.50" in _text(post)
+    assert "3,000,000" not in _text(post) and "500.00" not in _text(post)
 
 
 def test_new_payloads_are_written_as_version_3():
@@ -401,35 +585,143 @@ def test_new_payloads_are_written_as_version_3():
 
 # -- a reply in the Alert's thread -----------------------------------------------------------
 
-
-def test_a_reply_says_what_escalated_and_when():
-    embed = render(_reply(new_rules=("rank_jump",), strength_before=0.8, strength_after=0.97))
-
-    text = _text(embed)
-    assert "rank jump" in text.lower() and "did not carry" in text
-    assert "97" in text and "80" in text
-    assert f"<t:{_unix(REPLY_AT)}:f>" in text
-    assert "GME" in embed.title
-    assert not embed.fields  # a short reply, not a second Alert
-    assert "Track record" not in text and "Price" not in text
+POPULARITY_FIGURES = PopularityFigures(rank=12, mentions=150, rank_24h_ago=70, mentions_24h_ago=40)
+REPLY_FACTS = ReplyFacts(
+    name="GameStop Corp",
+    price=PriceSection(None),
+    earnings=NextEarningsFact(date=date(2026, 8, 4), estimated=True),
+)
+STRONGER = {"strength_before": 0.8, "strength_after": 0.97}
 
 
-def test_a_reply_footer_names_its_own_row_and_the_alert_it_continues():
-    embed = render(_reply(new_rules=("mention_surge",)))
-
-    assert marked_row_id(embed) == 43
-    assert "reply to #42" in embed.footer.text
-
-
-def test_a_strength_only_escalation_needs_no_new_sub_rule():
-    embed = render(_reply(strength_after=0.97))
-
-    assert "also fired" not in embed.description
-    assert "97" in embed.description
+def _replied(trigger: str = POPULARITY_SURGE, **payload) -> Post:
+    reply = _reply(**payload)
+    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": trigger})})
+    return render_reply(reply, REPLY_FACTS)
 
 
-def test_a_reply_without_detail_says_so():
-    assert "details were not stored" in render(_reply()).description
+def _header_and_panel(post: Post) -> tuple[str, list[str]]:
+    header, panel, *_ = _sent(post)
+    (inside,) = panel["components"]
+    return header["content"], inside["content"].split("\n")
+
+
+def test_a_reply_reads_header_panel_one_row_and_source_line():
+    post = _replied(new_rules=("rank_jump",), figures=POPULARITY_FIGURES)
+
+    header, panel, rows, source = _sent(post)
+    assert header["content"] == "**GME** Popularity surge rank jump rule now fired"
+    assert panel["accent_color"] == discord.Colour.blue().value
+    assert panel["components"][0]["content"].split("\n") == [
+        "**GME** · GameStop Corp",
+        "Price unavailable: no daily bars are stored",
+        "Next earnings: Aug 4, 2026, estimated",
+        "Mentions: 150, 40 a day earlier",
+        "Rank: #12, #70 a day earlier",
+    ]
+    (row,) = rows["items"]
+    assert (row["label"], row["description"], row["expanded"]) == (
+        "Activity since the Alert", "150 mentions, rank #12", False,
+    )
+    assert row["components"][0]["content"].split("\n") == [
+        "The rank jump rule also fired now; the Alert did not carry it.",
+        "- Rank jump: #70 to #12",
+        "-# Mentions are counted on Reddit, and rank #1 is the most mentioned stock.",
+    ]
+    assert source["content"] == f"-# Popularity as of <t:{_unix(REPLY_AT)}:f> · alert #43"
+    assert "embed" not in post.message() and "content" not in post.message()
+
+
+@pytest.mark.parametrize(
+    ("payload", "header", "explains_strength"),
+    [
+        ({"first_of_trigger": True}, "Popularity surge also fired", False),
+        ({"new_rules": ("rank_jump",)}, "Popularity surge rank jump rule now fired", False),
+        (
+            {"new_rules": ("mention_surge", "rank_jump")},
+            "Popularity surge mention surge and rank jump rules now fired",
+            False,
+        ),
+        (STRONGER, "Popularity surge strength up to percentile 97", True),
+        (
+            {"new_rules": ("rank_jump",), **STRONGER},
+            "Popularity surge rank jump rule now fired and strength up to percentile 97",
+            True,
+        ),
+        ({"first_of_trigger": True, **STRONGER}, "Popularity surge also fired and strength up to percentile 97", True),
+    ],
+)
+def test_each_kind_of_escalation_reads_correctly_alone_and_together(payload, header, explains_strength):
+    said, panel = _header_and_panel(_replied(figures=POPULARITY_FIGURES, **payload))
+
+    assert said == f"**GME** {header}"
+    assert [line for line in panel if line.startswith("Strength:")] == (
+        [
+            "Strength: percentile 97, up from 80, ranking how far from normal this is among Popularity surge "
+            "hits of the 30 days before."
+        ]
+        if explains_strength
+        else []
+    )
+    assert not any("details were not stored" in line for line in panel)
+
+
+def test_a_strength_with_nothing_earlier_names_no_earlier_figure():
+    _, panel = _header_and_panel(_replied(strength_after=0.97))
+
+    assert panel[-1].startswith("Strength: percentile 97, ranking how far")
+
+
+def test_a_popularity_reply_on_another_triggers_alert_says_what_its_rules_saw():
+    post = _replied(first_of_trigger=True, new_rules=("mention_surge", "rank_jump"), figures=POPULARITY_FIGURES)
+
+    row = _rows(post)["Activity since the Alert"]
+    assert "- Mention surge: 150 mentions vs 40 a day ago\n- Rank jump: #70 to #12\n" in row
+    assert "the Alert did not carry it" not in row
+
+
+def test_a_volume_reply_on_another_triggers_alert_keeps_every_figure():
+    post = _replied(VOLUME_SURGE, first_of_trigger=True, new_rules=("unusual_volume",), figures=volume_figures())
+
+    header, panel = _header_and_panel(post)
+    assert header == "**GME** Volume surge also fired"
+    assert _sent(post)[1]["accent_color"] == VOLUME_COLOUR
+    assert panel[1] == "$20.14, +0.4% today (SPY +0.2%)"
+    assert panel[3] == f"Shares: 2.1M by <t:{_unix(HIT)}:t>, 6.2x the 340.0K normal by then"
+    finding, *lines = _rows(post)["Activity since the Alert"].split("\n")
+    assert finding == "2.1M shares, 6.2x normal by this time of day"
+    assert lines[0] == "GME has traded 6.2x its normal volume for this time of day,"
+    assert lines[1] == "while its price is little changed."
+    assert lines[2] == f"- Unusual volume: 2.1M shares by <t:{_unix(HIT)}:t> vs a normal 340.0K"
+    assert lines[-1].startswith("-# Volume is compared with the same time of day")
+    assert f"-# Price and volume as of <t:{_unix(REPLY_AT)}:f>" in _text(post)
+
+
+def test_a_price_move_reply_within_volume_surge_gives_its_numbers():
+    post = _replied(VOLUME_SURGE, new_rules=("price_move",), figures=volume_figures(price_move=True))
+
+    assert _header_and_panel(post)[0] == "**GME** Volume surge price move rule now fired"
+    row = _rows(post)["Activity since the Alert"]
+    assert "The price move rule also fired now; the Alert did not carry it.\n" in row
+    assert "- Price move: +6.9% against SPY, 2.3x its typical daily move" in row
+
+
+@pytest.mark.parametrize("trigger", [POPULARITY_SURGE, VOLUME_SURGE])
+def test_a_reply_without_stored_details_says_so(trigger):
+    post = _replied(trigger)
+
+    header, panel = _header_and_panel(post)
+    assert header.endswith(" escalated")
+    assert panel[-1] == "It escalated; the details were not stored."
+    assert marked_row_id(post) == 43
+
+
+def test_a_reply_never_calls_a_stock_unusual_or_advises():
+    post = _replied(VOLUME_SURGE, first_of_trigger=True, figures=volume_figures(price_move=True), **STRONGER)
+
+    text = _text(post).lower().replace("unusual volume", "")
+    for word in ("unusual", "buy", "sell", "should", "target"):
+        assert word not in text
 
 
 def test_a_reply_that_is_not_an_escalation_payload_falls_back():
@@ -438,25 +730,13 @@ def test_a_reply_that_is_not_an_escalation_payload_falls_back():
         alert=Alert(symbol="GME", trigger="popularity_surge", triggered_at=T0, payload={"junk": 1}, reply_to=42),
     )
 
-    embed = render(pending)
+    embed = render_reply(pending).embed
 
-    assert marked_row_id(embed) == 44
+    assert _row_id(embed) == 44
     assert not embed.fields
 
 
 # -- limits and fallbacks --------------------------------------------------------------------
-
-
-def test_fields_over_the_total_are_dropped_from_the_end_deterministically():
-    embed = discord.Embed(title="T")
-    fields = [(f"field {i}", "v" * 1000) for i in range(10)]
-
-    fitted = rs_bot.render._fit(embed, fields)
-
-    assert fitted == fields[: len(fitted)]
-    assert 0 < len(fitted) < 10
-    assert sum(len(n) + len(v) for n, v in fitted) + len("T") <= 6000
-    assert rs_bot.render._fit(embed, fields) == fitted
 
 
 GENERIC_PENDING = PendingAlert(
@@ -494,8 +774,14 @@ def test_render_failure_falls_back_to_generic_embed(monkeypatch):
     def poisoned(*args):
         raise RuntimeError("planted render fault")
 
-    monkeypatch.setattr(rs_bot.render, "_price_text", poisoned)
+    monkeypatch.setattr(rs_bot.render, "_price_lines", poisoned)
     pending = _pending()
+    _assert_generic(render(pending, _track_record()), pending)
+
+
+def test_a_post_over_discords_limits_falls_back_to_the_generic_embed():
+    pending = _pending(_facts(price_move=FactUnavailable(reason="x" * 1500)))
+
     _assert_generic(render(pending, _track_record()), pending)
 
 
@@ -508,21 +794,23 @@ def test_generic_embed_clips_a_huge_payload(size):
     assert len(render(pending).description) <= 4096
 
 
-def test_every_embed_names_its_row_so_history_can_identify_it():
+def test_every_post_names_its_row_so_history_can_identify_it():
     typed = _pending()  # id 42
-    embeds = {
-        "typed": render(typed, _track_record()),
-        "generic trigger": render(GENERIC_PENDING),
-        "last-attempt plain": render_generic(typed),
-        "unparseable": render(
+    posts = {
+        "layout": render_post(typed, _track_record()),
+        "volume layout": render_post(_volume()),
+        "generic trigger": render_post(GENERIC_PENDING),
+        "last-attempt plain": render_generic_post(typed),
+        "unparseable": render_post(
             PendingAlert(
                 id=9, alert=Alert(symbol="G", trigger="popularity_surge", triggered_at=T0, payload={})
             )
         ),
     }
 
-    assert {name: marked_row_id(embed) for name, embed in embeds.items()} == {
-        "typed": 42,
+    assert {name: marked_row_id(post) for name, post in posts.items()} == {
+        "layout": 42,
+        "volume layout": 44,
         "generic trigger": 7,
         "last-attempt plain": 42,
         "unparseable": 9,
@@ -534,45 +822,13 @@ def test_a_marker_is_matched_as_a_whole_id_and_only_at_the_start_of_the_footer()
         made = discord.Embed(title="x")
         return made if footer is None else made.set_footer(text=footer)
 
-    assert marked_row_id(embed("alert #12")) == 12
-    assert marked_row_id(embed("alert #12 | rule v1 | quote 2026-07-06 14:30 UTC")) == 12
-    assert marked_row_id(embed("alert #12x")) is None
-    assert marked_row_id(embed("see alert #12")) is None
-    assert marked_row_id(embed(None)) is None
+    assert _row_id(embed("alert #12")) == 12
+    assert _row_id(embed("alert #12 | rule v1 | quote 2026-07-06 14:30 UTC")) == 12
+    assert _row_id(embed("alert #12x")) is None
+    assert _row_id(embed("see alert #12")) is None
+    assert _row_id(embed(None)) is None
 
 
-def test_the_marker_survives_a_footer_that_has_to_be_clipped():
-    pending = _pending()
-    long_rule = pending.alert.model_copy(
-        update={"payload": {**pending.alert.payload, "rule_version": "9" * 5000}}
-    )
-
-    embed = render(PendingAlert(id=42, alert=long_rule), _track_record())
-
-    assert len(embed.footer.text) <= 2048
-    assert marked_row_id(embed) == 42
-
-
-def test_the_line_saying_the_chart_is_unavailable_counts_towards_discords_limit():
-    # Six fields that fill the embed to the limit with no room for the line.
-    fields = [("n", "v" * 999)] * 5 + [("n", "v" * (MAX_TOTAL - 5 * 1000 - len("ABCD") - 1))]
-
-    bare = render_report("ABCD", None, fields, chart=None)
-
-    assert bare.embed.description == CHART_UNAVAILABLE and bare.image is None
-    assert len(bare.embed.fields) == 5 and len(bare.embed) <= MAX_TOTAL
-
-
-def test_taking_the_chart_off_a_full_report_keeps_it_inside_discords_limit(monkeypatch):
-    monkeypatch.setattr(rs_bot.render, "draw_chart", lambda symbol, data: b"png")
-    fields = [("n", "v" * 999)] * 5 + [("n", "v" * (MAX_TOTAL - 5 * 1000 - len("ABCD") - 1))]
-    full = render_report("ABCD", None, fields, chart=object())
-
-    bare = full.without_chart()
-
-    assert (full.image, len(full.embed)) == (b"png", MAX_TOTAL)
-    assert bare.embed.description == CHART_UNAVAILABLE and len(bare.embed) <= MAX_TOTAL
-    assert len(full.embed.fields) == 6  # the original is untouched
 
 
 # --- Volume surge ---------------------------------------------------------------------------
@@ -582,24 +838,140 @@ def _volume(figures=None) -> PendingAlert:
     return PendingAlert(id=44, alert=volume_alert(figures))
 
 
-def test_a_volume_only_alert_follows_the_layout():
-    embed = render(_volume())
+VOLUME_FACTS = AlertFacts(
+    name="Example Industries",
+    move=MoveFacts(
+        day=date(2026, 7, 6), typical=0.03, day_before=date(2026, 7, 2), change_before=0.01, typical_before=0.03
+    ),
+    volume=VolumeFacts(usual=UsualRange(900_000, 1_800_000), at_high=False),
+)
 
-    assert embed.title == "ABCD · Volume surge"
-    assert embed.description == (
-        "ABCD has traded 6.2x its normal volume for this time of day,\nwhile its price is little changed."
-    )
+
+def _volume_post(figures=None, track_record=(), *, facts=VOLUME_FACTS, **kwargs) -> Post:
+    return render_post(_volume(figures), track_record, facts=facts, **kwargs)
+
+
+def test_a_volume_alert_reads_header_panel_note_rows_and_source_line():
+    post = _volume_post()
+
+    header, panel, note, rows, source = post.layout.view().to_components()
     at = _unix(HIT)
-    assert _fields(embed) == {
-        "Why it fired": (
-            f"Trigger: Volume surge v1\n- Unusual volume: 2.1M shares by <t:{at}:t> vs a normal 340.0K"
+    assert header["content"] == "**ABCD** volume at 6.2x normal for this time of day"
+    assert panel["accent_color"] == 0xD28E05
+    assert panel["components"][0]["content"] == (
+        "**ABCD** · Example Industries\n$20.14, +0.4% from the previous close\n"
+        "Next earnings: Feb 4, 2027, estimated"
+    )
+    assert note["content"].split("\n") == [
+        "**Volume is 6.2x normal for this time of day; the price has barely moved.**",
+        f"**Activity:** 2.1M shares by <t:{at}:t>, 6.2x its normal 340.0K by then",
+        "**Price response:** +0.4% from the previous close, 0.1x its typical daily move of 3.0%",
+        "**Track record:** Volume only: Not measured yet for this Trigger version.",
+    ]
+    assert [row["label"] for row in rows["items"]] == VOLUME_ROWS
+    assert source["content"] == f"-# Price and volume as of <t:{at}:f> · alert #44"
+    assert marked_row_id(post) == 44
+
+
+def test_the_volume_rows_keep_every_figure_and_say_how_to_read_them():
+    rows = _rows(_volume_post(volume_figures(price_move=True)))
+
+    at = _unix(HIT)
+    assert rows["Activity"].startswith("2.1M shares, already above its usual full-day range\n")
+    assert "The usual full day is 900.0K to 1.8M shares." in rows["Activity"]
+    for said in (
+        "Price: $21.56, +7.1% today (SPY +0.2%)",
+        "Against SPY: +6.9%, 2.3x its typical daily move",
+        f"As of <t:{at}:f>",
+        "Session before (Thu Jul 2): +1.0%",
+    ):
+        assert said in rows["Price response"]
+    for said in (
+        "Volume surge v1",
+        f"- Unusual volume: 2.1M shares by <t:{at}:t> vs a normal 340.0K",
+        "- Price move: +6.9% against SPY, 2.3x its typical daily move",
+    ):
+        assert said in rows["Trigger criteria"]
+    assert rows["Trigger criteria"].startswith("Unusual volume and Price move fired\n")
+    for text in rows.values():
+        assert text.split("\n")[-1].startswith("-# ")
+
+
+@pytest.mark.parametrize(
+    ("figures", "said"),
+    [
+        (volume_figures(), "the price has barely moved"),
+        (volume_figures(change=0.045), "the price is up 4.5%"),
+        (volume_figures(price_move=True), "the price has made a notable move, up 7.1%"),
+        # A price move against a market that moved the other way.
+        (
+            volume_figures(price_move=True, change=-0.01, benchmark_change=0.06),
+            "the price has made a notable move against SPY, down 7.0%",
         ),
-        "Price": f"$20.14, +0.4% today (SPY +0.2%)\nAs of <t:{at}:f> (<t:{at}:R>)",
-        "Track record": "(volume only)\nNot measured yet for this Trigger version.",
-        "Next Catalyst": "Earnings on Feb 4, 2027, estimated",
-    }
-    assert embed.footer.text == "alert #44 | volume_surge v1"
-    _assert_within_discord_limits(embed)
+        (
+            volume_figures(change=None, move_multiple=None, price_missing="no_previous_close"),
+            "the price change could not be measured",
+        ),
+        (volume_figures(typical_move=None, move_multiple=None, price_missing="no_typical_move"), "the price is up 0.4%"),
+        (
+            volume_figures(benchmark_change=None, move_multiple=None, price_missing="no_benchmark_reading"),
+            "the price has barely moved",
+        ),
+    ],
+)
+def test_the_volume_conclusion_says_what_the_price_did(figures, said):
+    assert _note(_volume_post(figures))[0] == f"**Volume is 6.2x normal for this time of day; {said}.**"
+
+
+def test_the_volume_conclusion_says_a_three_month_high_and_a_move_that_came_first():
+    move = replace(VOLUME_FACTS.move, change_before=-0.09)
+    facts = replace(VOLUME_FACTS, move=move, volume=VolumeFacts(usual=Gap(Missing.SHORT_VOLUME_HISTORY), at_high=True))
+
+    post = _volume_post(facts=facts)
+
+    assert _note(post)[0] == (
+        "**Volume is at a three-month high; the price moved first, down 9.0% in the session before.**"
+    )
+    assert "Usual full day: unavailable, too little history" in _rows(post)["Activity"]
+
+
+def test_a_notable_move_the_session_before_is_still_said_on_a_price_move_against_spy():
+    facts = replace(VOLUME_FACTS, move=replace(VOLUME_FACTS.move, change_before=-0.09))
+    figures = volume_figures(price_move=True, change=-0.01, benchmark_change=0.06)
+
+    assert "the price moved first, down 9.0% in the session before" in _note(_volume_post(figures, facts=facts))[0]
+
+
+def test_a_price_that_could_not_be_compared_says_why():
+    post = _volume_post(volume_figures(benchmark_change=None, move_multiple=None, price_missing="no_benchmark_reading"))
+
+    assert "not compared with SPY: no SPY reading at that time" in _note(post)[2]
+    assert "Against SPY" not in _rows(post)["Price response"]
+
+
+def test_volume_facts_that_could_not_be_read_say_so():
+    post = _volume_post(facts=AlertFacts())
+
+    assert "Usual full day: unavailable, it could not be read" in _rows(post)["Activity"]
+    assert "Session before: unavailable, it could not be read" in _rows(post)["Price response"]
+
+
+def test_an_unavailable_earnings_date_is_a_fact_of_the_note():
+    alert = volume_alert()
+    payload = {**alert.payload, "next_earnings": GONE.model_dump(mode="json")}
+    post = render_post(PendingAlert(id=44, alert=alert.model_copy(update={"payload": payload})))
+
+    assert _note(post)[-1] == "**Earnings:** unavailable: quote vendor down"
+    assert "Next earnings unavailable: quote vendor down" in _text(post)
+
+
+def test_the_activity_row_holds_its_graph_and_the_post_sends_both():
+    main, today = PostImage("sessions.png", b"a", "five days"), PostImage("today.png", b"b", "today")
+
+    post = _volume_post(graph=main, activity_graph=today)
+
+    assert post.images == (main, today)
+    assert [row.graph for row in post.layout.rows] == [today, None, None, None]
 
 
 def _volume_record(kind: str = "volume_only", *, outcomes: int = 45, rest: int = 120) -> list[TrackRecord]:
@@ -610,103 +982,66 @@ def _volume_record(kind: str = "volume_only", *, outcomes: int = 45, rest: int =
     return [record.model_copy(update=update) for record in _track_record(outcomes)]
 
 
-@pytest.mark.parametrize(("price_move", "label"), [(False, "volume only"), (True, "volume with a price move")])
+@pytest.mark.parametrize(("price_move", "label"), [(False, "Volume only"), (True, "Volume with a price move")])
 def test_a_volume_alert_shows_the_track_record_of_its_kind_with_the_rest_of_the_day(price_move, label):
-    pending = _volume(volume_figures(price_move=price_move))
+    records = _volume_record("price_move" if price_move else "volume_only")
 
-    embed = render(pending, _volume_record("price_move" if price_move else "volume_only"))
+    post = _volume_post(volume_figures(price_move=price_move), records)
 
-    lines = _fields(embed)["Track record"].split("\n")
-    assert lines[0] == f"({label})"
-    assert re.fullmatch(r"\d+ cases, \d+ live \(the rest replayed from history\)", lines[1])
-    assert lines[2] == "Rest of that day: median +0.4% vs SPY, 55% beat it (120 cases)"
+    assert f"Track record: {label.lower()}" in _rows(post)
+    finding, kind, *lines = _record_row(post).split("\n")
+    assert finding == "25% moved 2x typical in 5 days, ordinary 7%" and kind == f"{label} cases"
+    assert re.fullmatch(r"\d+ cases, \d+ live \(the rest replayed from history\)", lines[0])
+    assert lines[1] == "Rest of that day: median +0.4% vs SPY, 55% beat it (120 cases)"
     table = lines[lines.index("```") + 1 : lines.index("```", lines.index("```") + 1)]
     assert table[0].split() == ["1d", "5d", "20d"] and max(len(row) for row in table) <= 30
-    _assert_within_discord_limits(embed)
-    assert not any(field.value.endswith("...") for field in embed.fields)
+    assert _note(post)[3].startswith(f"**Track record:** {label}: ")
 
 
 @pytest.mark.parametrize("rest", [0, 29])
 def test_a_volume_track_record_says_too_few_cases_below_thirty(rest):
-    text = _fields(render(_volume(), _volume_record(outcomes=29, rest=rest)))["Track record"]
+    text = _record_row(_volume_post(track_record=_volume_record(outcomes=29, rest=rest)))
 
+    assert text.startswith("Too few cases (29 Outcomes")
     assert f"Rest of that day: too few cases ({rest} cases, 30 needed)" in text
     assert "1d: too few cases (29 Outcomes, 30 needed)" in text and "```" not in text
 
 
+def _record_finding(post: Post) -> str:
+    return _record_row(post).split("\n")[0]
+
+
+@pytest.mark.parametrize(("price_move", "kind"), [(False, "volume_only"), (True, "price_move")])
+def test_a_volume_track_record_finding_is_no_longer_than_the_popularity_ones(price_move, kind):
+    every_case = {"share_at_2x": 1.0, "ordinary_share": 1.0}
+
+    def findings(shares: list[TrackRecord], thin: list[TrackRecord], shown) -> tuple[str, str]:
+        return tuple(
+            _record_finding(shown([r.model_copy(update=every_case) for r in records])) for records in (shares, thin)
+        )
+
+    popularity = findings(_track_record(), _track_record(outcomes=29), lambda r: render_post(_pending(), r))
+    volume = findings(
+        _volume_record(kind),
+        _volume_record(kind, outcomes=29),
+        lambda r: _volume_post(volume_figures(price_move=price_move), r),
+    )
+
+    longest = max(len(finding) for finding in popularity)
+    assert volume[0] == "100% moved 2x typical in 5 days, ordinary 100%"
+    assert volume[1].startswith("Too few cases (29 Outcomes")
+    assert all(len(finding) <= longest for finding in volume)
+
+
 def test_a_popularity_track_record_has_no_rest_of_day_line():
-    assert "Rest of that day" not in _fields(render(_pending(), _track_record()))["Track record"]
-
-
-def test_an_alert_with_a_price_move_says_how_far_and_against_spy():
-    embed = render(_volume(volume_figures(price_move=True)))
-
-    assert embed.description.endswith("while its price is up 7.1%.")
-    fields = _fields(embed)
-    assert fields["Why it fired"].endswith("\n- Price move: +6.9% against SPY, 2.3x its typical daily move")
-    assert fields["Track record"] == "(volume with a price move)\nNot measured yet for this Trigger version."
-
-
-@pytest.mark.parametrize(
-    ("overrides", "said"),
-    [
-        # Moved with the market: little against SPY, but the price itself is not.
-        ({"change": -0.052, "benchmark_change": -0.05, "move_multiple": 0.1}, "is down 5.2%"),
-        ({"move_multiple": None, "typical_move": None, "price_missing": "no_typical_move"}, "is up 0.4%"),
-        (
-            {"move_multiple": None, "typical_move": None, "change": 0.0, "price_missing": "no_typical_move"},
-            "is unchanged",
-        ),
-        ({"move_multiple": None, "change": None, "price_missing": "no_previous_close"}, "change is unknown"),
-    ],
-)
-def test_the_talking_point_says_only_what_was_measured(overrides, said):
-    embed = render(_volume(volume_figures(**overrides)))
-
-    assert embed.description.endswith(f"while its price {said}.")
-    if "price_missing" in overrides:
-        assert "- Price move: not checked, " in _fields(embed)["Why it fired"]
+    assert "Rest of that day" not in _record_row(render_post(_pending(), _track_record()))
 
 
 def test_a_volume_alert_never_advises():
     for price_move in (False, True):
-        text = _text(render(_volume(volume_figures(price_move=price_move)))).lower()
-        assert not re.search(r"\b(buy|sell|bullish|bearish|breakout)\b", text)
-
-
-def test_a_volume_reply_on_another_triggers_alert_says_which_trigger_and_why():
-    reply = _reply(first_of_trigger=True, new_rules=("unusual_volume",), figures=volume_figures())
-    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": "volume_surge"})})
-
-    embed = render(reply)
-
-    assert embed.title == "GME · Volume surge escalated"
-    assert embed.description.startswith("Volume surge also fired on GME today.\nGME has traded 6.2x")
-    assert "- Unusual volume: 2.1M shares by " in embed.description
-    assert "$20.14, +0.4% today (SPY +0.2%)" in embed.description
-
-
-def test_a_popularity_reply_on_another_triggers_alert_says_why():
-    figures = PopularityFigures(rank=12, mentions=150, rank_24h_ago=70, mentions_24h_ago=40)
-
-    embed = render(_reply(first_of_trigger=True, new_rules=("mention_surge", "rank_jump"), figures=figures))
-
-    assert embed.title == "GME · Popularity surge escalated"
-    assert embed.description.startswith(
-        "Popularity surge also fired on GME today.\n"
-        "- Mention surge: 150 mentions vs 40 a day ago\n- Rank jump: #70 to #12\n"
-    )
-
-
-def test_a_price_move_reply_within_volume_surge_gives_its_numbers():
-    figures = volume_figures(price_move=True)
-    reply = _reply(new_rules=("price_move",), figures=figures)
-    reply = reply.model_copy(update={"alert": reply.alert.model_copy(update={"trigger": "volume_surge"})})
-
-    description = render(reply).description
-
-    assert description.startswith("The price move rule also fired now; the Alert did not carry it.\n")
-    assert "- Price move: +6.9% against SPY, 2.3x its typical daily move" in description
+        text = _text(_volume_post(volume_figures(price_move=price_move))).lower()
+        for word in ("buy", "sell", "target", "should", "position", "unusual:", "because of"):
+            assert word not in text
 
 
 def _widest_row(value: str) -> int:

@@ -1,7 +1,15 @@
 from datetime import UTC, date, datetime, timedelta
 
-from rs_analysis.past_hits import NoMove, PastHit, announced_kinds, past_hits
-from rs_analysis.popularity import chart_data
+import pytest
+
+from rs_analysis.past_hits import (
+    AROUND_DAYS,
+    NoMove,
+    announced_kinds,
+    past_hits,
+    surge_case,
+)
+from rs_analysis.popularity import Normal
 from rs_domain import Announcement, Outcome, StoredDailyBar, TrackRecord
 
 DUE, NA = NoMove.DUE, NoMove.NOT_AVAILABLE
@@ -110,16 +118,6 @@ def test_a_later_runs_outcomes_do_not_reach_an_earlier_as_of_time():
     assert (found.day, found.moves) == (date(2026, 12, 7), (0.02, DUE, DUE))
 
 
-def test_the_chart_keeps_the_hits_in_its_range():
-    last = date(2026, 12, 21)
-    inside, outside = (
-        PastHit("popularity_surge", day, at(day), "", posted, False, ())
-        for day, posted in ((date(2026, 9, 21), True), (date(2026, 9, 20), False))
-    )
-
-    assert chart_data(last, {}, [], [], [inside, outside]).hits == (inside,)
-
-
 def test_a_hit_that_only_replied_is_a_case_of_its_own_timed_at_its_hit():
     # 09:00 ET on the 18th, posted after the open: timed at the hit it enters that day.
     hit = at(date(2026, 12, 18), 14, 0)
@@ -170,3 +168,23 @@ def test_a_measured_case_keeps_the_kind_of_its_outcomes():
     (found,) = hits([measured], [alert(date(2026, 12, 7), fired=("unusual_volume",))], trigger="volume_surge")
 
     assert found.kind == "price_move"
+
+
+def test_the_mentions_around_a_surge_are_multiples_of_its_normal_with_gaps_where_none_was_polled():
+    (hit,) = hits(announced=[alert(SESSIONS[0])])
+    highs = {hit.day - timedelta(days=AROUND_DAYS): 0, hit.day: 300, hit.day + timedelta(days=AROUND_DAYS): 90,
+             hit.day + timedelta(days=AROUND_DAYS + 1): 600}
+
+    case = surge_case(hit, highs, Normal(mentions=60, rank=85))
+
+    assert case.hit == hit and case.normal == 60
+    assert case.multiples == (0.0, *[None] * 6, 5.0, *[None] * 6, 1.5)
+
+
+@pytest.mark.parametrize("normal", [None, Normal(mentions=0, rank=500)])
+def test_a_surge_with_no_normal_has_no_multiple(normal):
+    (hit,) = hits(announced=[alert(SESSIONS[0])])
+
+    case = surge_case(hit, {hit.day: 300}, normal)
+
+    assert case.multiples == (None,) * (2 * AROUND_DAYS + 1)

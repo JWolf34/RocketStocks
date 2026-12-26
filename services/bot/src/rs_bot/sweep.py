@@ -9,8 +9,9 @@ using an attempt, and Ops is pinged once, and once more when there is one again.
 outage is not that: sends are tried, and fail, as below. Replies and Reports go to their
 Alert's thread whatever is chosen now.
 
-Per row: read track record, render, commit a sending mark (with an Alert's channel), send
-with the row id as the nonce, record the message id, commit. A crash inside the send-to-record gap leaves the
+Per row: read track record and an Alert's or reply's facts and graph, render, commit a sending
+mark (with an Alert's channel), send with the row id as the nonce, record the message id,
+commit. A crash inside the send-to-record gap leaves the
 row marked sending, so the next sweep looks the bot's own message for that row up in the
 stored channel's (an Alert's) or the thread's (a reply's) recent history before it sends
 anything: found means record it, not found means send, and a failed read means do not
@@ -25,6 +26,8 @@ is told once, unless Discord itself is already reported failing.
 Strict id-order posting is a normal-operation property, not a failure-mode
 guarantee: a skipped poison row posts after its younger siblings once it
 heals.
+
+A post whose images Discord refuses goes once more without them, in the same attempt.
 
 The Reports owed to Alerts' threads go last (`report_delivery`): every waiting Alert and
 reply is tried first, and a new wake drops the Report pass so the new Alert goes first.
@@ -41,21 +44,41 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.past_hits import hit_kind
+from rs_bot.alert_facts import AlertFacts, read_alert_facts, read_volume_facts
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
+from rs_bot.graphs import (
+    alert_sizes_graph,
+    popularity_graphs,
+    reply_graph,
+    volume_graphs,
+)
+from rs_bot.layout import PostImage
 from rs_bot.pings import GuildRoles, GuildUnavailable
-from rs_bot.render import render, render_generic
-from rs_bot.report import refused, report_unless_refused
+from rs_bot.render import Post, ReplyFacts, render, render_generic, render_reply
+from rs_bot.report import (
+    AttachFilesPing,
+    read_reply_facts,
+    refused,
+    report_unless_refused,
+    send_with_fallback,
+)
 from rs_bot.report_delivery import ReportDelivery, ReportSender
 from rs_bot.retry_gate import RetryGate
 from rs_bot.triggers import TRIGGER_LABELS
 from rs_domain import (
     ALERT_STALE_AFTER,
+    POPULARITY_SURGE,
+    VOLUME_SURGE,
     Alert,
     Clock,
     Delivery,
+    EscalationPayload,
+    PopularitySurgePayload,
     TrackRecord,
     TradingCalendar,
+    VolumeSurgeFigures,
+    VolumeSurgePayload,
     fired_rules,
 )
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
@@ -73,19 +96,17 @@ logger = logging.getLogger(__name__)
 
 class AlertSender(ReportSender, Protocol):
     """The Discord seam: tests fake this; the daemon backs it with the gateway client. An
-    Alert's channel is given with each call. Sends return the Discord message id (an Alert's `role_ids` are the roles it
-    pings; a reply pings nobody); a `find` returns the bot's own message
-    for a row sent at or after `since`, None when there is none, and raises when the
+    Alert's channel is given with each call. Sends return the Discord message id (an Alert's
+    `role_ids` are the roles it pings; a reply pings nobody); a `find` returns the bot's own
+    message for a row sent at or after `since`, None when there is none, and raises when the
     history cannot be read. `channel_problem` says why Alerts cannot post in a channel, None
     when they can, and raises when that cannot be told."""
 
     async def channel_problem(self, channel_id: int) -> str | None: ...
 
-    async def send_alert(
-        self, embed: discord.Embed, *, channel_id: int, nonce: int, role_ids: Sequence[int] = ()
-    ) -> int: ...
+    async def send_alert(self, post: Post, *, channel_id: int, nonce: int, role_ids: Sequence[int] = ()) -> int: ...
 
-    async def send_reply(self, thread_id: int, embed: discord.Embed, *, nonce: int) -> int: ...
+    async def send_reply(self, thread_id: int, post: Post, *, nonce: int) -> int: ...
 
     async def open_thread(self, message_id: int, name: str, *, channel_id: int) -> int: ...
 
@@ -113,6 +134,7 @@ class SweepWorker:
         self._sender = sender
         self._clock = clock
         self._health = health
+        self._calendar = calendar
         self._sweep_seconds = sweep_seconds
         self._max_attempts = max_attempts
         retry_gap = timedelta(seconds=sweep_seconds if retry_gap_seconds is None else retry_gap_seconds)
@@ -131,6 +153,7 @@ class SweepWorker:
         # "sweep on reconnect" is not a special case.
         self.wake = asyncio.Event()
         self._stopping = asyncio.Event()
+        self._attach_files = AttachFilesPing()
         self._reports = ReportDelivery(
             session_factory,
             sender,
@@ -142,6 +165,7 @@ class SweepWorker:
             wake=self.wake,
             stopping=self._stopping,
             calendar=calendar,
+            attach_files=self._attach_files,
         )
 
     def request_stop(self) -> None:
@@ -182,6 +206,81 @@ class SweepWorker:
                 await session.rollback()
                 cache[key] = ([], True)
         return cache[key]
+
+    async def _alert_parts(
+        self, alert: Alert, track_record: Sequence[TrackRecord]
+    ) -> tuple[AlertFacts | None, Sequence[PostImage | str | None], PostImage | str | None]:
+        """What an Alert shows beyond its payload, its graphs (the main one, its Activity row's
+        and its Price response row's) and its Track record row's graph. None of them for a
+        payload that does not parse, which the render handles."""
+        none = (None, (None, None, None), None)
+        popularity = volume = None
+        try:
+            if alert.trigger == POPULARITY_SURGE:
+                popularity = PopularitySurgePayload.model_validate(alert.payload)
+            elif alert.trigger == VOLUME_SURGE:
+                volume = VolumeSurgePayload.model_validate(alert.payload)
+        except ValueError:
+            return none
+        if popularity is not None:
+            return await asyncio.gather(
+                read_alert_facts(
+                    self._session_factory, alert.symbol, popularity, self._calendar, counters=self.counters
+                ),
+                popularity_graphs(
+                    self._session_factory,
+                    alert.symbol,
+                    popularity.polled_at,
+                    self._calendar,
+                    counters=self.counters,
+                ),
+                alert_sizes_graph(track_record, alert.symbol, popularity.polled_at, counters=self.counters),
+            )
+        if volume is not None:
+            figures = volume.figures
+            return await asyncio.gather(
+                read_volume_facts(
+                    self._session_factory, alert.symbol, figures, self._calendar, counters=self.counters
+                ),
+                volume_graphs(
+                    self._session_factory,
+                    alert.symbol,
+                    figures.polled_at,
+                    self._calendar,
+                    counters=self.counters,
+                ),
+                alert_sizes_graph(track_record, alert.symbol, figures.polled_at, counters=self.counters),
+            )
+        return none
+
+    async def _reply_parts(self, alert: Alert) -> tuple[ReplyFacts | None, PostImage | str | None]:
+        """What a reply shows beyond its payload, and its row's graph; neither for another
+        Trigger or a payload that does not parse, which the render handles."""
+        if alert.trigger not in TRIGGER_LABELS:
+            return None, None
+        try:
+            payload = EscalationPayload.model_validate(alert.payload)
+        except ValueError:
+            return None, None
+        return await asyncio.gather(
+            read_reply_facts(
+                self._session_factory,
+                alert.symbol,
+                payload.polled_at,
+                calendar=self._calendar,
+                # A Volume surge reply quotes the price it was judged on.
+                price=not isinstance(payload.figures, VolumeSurgeFigures),
+                counters=self.counters,
+            ),
+            reply_graph(
+                self._session_factory,
+                alert.trigger,
+                alert.symbol,
+                payload.polled_at,
+                self._calendar,
+                counters=self.counters,
+            ),
+        )
 
     async def sweep(self) -> None:
         """One drain pass over the cursor: every row still pending or sending, id
@@ -277,12 +376,6 @@ class SweepWorker:
             if channel_id is None:
                 return  # waits for a channel, using no attempt
 
-        track_record, track_record_failed = await self._track_record(session, item, track_record_cache)
-        if item.post_attempts + 1 >= self._max_attempts:
-            # Last try: the plain embed cannot be rejected for its shape.
-            embed = render_generic(item)
-        else:
-            embed = render(item, track_record, track_record_failed=track_record_failed)
         try:
             role_ids, missing_role = await self._role_pings(session, alert, channel_id)
         except GuildUnavailable:
@@ -290,8 +383,27 @@ class SweepWorker:
             self._retries.hold(item.id)
             logger.warning("server unknown to the gateway - alert id=%d waits to be pinged", item.id)
             return
+        track_record, track_record_failed = await self._track_record(session, item, track_record_cache)
+        if item.post_attempts + 1 >= self._max_attempts:
+            # Last try: the plain embed cannot be rejected for its shape.
+            post = render_generic(item)
+        elif alert.reply_to is not None:
+            reply_facts, row_graph = await self._reply_parts(alert)
+            post = render_reply(item, reply_facts, row_graph)
+        else:
+            facts, (graph, activity_graph, price_graph), record_graph = await self._alert_parts(alert, track_record)
+            post = render(
+                item,
+                track_record,
+                track_record_failed=track_record_failed,
+                facts=facts,
+                graph=graph,
+                activity_graph=activity_graph,
+                price_graph=price_graph,
+                record_graph=record_graph,
+            )
         try:
-            message_id = await self._post(session, repo, item, embed, parent, role_ids, channel_id)
+            message_id, refusal = await self._post(session, repo, item, post, parent, role_ids, channel_id)
         except Exception as exc:
             if alert.reply_to is None and channel_id is not None and await self._refused_by_channel(channel_id, exc):
                 await repo.mark_unsent(item.id)
@@ -303,6 +415,7 @@ class SweepWorker:
             return  # settled meanwhile; nothing was sent
         await self._health.report_ok(Source.DISCORD)
         await self._record_posted(session, repo, item, message_id, channel_id=channel_id)
+        await self._attach_files.after(refusal)
         if missing_role is not None:
             await notify_ops(
                 f"Alert #{item.id} {alert.symbol} {alert.trigger} posted without its role ping: "
@@ -395,13 +508,14 @@ class SweepWorker:
         session: AsyncSession,
         repo: AlertRepository,
         item: PendingAlert,
-        embed: discord.Embed,
+        post: Post,
         parent: AlertDelivery | None,
         role_ids: Sequence[int],
         channel_id: int | None,
-    ) -> int | None:
+    ) -> tuple[int | None, discord.HTTPException | None]:
         """Mark the row sending, commit the mark, then send (an Alert to `channel_id`, a reply
-        to its Alert's thread); returns the Discord message id."""
+        to its Alert's thread); returns the Discord message id and the refusal of its images,
+        when it went without them."""
         alert = item.alert
         thread_id = None
         if alert.reply_to is not None:
@@ -415,12 +529,16 @@ class SweepWorker:
                 await repo.set_thread(alert.reply_to, thread_id)
                 await session.commit()
         if not await repo.mark_sending(item.id, channel_id if thread_id is None else None):
-            return None
+            return None, None
         await session.commit()  # the evidence a crash between send and record leaves
-        if thread_id is None:
-            assert channel_id is not None  # an Alert waits until there is one
-            return await self._sender.send_alert(embed, channel_id=channel_id, nonce=item.id, role_ids=role_ids)
-        return await self._sender.send_reply(thread_id, embed, nonce=item.id)
+
+        async def send(shown: Post) -> int:
+            if thread_id is None:
+                assert channel_id is not None  # an Alert waits until there is one
+                return await self._sender.send_alert(shown, channel_id=channel_id, nonce=item.id, role_ids=role_ids)
+            return await self._sender.send_reply(thread_id, shown, nonce=item.id)
+
+        return await send_with_fallback(post, send, refusal_log=f"Discord refused the images of alert id={item.id}")
 
     async def _find(
         self, item: PendingAlert, parent: AlertDelivery | None, channel_id: int | None

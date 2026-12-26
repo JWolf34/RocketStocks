@@ -7,10 +7,12 @@ from types import SimpleNamespace
 
 import discord
 import pytest
+from discord.components import _component_factory
 
 from rs_bot.discord_sender import HISTORY_MARGIN, ChannelSender
+from rs_bot.layout import Layout, Row
 from rs_bot.pings import GuildUnavailable
-from rs_bot.render import Report, footer_marker, report_marker
+from rs_bot.render import Post, PostImage, footer_marker, report_marker
 from rs_bot.testing import refusal
 
 BOT_ID = 42
@@ -24,7 +26,7 @@ def _embed(row_id: int) -> discord.Embed:
 
 def _message(message_id: int, row_id: int | None, *, author: int = BOT_ID) -> SimpleNamespace:
     embeds = [] if row_id is None else [_embed(row_id)]
-    return SimpleNamespace(id=message_id, author=SimpleNamespace(id=author), embeds=embeds)
+    return SimpleNamespace(id=message_id, author=SimpleNamespace(id=author), embeds=embeds, components=[])
 
 
 class _Where:
@@ -103,11 +105,11 @@ async def test_an_alert_is_sent_to_the_channel_with_the_row_id_as_its_nonce():
     channel = _Channel()
     embed = _embed(7)
 
-    message_id = await _sender(channel).send_alert(embed, channel_id=CHANNEL_ID, nonce=7)
+    message_id = await _sender(channel).send_alert(Post(embed), channel_id=CHANNEL_ID, nonce=7)
 
     assert message_id == 901
     (sent,) = channel.sent
-    assert (sent["embed"], sent["nonce"], sent["content"]) == (embed, 7, None)
+    assert (sent["embed"], sent["nonce"], sent.get("content")) == (embed, 7, None)
     allowed = sent["allowed_mentions"]
     assert (allowed.everyone, allowed.users, allowed.roles) == (False, False, [])
     assert "view" not in sent  # an Alert has no button
@@ -116,7 +118,7 @@ async def test_an_alert_is_sent_to_the_channel_with_the_row_id_as_its_nonce():
 async def test_an_alert_names_its_roles_and_allows_exactly_those_mentions():
     channel = _Channel()
 
-    await _sender(channel).send_alert(_embed(7), channel_id=CHANNEL_ID, nonce=7, role_ids=[111, 222])
+    await _sender(channel).send_alert(Post(_embed(7)), channel_id=CHANNEL_ID, nonce=7, role_ids=[111, 222])
 
     (sent,) = channel.sent
     assert sent["content"] == "<@&111> <@&222>"
@@ -130,7 +132,7 @@ async def test_what_concerns_an_alerts_message_goes_to_the_channel_named_for_it(
     second = _Channel(channel_id=CHANNEL_ID + 1)
     sender = _sender(first, others=(second,))
 
-    await sender.send_alert(_embed(7), channel_id=second.id, nonce=7)
+    await sender.send_alert(Post(_embed(7)), channel_id=second.id, nonce=7)
     await sender.open_thread(321, "GME alert #7", channel_id=second.id)
 
     assert (len(first.sent), len(second.sent)) == (0, 1)
@@ -141,14 +143,14 @@ async def test_what_concerns_an_alerts_message_goes_to_the_channel_named_for_it(
 
 async def test_a_channel_that_is_not_a_text_channel_is_refused():
     with pytest.raises(TypeError):
-        await _sender(_Channel(), _Thread(555)).send_alert(_embed(7), channel_id=555, nonce=7)
+        await _sender(_Channel(), _Thread(555)).send_alert(Post(_embed(7)), channel_id=555, nonce=7)
 
 
 async def test_a_reply_is_sent_to_the_thread_with_the_nonce_and_no_mentions_allowed():
     thread = _Thread(555)
     embed = _embed(8)
 
-    await _sender(_Channel(), thread).send_reply(555, embed, nonce=8)
+    await _sender(_Channel(), thread).send_reply(555, Post(embed), nonce=8)
 
     (sent,) = thread.sent
     assert (sent["embed"], sent["nonce"]) == (embed, 8)
@@ -222,13 +224,14 @@ async def test_a_report_is_sent_to_the_thread_with_its_image_a_text_nonce_and_no
     thread = _Thread(555)
     embed = discord.Embed(title="x")
 
-    await _sender(_Channel(), thread).send_report(555, Report(embed, "GME", image=b"png"), alert_id=8)
+    await _sender(_Channel(), thread).send_report(
+        555, Post(embed, (PostImage("report.png", b"png", None),)), alert_id=8
+    )
 
     (sent,) = thread.sent
     assert (sent["embed"], sent["nonce"]) == (embed, "report-8")  # never equal to a row id
-    assert sent["file"].fp.read() == b"png"
-    (button,) = sent["view"].children
-    assert (button.label, button.custom_id) == ("Paper trade", "paper-trade:GME")
+    (file,) = sent["files"]
+    assert file.fp.read() == b"png"
     assert sent["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
 
 
@@ -237,6 +240,7 @@ async def test_a_report_and_a_reply_with_the_same_id_are_never_taken_for_each_ot
         id=1,
         author=SimpleNamespace(id=BOT_ID),
         embeds=[discord.Embed(title="x").set_footer(text=report_marker(8))],
+        components=[],
     )
     thread = _Thread(555, [report])
     sender = _sender(_Channel(), thread)
@@ -246,6 +250,35 @@ async def test_a_report_and_a_reply_with_the_same_id_are_never_taken_for_each_ot
 
     thread.planted = [_message(2, 8)]
     assert await sender.find_report(555, 8, SINCE) is None
+
+
+async def test_a_layout_post_is_found_by_its_marker_in_the_message_discord_holds():
+    layout = Layout("head", "panel", discord.Colour.blue(), "note", (Row("Activity", "f", "alert #9"),), ("as of",), "alert #7")
+    # As discord.py reads a message back: a component it does not know, the rows, is dropped.
+    read = [_component_factory(sent) for sent in Post(layout=layout).message()["view"].to_components()]
+    message = SimpleNamespace(
+        id=55, author=SimpleNamespace(id=BOT_ID), embeds=[], components=[c for c in read if c is not None]
+    )
+    channel = _Channel([message])
+
+    assert len(message.components) == 4
+    assert await _sender(channel).find_alert(7, SINCE, channel_id=CHANNEL_ID) == 55
+    assert await _sender(channel).find_alert(9, SINCE, channel_id=CHANNEL_ID) is None
+
+
+async def test_a_report_in_the_new_layout_is_found_in_the_message_discord_holds():
+    layout = Layout(
+        "**GME** Report", "panel", discord.Colour.light_grey(), "note", (Row("Popularity", "f", "text"),),
+        ("Report as of now",), report_marker(8), paper_trade="GME",
+    )
+    read = [_component_factory(sent) for sent in Post(layout=layout).message()["view"].to_components()]
+    message = SimpleNamespace(
+        id=55, author=SimpleNamespace(id=BOT_ID), embeds=[], components=[c for c in read if c is not None]
+    )
+    sender = _sender(_Channel(), _Thread(555, [message]))
+
+    assert await sender.find_report(555, 8, SINCE) == 55
+    assert await sender.find_reply(555, 8, SINCE) is None
 
 
 # -- whether Alerts can post in a channel --------------------------------------------------

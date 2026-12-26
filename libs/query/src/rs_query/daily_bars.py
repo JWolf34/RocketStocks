@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rs_domain import StoredDailyBar, eastern_day
+from rs_domain import BENCHMARK, StoredDailyBar, eastern_day
 from rs_persistence import DailyBarRepository, DailyBarRow
 from rs_persistence.daily_bars import daily_bar_from_row
 
@@ -71,3 +71,14 @@ async def daily_bars_as_of(
     query = select(row).where(known, row.session_date >= (since or date.min))
     rows = await session.scalars(query.order_by(row.session_date))
     return tuple(daily_bar_from_row(found) for found in rows)
+
+
+async def bars_with_benchmark(
+    session: AsyncSession, symbol: str, as_of: datetime, *, lookback: timedelta
+) -> tuple[tuple[StoredDailyBar, ...], tuple[StoredDailyBar, ...]]:
+    """`symbol`'s bars and SPY's over the same span, as known at `as_of`; both empty when the
+    stock has none."""
+    stock = await daily_bars_as_of(session, symbol, as_of, lookback=lookback)
+    if not stock:
+        return (), ()
+    return stock, await daily_bars_as_of(session, BENCHMARK, as_of, since=stock[0].session_date)

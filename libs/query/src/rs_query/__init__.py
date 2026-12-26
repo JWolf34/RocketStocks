@@ -14,8 +14,18 @@ from rs_query.chains import (
     settled_open_interest,
     settled_open_interest_as_of,
 )
-from rs_query.daily_bars import DailyBars, daily_bars, daily_bars_as_of
-from rs_query.earnings import TickerEarnings, ticker_earnings
+from rs_query.daily_bars import (
+    DailyBars,
+    bars_with_benchmark,
+    daily_bars,
+    daily_bars_as_of,
+)
+from rs_query.earnings import (
+    TickerEarnings,
+    UpcomingEarnings,
+    ticker_earnings,
+    upcoming_earnings,
+)
 from rs_query.intraday import (
     GapReason,
     IntradayReadings,
@@ -58,7 +68,9 @@ __all__ = [
     "ReadingGap",
     "SettledOpenInterest",
     "TickerEarnings",
+    "UpcomingEarnings",
     "announcements",
+    "bars_with_benchmark",
     "chain",
     "daily_bars",
     "daily_bars_as_of",
@@ -86,4 +98,5 @@ __all__ = [
     "universe_header",
     "universe_listing",
     "universe_snapshot",
+    "upcoming_earnings",
 ]

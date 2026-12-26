@@ -315,9 +315,9 @@ Running `migrate` again covers a migration that needed the newer extension and f
 The bot needs these permissions, granted by its role in the server (and not denied in the Alert channel):
 
 - View Channels, Send Messages, Embed Links and Read Message History, to post Alerts and to check the channel before a resend.
-- Attach Files, for a Report's chart: in an Alert's thread, in a `/report` answer and when one is shared.
-  Without it a Report goes out as text alone, saying the chart is unavailable.
-  A thread Report also sends the operator one Ops ping per bot run; `/report` and Share only log it.
+- Attach Files, for an Alert's or a reply's graph, and for a Report's graph in an Alert's thread, in a `/report` answer and when one is shared.
+  Without it an Alert, reply or Report goes out without its graph, saying the graph is unavailable.
+  An Alert, reply or thread Report also sends the operator one Ops ping per bot run; `/report` and Share only log it.
 - Create Public Threads and Send Messages in Threads, for the thread under each Alert, its Report and its replies.
 - Manage Roles, so `/pings` can give and take the Alert roles on a member's behalf.
   The member needs no permission of their own.
@@ -328,7 +328,7 @@ It cannot manage the `@everyone` role, a role an integration owns, or any role a
 
 The Share button under a `/report` answer posts an ordinary message in the channel or thread where the command was run.
 There the bot needs View Channels, Send Messages (Send Messages in Threads in a thread) and Embed Links; without them the member is told it could not be shared.
-It needs Attach Files there too for the chart; without it the text is shared alone, saying the chart is unavailable.
+It needs Attach Files there too for the graph; without it the Report is shared without one, saying the graph is unavailable.
 
 Alerts ping by Trigger, so people opt in to what pings them:
 
@@ -550,14 +550,15 @@ Done when a real Popularity Alert posts and carries a Track record.
    psql -c "SELECT id, symbol, rule_version, alert_price, quote_time, triggered_at, delivery, message_id, thread_id, post_attempts FROM alerts WHERE trigger = 'popularity_surge' ORDER BY id DESC LIMIT 5"
    ```
 3. Confirm in Discord that the message reads well on a phone and was never edited:
-   a one-line talking point naming the mentions multiple and the rank move;
-   the reasons (the Trigger and the sub-rules that fired);
-   the price with its As-of time, as a timestamp in your own zone;
-   the Track record as a small table per horizon (1, 5 and 20 days), with its case count and how many are live, and "too few cases" for a horizon under 30 Outcomes (the shares and the median multiple show "few" when fewer than 30 of them have a move size, and a "no size" row counts those without one);
-   and the next Catalyst, an earnings date marked estimated when it is.
+   a header line naming the finding, which carries the role ping;
+   a panel with the company name, the price with its change and the next earnings date, marked estimated when it is;
+   a note with one bold conclusion and the facts Activity, Price response and Track record;
+   four rows that start closed, Activity, Price response, Track record and Trigger criteria, each stating its finding and, opened, ending with a line on how to read it;
+   and a small source line with the As-of times as timestamps in your own zone.
+   The Track record row holds a small table per horizon (1, 5 and 20 days), with its case count and how many are live, and "too few cases" for a horizon under 30 Outcomes (the shares and the median multiple show "few" when fewer than 30 of them have a move size, and a "no size" row counts those without one).
    A fact that could not be gathered shows as `unavailable:` with its reason.
    It sends no Ops ping of its own: one stock without a fact (an ETF has no earnings date) is not a source failing, and a failing source has its own ping ("Ops pings to expect").
-   The footer opens with `alert #<id>` and names the Trigger version.
+   The source line ends with `alert #<id>`, and the Trigger criteria row names the Trigger version.
    Volume does not appear: it moves to the Report.
 4. Confirm which Track record it showed:
    ```
@@ -1425,7 +1426,7 @@ Which pings to expect, by cause:
   The next-earnings date, which is estimated from EDGAR, is then missing from the Alert and labelled so.
 - `Nasdaq Trader is failing ...`, `Nasdaq options list is failing ...` and `Cboe is failing ...`: the Universe snapshot could not use the listing files, `options.txt` or the Cboe directory.
   See "The Universe snapshot" for what the night then uses.
-- `Discord is failing ...`: the bot's sends or history reads failed for a reason other than one Alert (a rejected embed is one Alert).
+- `Discord is failing ...`: the bot's sends or history reads failed for a reason other than one Alert (a rejected post is one Alert).
   An Alert refused by its channel, or a history the bot may not read, is not this: see the `Alert channel` and `may or may not have posted` pings.
   Undelivered Alerts stay queued and the sweep retries them; one older than an hour when Discord returns is recorded as stale and not posted.
 - `Volume surge ranking is failing ...`: hits could not be ranked, because fewer than 7 of the 30 days before them count, or no replayed day holds a hit.
@@ -1446,7 +1447,7 @@ Which pings to expect, by cause:
   The trade itself is filled.
   Check the bot's permissions in the paper trading channel (see "The paper trading channel").
 - `Paper trading: <stock> has been on hold since <day> ...`: see "Splits and holds".
-- `The bot may not attach files, so Reports post without their charts. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
+- `The bot may not attach files, so Alerts, replies and Reports post without their graphs. ...`: give the bot's role the Attach Files permission (see "Discord permissions and role pings").
 - The evening sweep or the morning pass failing for a reason that is not Schwab (`Ingest job evening_sweep is failing ...`, `Ingest job morning_open_interest is failing ...`).
   When the Outcomes stage is what failed, the stored Track record stays as it was until the next successful run.
   A few bar symbols failing fails the run without a ping of its own, because one stock never pings.

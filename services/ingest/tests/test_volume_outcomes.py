@@ -240,6 +240,11 @@ async def test_the_nightly_job_keeps_a_track_record_for_each_kind(session_factor
     # MOV: 23 to 22; POSTED: from 11:15, after its post, 22 to 21; both less SPY's +1%.
     assert (moved.rest_of_day_cases, moved.rest_of_day_share_beating) == (2, 0.0)
     assert moved.rest_of_day_median_excess == pytest.approx(((22 / 23 - 1.01) + (21 / 22 - 1.01)) / 2)
+    # Each kind stores the spreads behind its own shares.
+    for record in volume:
+        assert sum(record.case_sizes[4:]) == pytest.approx(record.share_at_2x)
+        assert sum(record.ordinary_sizes[4:]) == pytest.approx(record.ordinary_share)
+        assert sum(record.case_sizes) == pytest.approx(1) == sum(record.ordinary_sizes)
     # Popularity keeps its one Track record, with no rest of the day.
     popularity = [r for r in records if r.trigger == POPULARITY_SURGE]
     assert [(r.kind, r.horizon, r.rest_of_day_cases, r.rest_of_day_median_excess) for r in popularity] == [

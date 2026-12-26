@@ -247,6 +247,9 @@ async def test_the_track_record_summarises_the_outcomes_per_horizon(session_fact
         assert record.share_at_2x == (1.0 if horizon in (1, 5) else 0.0)
         # An ordinary +-1% day or window never reaches 2x typical.
         assert record.ordinary_share == 0.0
+        # The stored spreads say the same as the stored shares.
+        assert sum(record.case_sizes[4:]) == record.share_at_2x and sum(record.case_sizes) == 1.0
+        assert sum(record.ordinary_sizes[4:]) == 0.0 and sum(record.ordinary_sizes) == pytest.approx(1)
         assert record.computed_at == NOW
 
 

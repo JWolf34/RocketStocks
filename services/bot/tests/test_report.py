@@ -5,33 +5,62 @@ stand-in that records what Discord would be told.
 """
 
 import asyncio
+import bisect
 import logging
 import math
 import threading
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import discord
 import pytest
 from discord import app_commands
+from matplotlib.collections import LineCollection
 from matplotlib.dates import num2date
-from sqlalchemy import select
+from matplotlib.patches import Rectangle
+from sqlalchemy import func, select
 
 import rs_bot.chart
+import rs_bot.graphs
+import rs_bot.hits
+import rs_bot.layout
 import rs_bot.render
 import rs_bot.report
+from rs_analysis.options import StrikesGraph, StrikeVolume
+from rs_analysis.past_hits import AROUND_DAYS, NoMove, PastHit, SurgeCase
 from rs_analysis.popularity import CHART_DAYS
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
+from rs_bot.graphs import NO_SURGE_LISTED, SIZES_NOT_MEASURED
+from rs_bot.layout import (
+    GRAPH_FAILED,
+    GRAPH_REFUSED,
+    ROW_GRAPH_FAILED,
+    Layout,
+    OverLimit,
+    PostImage,
+    Row,
+    check_finished,
+    check_layout,
+)
 from rs_bot.pings import PingRoles
 from rs_bot.posting import PostingSettings
-from rs_bot.render import Report, render
+from rs_bot.render import Post, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.setup_show import SetupOverview
-from rs_bot.testing import FixedClock, volume_alert, volume_figures
+from rs_bot.testing import (
+    FixedClock,
+    check_message,
+    post_text,
+    row_texts,
+    sections,
+    volume_alert,
+    volume_figures,
+)
 from rs_bot.trade import TradeCommand
 from rs_domain import (
     POPULARITY_SURGE,
@@ -39,6 +68,8 @@ from rs_domain import (
     Alert,
     ChainFetchRecord,
     ChainPass,
+    EarningsOrigin,
+    EarningsTime,
     EscalationPayload,
     FactUnavailable,
     FetchStatus,
@@ -51,6 +82,7 @@ from rs_domain import (
     QuotedContract,
     ReadingOrigin,
     StoredDailyBar,
+    StoredEarnings,
     SurgeFacts,
     TrackRecord,
     UniverseCounts,
@@ -60,8 +92,10 @@ from rs_domain import (
 )
 from rs_persistence import (
     AlertRepository,
+    AlertRow,
     ChainRepository,
     DailyBarRepository,
+    EarningsSnapshotRepository,
     IntradayRepository,
     PendingAlert,
     PopularityRepository,
@@ -199,6 +233,7 @@ class Interaction:
         self.calls.append(("edit", kwargs))
 
     async def _send(self, content: str | None = None, **kwargs) -> "Message":
+        check_message(kwargs)
         self.calls.append(("send", {"content": content, **kwargs}))
         return self.message
 
@@ -225,10 +260,11 @@ class Channel:
 
     async def send(self, **kwargs) -> None:
         self.attempts.append(kwargs)
+        check_message(kwargs)
         await asyncio.sleep(0)  # so a second tap can arrive while the first is posting
         if self.fails:
             raise discord.DiscordServerError(SimpleNamespace(status=502, reason="Bad Gateway"), "")
-        if self.refuses or (self.refuses_files and "file" in kwargs):
+        if self.refuses or (self.refuses_files and "files" in kwargs):
             raise missing_permissions()
         self.posts.append(kwargs)
 
@@ -246,8 +282,30 @@ async def report(
     return sent
 
 
+def layout_of(sent: dict) -> Layout:
+    """The parts of the Report `/report` answered with."""
+    return sent["view"]._layout
+
+
+def shown(sent: dict) -> str:
+    """Everything the answer shows a reader, rows opened."""
+    return post_text(Post(layout=layout_of(sent)))
+
+
+def title(sent: dict) -> str:
+    return layout_of(sent).panel.split("\n")[0]
+
+
 def fields(sent: dict) -> dict[str, str]:
-    return {f.name: f.value for f in sent["embed"].fields}
+    return sections(layout_of(sent))
+
+
+def row(sent: dict, label: str) -> Row:
+    return next(r for r in layout_of(sent).rows if r.label == label)
+
+
+def note(sent: dict) -> list[str]:
+    return layout_of(sent).note.split("\n")
 
 
 def section(sent: dict, title: str) -> tuple[str, str]:
@@ -273,8 +331,8 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
 
     sent = await report(universe, "ABCD")
 
-    assert sent["embed"].title == "ABCD · Example Corp"
-    assert [f.name for f in sent["embed"].fields] == [
+    assert title(sent) == "**ABCD** · Example Corp"
+    assert list(fields(sent)) == [
         "Popularity",
         f"Price (closed Fri Dec 18 at ${closes[-1]:,.2f})",
         "Volume (Fri Dec 18)",
@@ -289,15 +347,16 @@ async def test_the_report_shows_the_stock_its_price_moves_and_its_volume(univers
     assert [row.split()[0] for row in table[3:5]] == ["5d", "20d"]
     assert max(len(row) for row in table) <= 30  # a phone's code block
     assert section(sent, "Volume")[1] == "18.4M shares, 3.1x its normal 5.9M" + NO_POLL
-    text = str(sent["embed"].to_dict())
+    text = shown(sent)
     assert "Unusual" not in text
-    assert sent["file"].fp.read().startswith(b"\x89PNG") and sent["embed"].image.url is None
+    assert sent["files"][0].fp.read().startswith(b"\x89PNG")
+    assert [r.label for r in layout_of(sent).rows] == ["Popularity", "Price and volume", "Options", "Past hits"]
 
 
 @pytest.mark.parametrize("typed", ["brk.b", " $BRK.B ", "BRK/B", "brk-b", "$brk/b"])
 async def test_the_ticker_is_normalised(universe, typed):
     sent = await report(universe, typed)
-    assert sent["embed"].title == "BRK.B · Sample Holdings"
+    assert title(sent) == "**BRK.B** · Sample Holdings"
 
 
 async def test_no_stored_universe_is_said_as_that(session_factory):
@@ -309,7 +368,7 @@ async def test_a_stock_outside_the_latest_universe_is_not_tracked(universe):
 
     for ticker in ("ZZZZ", "GONE"):
         sent = await report(universe, ticker)
-        assert (sent["content"], "embed" in sent) == (NOT_TRACKED, False)
+        assert (sent["content"], "view" in sent) == (NOT_TRACKED, False)
 
 
 async def test_a_stock_with_nothing_stored_says_so_in_every_section(universe):
@@ -388,9 +447,9 @@ async def test_nothing_newer_than_the_as_of_time_is_read(universe):
     built = await rs_bot.report.build_report(universe, "ABCD", NOW, counters=new_counters(), calendar=ExchangeCalendar())
     after = await report(universe, "ABCD", now=evening)
 
-    assert built.embed.title == "ABCD · Example Corp"
-    assert built.embed.fields[1].name == "Price (closed Fri Dec 18 at $10.00)"
-    assert "behind" not in built.embed.fields[1].value
+    assert built.layout.panel.split("\n")[0] == "**ABCD** · Example Corp"
+    name = "Price (closed Fri Dec 18 at $10.00)"
+    assert name in sections(built.layout) and "behind" not in sections(built.layout)[name]
     assert section(after, "Price")[0] == "Price (closed Mon Dec 21 at $20.00)"
 
 
@@ -483,7 +542,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
 
     assert command.guild_only and command.default_permissions is None
     assert command.parameters[0].autocomplete
-    assert interaction.calls[1][1]["embed"].title == "BRK.B · Sample Holdings"
+    assert title(interaction.calls[1][1]) == "**BRK.B** · Sample Holdings"
 
 
 async def test_popularity_is_the_latest_poll_against_the_stocks_normal(universe):
@@ -500,8 +559,8 @@ async def test_popularity_is_the_latest_poll_against_the_stocks_normal(universe)
 
     sent = await report(universe, "ABCD")
 
-    assert sent["embed"].fields[0].name == "Popularity"
-    assert sent["embed"].fields[0].value.split("\n") == [
+    assert next(iter(fields(sent))) == "Popularity"
+    assert fields(sent)["Popularity"].split("\n") == [
         f"As of {stamp(latest)}",
         "#12 with 340 mentions, 5.7x its normal 60",
         "Normal rank: #85",
@@ -552,18 +611,33 @@ async def test_too_few_polls_say_there_is_too_little_history(universe):
 def figures(monkeypatch) -> list:
     """The figures drawn, to read back the data they hold."""
     drawn = []
-    original = rs_bot.chart.chart_figure
+    original = rs_bot.chart.candle_figure
 
-    def keep(symbol, data):
+    def keep(symbol, graph):
         assert threading.current_thread() is not threading.main_thread()
-        drawn.append(original(symbol, data))
+        drawn.append(original(symbol, graph))
         return drawn[-1]
 
-    monkeypatch.setattr(rs_bot.chart, "chart_figure", keep)
+    monkeypatch.setattr(rs_bot.chart, "candle_figure", keep)
     return drawn
 
 
-async def test_the_chart_draws_three_months_of_mentions_above_the_closes(universe, figures):
+def candles(panel) -> dict[date, tuple[float, float, bool]]:
+    """Each candle's day: the bottom and top of its body, and whether it is hollow."""
+    return {
+        num2date(p.get_x() + p.get_width() / 2).date(): (
+            p.get_y(), p.get_y() + p.get_height(), p.get_facecolor()[3] == 0
+        )
+        for p in panel.patches
+        if isinstance(p, Rectangle) and not p.get_hatch()
+    }
+
+
+def heights(panel) -> dict[date, float]:
+    return {num2date(bar.get_center()[0]).date(): bar.get_height() for bar in panel.containers[0]}
+
+
+async def test_the_graph_draws_daily_candles_above_volume_and_mentions(universe, figures):
     today = NOW.date()
     await store_popularity(
         universe,
@@ -574,59 +648,191 @@ async def test_the_chart_draws_three_months_of_mentions_above_the_closes(univers
         [snapshot(polls(today, 1)[0], "ABCD", 9, 70), snapshot(NOW + timedelta(hours=1), "ABCD", 1, 9999)],
         [snapshot(polls(today - timedelta(days=CHART_DAYS), 1)[0], "ABCD", 1, 5555)],
     )
+    earlier = sessions(100, date(2026, 12, 15))
     await store_bars(
         universe,
-        series("ABCD", [10.0, 11.0], end=date(2026, 12, 17)),
+        [bar("ABCD", day, 10.0, 1_000) for day in earlier],
+        [
+            bar("ABCD", date(2026, 12, 16), 11.0, 2_000).model_copy(update={"open": 10.0, "high": 11.5, "low": 9.5}),
+            bar("ABCD", date(2026, 12, 17), 10.5, 3_000).model_copy(update={"open": 11.0, "high": 11.2, "low": 10.4}),
+        ],
         series("SPY", [100.0] * 100),
     )
 
     sent = await report(universe, "ABCD")
 
     [figure] = figures
-    mentions, price = figure.axes
-    assert mentions.get_shared_x_axes().joined(mentions, price)
-    assert mentions.get_position().y0 > price.get_position().y1
-    assert mentions.get_title(loc="left") == "ABCD mentions per day (hatched: no data)"
+    price, volume, mentions = figure.axes
+    assert price.get_shared_x_axes().joined(price, volume) and price.get_shared_x_axes().joined(price, mentions)
+    assert price.get_position().y0 > volume.get_position().y1 > volume.get_position().y0
+    assert volume.get_position().y0 > mentions.get_position().y1
+    assert price.get_title(loc="left") == "ABCD daily price"
+    first = today - timedelta(days=CHART_DAYS - 1)
+
+    drawn = candles(price)
+    assert min(drawn) >= first and max(drawn) == date(2026, 12, 17)
+    assert LAST not in drawn  # SPY traded and the stock has no bar
+    bottom, top, hollow = drawn[date(2026, 12, 16)]
+    assert (bottom, round(top, 6), hollow) == (10.0, 11.0, True)
+    bottom, top, hollow = drawn[date(2026, 12, 17)]
+    assert (bottom, round(top, 6), hollow) == (10.5, 11.0, False)
+
+    (line,) = [found for found in price.lines if found.get_label() == "20-day average"]
+    average = dict(zip((num2date(x).date() for x in line.get_xdata()), line.get_ydata(), strict=True))
+    assert min(average) >= first and average[date(2026, 12, 15)] == 10.0
+    assert average[date(2026, 12, 16)] == pytest.approx(10.05)
+    assert math.isnan(average[LAST])
+
+    traded = heights(volume)
+    assert (traded[date(2026, 12, 16)], traded[date(2026, 12, 17)]) == (2_000, 3_000)
+    assert LAST not in traded and min(traded) >= first
+
     days = [today - timedelta(days=n) for n in range(CHART_DAYS)][::-1]
-    bars = {num2date(bar.get_center()[0]).date(): bar.get_height() for bar in mentions.containers[0]}
-    assert bars == {date(2026, 12, 17): 80, date(2026, 12, 18): 0, today: 70}
+    said = heights(mentions)
+    assert said == {date(2026, 12, 17): 80, date(2026, 12, 18): 0, today: 70}
     hatched = {num2date(p.get_x() + p.get_width() / 2).date() for p in mentions.patches if p.get_hatch()}
-    assert hatched == set(days) - set(bars)
+    assert hatched == set(days) - set(said)
+    # The latest value of each panel is marked.
+    assert [panel.texts[-1].get_text() for panel in figure.axes] == ["$10.50 on Dec 17", "3.0K", "70"]
 
-    [line] = price.lines
-    closes = dict(zip((num2date(x).date() for x in line.get_xdata()), line.get_ydata(), strict=True))
-    assert min(closes) >= days[0] and max(closes) == LAST
-    assert (closes[date(2026, 12, 16)], closes[date(2026, 12, 17)]) == (10.0, 11.0)
-    assert math.isnan(closes[LAST])  # SPY traded and the stock has no bar
-
-    image = sent["file"].fp.read()
-    assert image.startswith(b"\x89PNG")
-    assert sent["embed"].description is None
+    assert sent["files"][0].fp.read().startswith(b"\x89PNG")
+    assert layout_of(sent).graph.description == (
+        "ABCD, three months to Mon Dec 21. Top: daily candles between $9.50 and $11.50, latest close $10.50 "
+        "on Thu Dec 17. Latest 20-day average: $10.07. Middle: daily volume, latest 3,000 shares. "
+        "Bottom: mentions per day, latest 70 on Mon Dec 21. Sessions without a bar: 1. Days with no data: 89."
+    )
 
 
-async def test_a_chart_that_cannot_be_drawn_leaves_the_text(universe, monkeypatch, caplog):
-    def broken(*args):
-        raise RuntimeError("planted")
+async def test_a_graph_of_a_wide_price_range_has_no_price_below_zero(universe, figures):
+    await store_bars(universe, series("ABCD", [1.0] * 29 + [20.0]), series("SPY", [100.0] * 30))
 
-    monkeypatch.setattr(rs_bot.render, "draw_chart", broken)
+    await report(universe, "ABCD")
+
+    [figure] = figures
+    bottom, top = figure.axes[0].get_ylim()
+    assert bottom == 0 and top > 20
+
+
+async def test_a_graph_holding_a_suspected_split_has_no_price(universe, figures):
+    await store_bars(
+        universe,
+        series("ABCD", [100.0] * 29 + [50.0], adjusted=False),
+        series("SPY", [100.0] * 30),
+    )
 
     sent = await report(universe, "ABCD")
 
-    assert "file" not in sent
-    assert sent["embed"].description == "The chart is unavailable."
+    [figure] = figures
+    price = figure.axes[0]
+    assert not price.patches and not price.lines and not price.collections
+    assert price.texts[-1].get_text() == "No price candles: the stored prices\nhold a suspected split"
+    assert "no price candles, the stored prices hold a suspected split" in layout_of(sent).graph.description
+
+
+async def test_a_graph_with_nothing_stored_says_what_is_missing(universe, figures):
+    await report(universe, "ABCD")
+
+    [figure] = figures
+    price, volume, mentions = figure.axes
+    assert price.texts[-1].get_text() == "No daily bars stored"
+    assert volume.texts[-1].get_text() == "No daily volume stored"
+    assert not [c for c in price.collections if isinstance(c, LineCollection)]
+    assert mentions.get_title(loc="left") == "Mentions per day (hatched: no data)"
+
+
+@pytest.mark.parametrize(("module", "broken"), [(rs_bot.graphs, "draw_candle_graph"), (rs_bot.graphs, "candle_graph")])
+async def test_a_graph_that_cannot_be_read_or_drawn_is_left_out(universe, monkeypatch, caplog, module, broken):
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(module, broken, fail)
+
+    sent = await report(universe, "ABCD")
+
+    assert [file.filename for file in sent["files"]] == ["recent.png", "change.png"]
+    assert layout_of(sent).graph == GRAPH_FAILED
     assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
-    assert "chart of the Report on ABCD" in caplog.text
+    assert "draw the graph of the Report on ABCD" in caplog.text
+
+
+def row_images(sent: dict) -> dict[str, PostImage]:
+    return {r.label: r.graph for r in layout_of(sent).rows if isinstance(r.graph, PostImage)}
+
+
+async def test_the_popularity_and_price_rows_each_hold_a_graph(universe):
+    await store_bars(universe, series("ABCD", rising(100, 0.01)), series("SPY", [100.0] * 100))
+
+    sent = await report(universe, "ABCD")
+
+    graphs = row_images(sent)
+    assert list(graphs) == ["Popularity", "Price and volume"]
+    assert [file.filename for file in sent["files"]] == ["report.png", "recent.png", "change.png"]
+    assert "no 15-minute readings are stored" in graphs["Popularity"].description
+    assert "SPY: latest +0.0%" in graphs["Price and volume"].description
+
+
+async def test_spys_own_report_draws_no_comparison_with_itself_and_says_so(universe):
+    await store_bars(universe, series("SPY", rising(100, 0.01)))
+
+    sent = await report(universe, "SPY")
+
+    said = row_images(sent)["Price and volume"].description
+    assert "SPY is the benchmark, so there is nothing to compare it with." in said
+    assert said.count("SPY: latest") == 1
+
+
+@pytest.mark.parametrize(
+    ("broken", "label"), [("draw_recent_graph", "Popularity"), ("draw_change_graph", "Price and volume")]
+)
+async def test_one_failed_row_graph_is_left_out_alone_and_counted(universe, monkeypatch, broken, label):
+    def fail(*args):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.graphs, broken, fail)
+    counters = new_counters()
+
+    sent = await report(universe, "ABCD", counters=counters)
+
+    assert row(sent, label).graph == ROW_GRAPH_FAILED
+    assert len(sent["files"]) == 2 and counters["report_part_failures_total"] == 1
+
+
+def a_report(*, graph: PostImage | None = None) -> Post:
+    """A finished Report with next to nothing in it."""
+    layout = Layout(
+        header="**ABCD** Report",
+        panel="**ABCD**",
+        colour=discord.Colour.light_grey(),
+        note="note",
+        rows=(Row("Popularity", "finding", "text"),),
+        as_of=("Report as of now",),
+        marker=None,
+        graph=graph,
+        paper_trade="ABCD",
+    )
+    return Post(layout=layout, images=layout.images)
 
 
 def test_a_report_with_an_image_sends_it_as_a_fresh_file_each_time():
-    finished = Report(discord.Embed(title="ABCD"), "ABCD", image=b"png bytes")
+    finished = a_report(graph=PostImage("report.png", b"png bytes", None))
 
     first, second = finished.message(), finished.message()
 
-    assert first["embed"] is finished.embed
-    assert first["file"] is not second["file"]
-    assert first["file"].fp.read() == second["file"].fp.read() == b"png bytes"
-    assert Report(discord.Embed(), "ABCD").message().keys() == {"embed", "view"}
+    assert first.keys() == {"view", "files"}
+    assert first["files"][0] is not second["files"][0]
+    assert first["files"][0].fp.read() == second["files"][0].fp.read() == b"png bytes"
+    assert a_report().message().keys() == {"view"}
+
+
+def test_a_post_sends_each_of_its_images_with_its_own_text_description():
+    images = (PostImage("one.png", b"one", "Mentions per day"), PostImage("two.png", b"two", "Price"))
+
+    files = Post(discord.Embed(), images).message()["files"]
+
+    assert [(file.filename, file.description, file.fp.read()) for file in files] == [
+        ("one.png", "Mentions per day", b"one"),
+        ("two.png", "Price", b"two"),
+    ]
 
 
 async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
@@ -638,29 +844,40 @@ async def uses(session_factory) -> list[tuple[int, datetime, bool]]:
 PAPER_TRADE = ("Paper trade", "paper-trade:ABCD")
 
 
-def buttons(view: discord.ui.View) -> list[tuple[str, str]]:
+def buttons(view: discord.ui.LayoutView) -> list[tuple[str, str]]:
     """Each button's label and, for Paper trade, the id that names its stock."""
-    return [(b.label, b.custom_id if b.label == "Paper trade" else "") for b in view.children]
+    return [
+        (b.label, b.custom_id if b.label == "Paper trade" else "")
+        for b in view.walk_children()
+        if isinstance(b, discord.ui.Button)
+    ]
 
 
-def assert_share_removed(tapped: Interaction) -> None:
-    """The one edit of the private answer took Share away and left Paper trade."""
+def parts(view: discord.ui.LayoutView) -> list[dict]:
+    """The post as sent, without its buttons."""
+    return [part for part in view.to_components() if part["type"] != discord.ComponentType.action_row.value]
+
+
+def assert_share_removed(tapped: Interaction, view: ShareView) -> None:
+    """The one edit of the private answer took Share away and left the Report and Paper trade."""
     ((what, kwargs),) = tapped.calls
-    assert (what, list(kwargs)) == ("edit", ["view"])
+    assert (what, sorted(kwargs)) == ("edit", ["attachments", "view"])
     assert buttons(kwargs["view"]) == [PAPER_TRADE]
+    assert parts(kwargs["view"]) == parts(view)
+    images = view._report.images
+    assert [file.filename for file in kwargs["attachments"]] == [image.filename for image in images]
 
 
 async def tap(view: ShareView, interaction: Interaction) -> None:
-    button = view.children[0]
-    assert button.label == "Share"
-    await button.callback(interaction)
+    assert view.share.label == "Share"
+    await view.share.callback(interaction)
 
 
 async def test_share_posts_the_same_report_where_the_command_was_run(universe, figures):
     await store_bars(universe, series("ABCD", [10.0] * 30), series("SPY", [100.0] * 30))
     sent = await report(universe, "ABCD")
-    image = sent["file"].fp.read()
-    sent["file"].close()  # as sending it does
+    image = sent["files"][0].fp.read()
+    sent["files"][0].close()  # as sending it does
     await store_bars(universe, [bar("ABCD", NOW.date(), 99.0, 1)])  # a rebuild would show this
     thread = Channel()
     tapped = Interaction(channel=thread)
@@ -668,34 +885,34 @@ async def test_share_posts_the_same_report_where_the_command_was_run(universe, f
     await tap(sent["view"], tapped)
 
     (post,) = thread.posts
-    assert post["embed"] is sent["embed"]
-    assert image.startswith(b"\x89PNG") and post["file"].fp.read() == image
-    assert len(figures) == 1  # the chart is not drawn again
+    assert post["content"] is None
+    top, *rest = parts(post["view"])
+    assert (top["content"], rest) == ("Shared by <@7>", parts(sent["view"]))
+    assert image.startswith(b"\x89PNG") and post["files"][0].fp.read() == image
+    assert len(figures) == 1  # the graph is not drawn again
     assert await uses(universe) == [(7, NOW, True)]
-    assert post["content"] == "Shared by <@7>"
     assert post["silent"] is True
     assert buttons(post["view"]) == [PAPER_TRADE]
     mentions = post["allowed_mentions"]
     assert (mentions.everyone, mentions.users, mentions.roles, mentions.replied_user) == (False,) * 4
-    assert_share_removed(tapped)
+    assert_share_removed(tapped, sent["view"])
     assert sent["view"].is_finished()
 
 
 async def test_share_posts_the_same_image(universe):
-    finished = Report(discord.Embed(title="ABCD"), "ABCD", image=b"png bytes")
-    view = ShareView(finished, ReportUses(universe))
+    view = ShareView(a_report(graph=PostImage("report.png", b"png bytes", None)), ReportUses(universe))
     view.use_id.set_result(None)
     tapped = Interaction()
 
     await tap(view, tapped)
 
-    assert tapped.channel.posts[0]["file"].fp.read() == b"png bytes"
+    assert tapped.channel.posts[0]["files"][0].fp.read() == b"png bytes"
 
 
-async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(universe, caplog):
+async def test_a_graph_discord_refuses_leaves_the_post_with_share_and_one_use(universe, caplog):
     class Refusing(Interaction):
         async def _send(self, content: str | None = None, **kwargs) -> Message:
-            if "file" in kwargs:
+            if "files" in kwargs:
                 raise missing_permissions()
             return await super()._send(content, **kwargs)
 
@@ -704,18 +921,18 @@ async def test_a_chart_discord_refuses_leaves_the_text_with_share_and_one_use(un
     await ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()).run(interaction, "ABCD")
 
     _, (_, sent) = interaction.calls  # the defer and one answer
-    assert "file" not in sent and sent["ephemeral"] is True
+    assert "files" not in sent and sent["ephemeral"] is True
     assert buttons(sent["view"]) == [("Share", ""), PAPER_TRADE]
-    assert sent["embed"].description == "The chart is unavailable."
+    assert layout_of(sent).graph == GRAPH_REFUSED
     assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
-    assert "could not attach the chart of the Report on ABCD" in caplog.text
+    assert "could not attach the graph of the Report on ABCD" in caplog.text
     assert await uses(universe) == [(7, NOW, False)]
 
     tapped = Interaction()
     await tap(sent["view"], tapped)
 
-    (post,) = tapped.channel.attempts  # the chart is not tried again
-    assert post["embed"] is sent["embed"] and "file" not in post
+    (post,) = tapped.channel.attempts  # the graph is not tried again
+    assert parts(post["view"])[1:] == parts(sent["view"]) and "files" not in post
     assert buttons(post["view"]) == [PAPER_TRADE]
     assert await uses(universe) == [(7, NOW, True)]
 
@@ -729,13 +946,15 @@ async def test_share_without_attach_files_posts_the_text_once(universe, caplog):
     await asyncio.gather(tap(sent["view"], first), tap(sent["view"], second))
 
     (post,) = channel.posts
-    assert "file" not in post
-    assert post["embed"].description == "The chart is unavailable."
-    assert post["embed"].to_dict()["fields"] == sent["embed"].to_dict()["fields"]
-    assert post["content"] == "Shared by <@7>" and post["silent"] is True
-    assert sent["embed"].description is None  # the private answer still has its chart
-    assert_share_removed(first)
-    assert "could not share a Report with its chart" in caplog.text
+    assert "files" not in post
+    text = post_text(Post(layout=layout_of(sent).without_images()))
+    assert GRAPH_REFUSED in text
+    assert [p["content"] for p in post["view"].to_components() if p["type"] == 10][0] == "Shared by <@7>"
+    assert GRAPH_REFUSED in [p.get("content") for p in post["view"].to_components()]
+    assert post["silent"] is True
+    assert layout_of(sent).images  # the private answer still has its graph
+    assert_share_removed(first, sent["view"])
+    assert "could not share a Report with its graph" in caplog.text
     assert "ABCD" not in caplog.text
     assert await uses(universe) == [(7, NOW, True)]
 
@@ -774,6 +993,7 @@ async def test_the_button_goes_away_before_discords_limit(universe):
     assert 10 * 60 < view.timeout < 15 * 60
     (edit,) = interaction.message.edits
     assert buttons(edit["view"]) == [PAPER_TRADE]
+    assert parts(edit["view"]) == parts(view)
 
 
 async def test_a_paper_trade_press_does_not_put_off_the_share_buttons_expiry(universe):
@@ -782,7 +1002,7 @@ async def test_a_paper_trade_press_does_not_put_off_the_share_buttons_expiry(uni
     def press(button: discord.ui.Button) -> SimpleNamespace:
         return SimpleNamespace(data={"custom_id": button.custom_id})
 
-    share, paper_trade = view.children
+    share, paper_trade = (item for item in view.walk_children() if isinstance(item, discord.ui.Button))
     assert await view.interaction_check(press(share)) is True
     assert await view.interaction_check(press(paper_trade)) is False
 
@@ -831,7 +1051,7 @@ async def test_a_use_that_cannot_be_recorded_still_shows_and_shares(universe, mo
     tapped = Interaction()
     await tap(sent["view"], tapped)
 
-    assert sent["embed"].title == "ABCD · Example Corp"
+    assert title(sent) == "**ABCD** · Example Corp"
     assert len(tapped.channel.posts) == 1
     assert "could not record a use of /report" in caplog.text
     assert "ABCD" not in caplog.text
@@ -848,7 +1068,7 @@ async def test_a_share_that_cannot_be_recorded_is_still_posted(universe, monkeyp
     await tap(sent["view"], tapped)
 
     assert len(tapped.channel.posts) == 1
-    assert_share_removed(tapped)
+    assert_share_removed(tapped, sent["view"])
     assert "could not record that a Report was shared" in caplog.text
     assert await uses(universe) == [(7, NOW, False)]
 
@@ -864,6 +1084,9 @@ async def test_a_share_discord_refuses_is_said_privately_and_logged_without_the_
     assert "could not share a Report" in caplog.text
     assert "ABCD" not in caplog.text
     assert await uses(universe) == [(7, NOW, False)]
+
+
+SPREAD = (0.45, 0.20, 0.05, 0.05, 0.10, 0.05, 0.04, 0.03, 0.02, 0.0, 0.01)
 
 
 # -- past hits and the Track records ----------------------------------------------------------
@@ -1001,11 +1224,11 @@ def volume_hit(day: date, *excess: float, kind: str = "volume_only", symbol: str
     return [o.model_copy(update=update) for o in outcomes(day, *excess, symbol=symbol)]
 
 
-async def volume_measured(session_factory, *cases: list[Outcome], count: int = 40) -> None:
+async def volume_measured(session_factory, *cases: list[Outcome], count: int = 40, **figures) -> None:
     await measured(
         session_factory, *cases, trigger=VOLUME_SURGE, version="1", count=count, kinds=("volume_only", "price_move"),
         no_move_size=1, unpriced=1, rest_of_day_cases=count, rest_of_day_median_excess=-0.003,
-        rest_of_day_share_beating=0.45,
+        rest_of_day_share_beating=0.45, **figures,
     )
 
 
@@ -1035,7 +1258,7 @@ def track_record_names(sent: dict) -> list[str]:
     return [name for name in fields(sent) if name.startswith("Track record")]
 
 
-async def test_past_hits_of_both_triggers_are_one_list_newest_first(universe, figures):
+async def test_past_hits_of_both_triggers_are_one_list_newest_first(universe):
     await spy_bars(universe)
     await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
     await store_polls(universe, reading("SPY", eastern(date(2026, 6, 1), 11), 1.0, 1, 1.0))
@@ -1061,15 +1284,10 @@ async def test_past_hits_of_both_triggers_are_one_list_newest_first(universe, fi
     assert sorted((row[0], row[2].endswith("*")) for row in rows[2:4]) == [("P", True), ("V", False)]
     assert rows[4][:3] == ["V", "Oct", "5"]
     assert section(sent, "Past hits")[1].split("\n")[-2:] == [
-        "* posted as an Alert", "+ posted as a reply to another Alert",
+        "* posted as an Alert", "+ posted as a reply",
     ]
-    [figure] = figures
-    marks = {
-        collection.get_label(): sorted(num2date(x).date() for x, _ in collection.get_offsets())
-        for collection in figure.axes[0].collections
-    }
-    assert both in marks["hit posted as an Alert"] and both in marks["hit without an Alert"]
-    assert date(2026, 10, 5) in marks["hit without an Alert"]
+    assert row(sent, "Past hits").finding == "3 Popularity surge, 4 Volume surge"
+    assert note(sent)[-1] == "**Past hits:** 3 Popularity surge since March, 4 Volume surge since June"
 
 
 @pytest.mark.parametrize(("kinds", "expected"), [
@@ -1147,18 +1365,29 @@ async def test_the_report_with_both_triggers_and_every_section_fits_discord_and_
     for day in days:
         await posted(universe, day)
 
-    embed = (await report(universe, "ABCD"))["embed"]
+    sent = await report(universe, "ABCD")
 
-    assert [f.name if f.name.startswith("Track record") else f.name.split(" (")[0] for f in embed.fields] == [
-        "Popularity", "Price", "Volume", "Options", "Past hits", "Track record: Popularity surge",
+    assert [r.label for r in layout_of(sent).rows] == [
+        "Popularity", "Price and volume", "Options", "Past hits", "Track record: Popularity surge",
         "Track record: Volume surge (volume only)", "Track record: Volume surge (volume with a price move)",
     ]
-    assert len(embed) <= 6000
-    assert all(len(f.name) <= 256 and len(f.value) <= 1024 for f in embed.fields)
-    for field in embed.fields:
-        assert not field.value.endswith("...")
-        for table in field.value.split("```")[1::2]:
-            assert max(len(row) for row in table.split("\n")) <= 30
+    assert_fits(sent)
+
+
+def assert_fits(sent: dict) -> None:
+    """Inside Discord's limits as answered and as shared, and every table fits a phone."""
+    view = sent["view"]
+    check_message(sent)
+    for shown in (layout_of(sent), layout_of(sent).without_images()):
+        answered = shown.view(share=discord.ui.Button(label="Share"))
+        shared = shown.view(shared_by="Shared by <@9999999999999999999>")
+        for posted_as in (answered, shared):
+            check_layout(posted_as.to_components(), images=len(shown.images))
+    for r in layout_of(sent).rows:
+        assert not r.finding.endswith("...") and not r.label.endswith("...")
+        for table in r.text.split("```")[1::2]:
+            assert max(len(line) for line in table.split("\n")) <= 30
+    assert buttons(view) == [("Share", ""), PAPER_TRADE]
 
 
 async def test_report_ends_with_the_track_record_the_alert_shows(universe):
@@ -1177,31 +1406,11 @@ async def test_report_ends_with_the_track_record_the_alert_shows(universe):
             price_move=FactUnavailable(reason="x"), next_earnings=FactUnavailable(reason="x")
         ).model_dump(mode="json"),
     })
-    shown = render(PendingAlert(id=1, alert=alert), records)
-    assert sent["embed"].fields[-1].name == "Track record: Popularity surge"
-    assert sent["embed"].fields[-1].value == next(f.value for f in shown.fields if f.name == "Track record")
-
-
-async def test_every_past_hit_in_the_charts_range_is_marked(universe, figures):
-    await spy_bars(universe)
-    days = [date(2026, 11, d) for d in (2, 3, 4, 5, 6, 9)]
-    await measured(universe, outcomes(date(2026, 8, 3), 0.01), *[outcomes(day, 0.01) for day in days])
-    await posted(universe, days[0])
-
-    await report(universe, "ABCD")
-
-    [figure] = figures
-    marks = {
-        collection.get_label(): (
-            sorted(num2date(x).date() for x, _ in collection.get_offsets()),
-            len(collection.get_facecolor()) > 0 and collection.get_facecolor()[0][3] > 0,
-        )
-        for collection in figure.axes[0].collections
-    }
-    assert marks == {
-        "hit posted as an Alert": ([days[0]], True),
-        "hit without an Alert": (days[1:], False),
-    }
+    post = render(PendingAlert(id=1, alert=alert), records)
+    assert post.layout is not None
+    in_alert = row_texts(post.layout)["Track record"]
+    assert list(fields(sent))[-1] == "Track record: Popularity surge"
+    assert fields(sent)["Track record: Popularity surge"] == in_alert
 
 
 async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(universe):
@@ -1221,35 +1430,31 @@ async def test_the_report_with_every_section_filled_fits_discord_and_a_phone(uni
     for day in days:
         await posted(universe, day)
 
-    embed = (await report(universe, "ABCD"))["embed"]
+    sent = await report(universe, "ABCD")
 
-    assert [f.name.split(" (")[0] for f in embed.fields] == [
+    assert [name.split(" (")[0] for name in fields(sent)] == [
         "Popularity", "Price", "Volume", "Options", "Past hits", "Track record: Popularity surge",
     ]
-    assert len(embed) <= 6000
-    assert all(len(f.name) <= 256 and len(f.value) <= 1024 for f in embed.fields)
-    for field in embed.fields:
-        if "```" in field.value:
-            table = field.value.split("```")[1]
-            assert max(len(row) for row in table.split("\n")) <= 30
-            assert "..." not in field.value
+    assert_fits(sent)
 
 
 async def test_past_hits_that_cannot_be_read_say_so(universe, monkeypatch, caplog):
     def broken(*args, **kwargs):
         raise RuntimeError("planted")
 
-    monkeypatch.setattr(rs_bot.report, "past_hits", broken)
+    monkeypatch.setattr(rs_bot.hits, "past_hits", broken)
 
     sent = await report(universe, "ABCD")
 
     assert fields(sent)["Past hits"] == fields(sent)["Track record"] == "This section could not be read."
-    assert "file" in sent
+    assert row(sent, "Past hits").finding == row(sent, "Track record").finding == "Could not be read"
+    assert note(sent)[-1] == "**Past hits:** unavailable: could not be read"
+    assert "files" in sent
     assert "Past hits section of the Report on ABCD" in caplog.text
 
 
 @pytest.mark.parametrize("alerted", [True, False])
-async def test_spys_past_hits_say_they_are_not_measured(universe, figures, alerted):
+async def test_spys_past_hits_say_they_are_not_measured(universe, alerted):
     await store_bars(universe, series("SPY", [100.0] * 80))
     await store_popularity(universe, listing("OTHER", polls(date(2026, 3, 3), 1), rank=1, mentions=9))
     await measured(universe, outcomes(date(2026, 11, 3), 0.02))
@@ -1261,12 +1466,7 @@ async def test_spys_past_hits_say_they_are_not_measured(universe, figures, alert
 
     assert fields(sent)["Past hits"] == "SPY's hits are not measured, because moves are measured against SPY."
     assert ("Track record: Popularity surge" in fields(sent)) is alerted
-    [figure] = figures
-    marks = {
-        collection.get_label(): [num2date(x).date() for x, _ in collection.get_offsets()]
-        for collection in figure.axes[0].collections
-    }
-    assert marks == ({"hit posted as an Alert": [date(2026, 11, 12)]} if alerted else {})
+    assert row(sent, "Past hits").finding == "Not measured for SPY, the benchmark"
 
 
 async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_record(universe):
@@ -1281,8 +1481,9 @@ async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_re
 
 
 @pytest.mark.parametrize(("module", "broken"), [
-    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.report, "past_hits"),
-    (rs_bot.render, "draw_chart"),
+    (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.hits, "past_hits"),
+    (rs_bot.graphs, "draw_candle_graph"), (rs_bot.graphs, "draw_strikes_graph"),
+    (rs_bot.graphs, "draw_surges_graph"),
 ])
 async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, module, broken):
     def fail(*args, **kwargs):
@@ -1290,6 +1491,10 @@ async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypa
 
     monkeypatch.setattr(module, broken, fail)
     counters = new_counters()
+    # Something for the rows' graphs to draw.
+    await spy_bars(universe)
+    await store_chain(universe, LAST, chain_of_the_session())
+    await measured(universe, outcomes(date(2026, 11, 12), 0.01))
 
     await report(universe, "ABCD", counters=counters)
 
@@ -1461,7 +1666,7 @@ async def test_the_options_section_shows_the_latest_evening_chain(universe):
 
     sent = await report(universe, "ABCD")
 
-    names = [f.name for f in sent["embed"].fields]
+    names = list(fields(sent))
     assert names[names.index("Options (session of Fri Dec 18)") - 1].startswith("Volume")
     assert fields(sent)["Options (session of Fri Dec 18)"].split("\n") == [
         "Calls 12,400 · Puts 3,100 (80% calls)",
@@ -1671,12 +1876,11 @@ async def test_a_thread_report_has_the_options_section(universe):
     await store_chain(universe, SESSION, chain_of_the_session())
 
     built = await rs_bot.report.build_report(
-        universe, "ABCD", NOW, counters=new_counters(), at_alert=("Price at the Alert", "$25.00"),
-        calendar=ExchangeCalendar(),
+        universe, "ABCD", NOW, counters=new_counters(), thread=(1, volume_alert()), calendar=ExchangeCalendar(),
     )
 
-    assert [f.name.split(" (")[0] for f in built.embed.fields] == [
-        "Price at the Alert", "Popularity", "Price", "Volume", "Options", "Past hits",
+    assert [name.split(" (")[0] for name in sections(built.layout)] == [
+        "Popularity", "Price", "Volume", "Options", "Past hits",
     ]
 
 
@@ -1784,7 +1988,7 @@ async def test_mid_session_price_and_volume_each_gain_a_line(universe, synthetic
     # The daily table is as it was.
     assert section(sent, "Price")[0] == "Price (closed Fri Dec 18 at $20.00)"
     assert [row.split()[0] for row in price[2:5]] == ["1d", "5d", "20d"]
-    assert "Unusual" not in str(sent["embed"].to_dict())
+    assert "Unusual" not in shown(sent)
 
 
 @pytest.mark.parametrize(
@@ -1989,3 +2193,557 @@ async def test_spys_own_line_has_no_benchmark(universe):
     lines = await day_report(universe, mark, "SPY")
 
     assert lines["Price"] == f"Today (Mon Dec 21): $601.20, +0.2%, as of {clock_time(mark)}"
+
+
+# -- the panel, the note and the closed rows ----------------------------------------------------
+
+
+async def calendar_snapshot(session_factory, day: date, report_date: date, *, fetched_at: datetime = FETCHED) -> None:
+    listed = StoredEarnings(
+        snapshot_date=day, origin=EarningsOrigin.NIGHTLY, ticker="ABCD", report_date=report_date,
+        time_of_day=EarningsTime.AFTER_HOURS, fiscal_quarter=None, eps_forecast=None, estimate_count=None,
+        eps_actual=None, surprise_pct=None, fetched_at=fetched_at,
+    )
+    async with session_factory() as session:
+        await EarningsSnapshotRepository(session).insert_many([listed])
+        await session.commit()
+
+
+async def stock_of_note(session_factory, *, last_return: float = 0.06, volume: int = 18_400_000) -> None:
+    """ABCD with a year of bars, 14 days of 60 mentions and 340 at the latest poll."""
+    before = baseline_polls()
+    await store_bars(
+        session_factory,
+        series("ABCD", rising(261, last_return), volumes=[5_900_000] * 260 + [volume]),
+        series("SPY", [100.0] * 261),
+    )
+    await store_popularity(
+        session_factory,
+        listing("ABCD", before, rank=85, mentions=60),
+        listing("OTHER", before, rank=1, mentions=900),
+        [snapshot(NOW - timedelta(minutes=30), "ABCD", 12, 340)],
+    )
+
+
+async def test_the_panel_the_note_and_the_closed_rows_state_the_findings(universe):
+    await stock_of_note(universe)
+    await store_history(universe, [100] * 20)
+    await store_chain(universe, SESSION, [contract(EXPIRY, 25.0, "C", volume=150)])
+    close = rising(261, 0.06)[-1]
+
+    sent = await report(universe, "ABCD")
+
+    post = layout_of(sent)
+    assert post.header == "**ABCD** Report"
+    assert post.colour == discord.Colour.light_grey()
+    assert post.panel.split("\n") == [
+        "**ABCD** · Example Corp",
+        f"${close:,.2f} at the close of Fri Dec 18, +6.00% from the previous close",
+        "Next earnings unavailable: no earnings calendar is stored",
+    ]
+    assert note(sent) == [
+        "**Volume, mentions and the price move are 2x normal or more; the price is up 6.0% on Fri Dec 18.**",
+        f"**Price:** ${close:,.2f}, +6.0% on Fri Dec 18, 4.0x its typical daily move",
+        "**Options:** 150 contracts, 1.5x normal, on Fri Dec 18",
+        "**Popularity:** 340 mentions, rank #12, 5.7x normal",
+        "**Past hits:** no Popularity surge since December, no Volume surge data",
+    ]
+    assert [(r.label, r.finding) for r in post.rows] == [
+        ("Popularity", "#12 with 340 mentions, 5.7x normal"),
+        ("Price and volume", "+6.0% on Fri Dec 18, volume 3.1x normal"),
+        ("Options", "150 contracts, 1.5x normal"),
+        ("Past hits", "No Popularity surge, no Volume surge data"),
+    ]
+    assert all("\n-# " in r.text for r in post.rows)  # each says how to read it
+    assert post.as_of == (
+        f"Report as of <t:{int(NOW.timestamp())}:f>",
+        f"Popularity as of <t:{int((NOW - timedelta(minutes=30)).timestamp())}:f>",
+        "daily bars to Fri Dec 18",
+        "options of Fri Dec 18",
+    )
+    assert post.marker is None
+
+
+@pytest.mark.parametrize(
+    ("last_return", "volume", "conclusion"),
+    [
+        (-0.01, 5_900_000, "Mentions are 2x normal or more; the price is down 1.0% on Fri Dec 18"),
+        (0.01, 11_800_000, "Volume and mentions are 2x normal or more; the price is up 1.0% on Fri Dec 18"),
+    ],
+)
+async def test_the_conclusion_names_each_measure_at_twice_its_normal(universe, last_return, volume, conclusion):
+    await stock_of_note(universe, last_return=last_return, volume=volume)
+
+    assert note(await report(universe, "ABCD"))[0] == f"**{conclusion}.**"
+
+
+async def test_the_conclusion_says_when_no_measure_is_far_from_normal(universe):
+    before = baseline_polls()
+    await store_bars(universe, series("ABCD", rising(261, 0.01)), series("SPY", [100.0] * 261))
+    await store_popularity(universe, listing("ABCD", [*before, NOW], rank=85, mentions=60))
+    await store_universe(universe, {"ABCD": "Example Corp"}, day=date(2026, 12, 19), unoptionable=("ABCD",))
+
+    sent = await report(universe, "ABCD")
+
+    assert note(sent)[0] == "**No measure is 2x its normal or more; the price is up 1.0% on Fri Dec 18.**"
+    assert note(sent)[2] == "**Options:** No listed options."
+
+
+async def test_the_conclusion_does_not_claim_what_it_could_not_compare(universe):
+    assert note(await report(universe, "ABCD"))[0] == (
+        "**Nothing can be compared with its normal; the price change is unavailable.**"
+    )
+    await store_bars(universe, series("ABCD", rising(261, 0.01)), series("SPY", [100.0] * 261))
+
+    assert note(await report(universe, "ABCD"))[0] == (
+        "**No measure that could be compared is 2x its normal or more; the price is up 1.0% on Fri Dec 18.**"
+    )
+
+
+async def test_the_session_under_way_is_the_price_the_report_speaks_of(universe, synthetic_curve):
+    await store_bars(
+        universe,
+        series("ABCD", rising(261, 0.01), volumes=[2_000_000] * 261),
+        series("SPY", [600.0] * 261),
+    )
+    mark = eastern(NOW.date(), 12, 45)
+    last = rising(261, 0.01)[-1]
+    await store_polls(
+        universe, reading("ABCD", mark, last * 1.05, 7_440_000, last), reading("SPY", mark, 600.0, 1, 600.0)
+    )
+
+    sent = await day_answer(universe, mark + timedelta(minutes=5))
+
+    assert layout_of(sent).panel.split("\n")[1] == f"${last * 1.05:,.2f}, +5.00% from the previous close"
+    assert note(sent)[0] == (
+        "**Volume and the price move are 2x normal or more; the price is up 5.0% on Mon Dec 21.**"
+    )
+    assert note(sent)[1].endswith("+5.0% on Mon Dec 21, 3.4x its typical daily move")
+    assert row(sent, "Price and volume").finding == "+5.0% on Mon Dec 21, volume 6.2x normal"
+    assert f"price as of <t:{int(mark.timestamp())}:f>" in layout_of(sent).as_of
+
+
+@pytest.mark.parametrize(
+    ("snapshot_day", "report_date", "line"),
+    [
+        (LAST, date(2027, 2, 4), "Next earnings: Feb 4, 2027 (after the close)"),
+        (LAST, date(2026, 12, 1), "Next earnings unavailable: the stored earnings calendar lists none"),
+        (date(2026, 12, 15), date(2027, 2, 4), "Next earnings unavailable: the stored earnings calendar is out of date"),
+    ],
+)
+async def test_the_panel_shows_the_next_earnings_or_why_not(universe, snapshot_day, report_date, line):
+    await calendar_snapshot(universe, snapshot_day, report_date)
+
+    assert layout_of(await report(universe, "ABCD")).panel.split("\n")[2] == line
+
+
+async def test_an_earnings_calendar_fetched_after_the_as_of_time_is_not_read(universe):
+    await calendar_snapshot(universe, LAST, date(2027, 2, 4), fetched_at=NOW + timedelta(hours=1))
+
+    panel = layout_of(await report(universe, "ABCD")).panel
+
+    assert panel.endswith("Next earnings unavailable: no earnings calendar is stored")
+
+
+@pytest.mark.parametrize(
+    ("broken", "label", "kept"),
+    [
+        ("latest_popularity", "Popularity", "**Popularity:** unavailable: could not be read"),
+        ("price_reading", "Price and volume", "**Price:** unavailable: could not be read"),
+        ("volume_reading", "Price and volume", None),
+        ("optionable", "Options", "**Options:** unavailable: could not be read"),
+    ],
+)
+async def test_a_section_that_cannot_be_read_keeps_its_row(universe, monkeypatch, broken, label, kept):
+    await stock_of_note(universe)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.report, broken, fail)
+
+    sent = await report(universe, "ABCD")
+
+    assert [r.label for r in layout_of(sent).rows] == ["Popularity", "Price and volume", "Options", "Past hits"]
+    assert "could not be read" in row(sent, label).text.lower()
+    if kept:
+        assert kept in note(sent)
+    if broken == "volume_reading":
+        assert row(sent, label).finding == "+6.0% on Fri Dec 18, volume could not be read"
+    if broken == "price_reading":
+        assert row(sent, label).finding == "Price could not be read, volume 3.1x normal"
+
+
+def _how_lines_dropped(limited: Layout, untrimmed: Layout) -> int:
+    """How many rows of `limited` lack their how-to-read line, having checked that nothing else
+    differs from `untrimmed`, that the last rows gave theirs up first and that no more did than
+    the limits need."""
+    assert (limited.header, limited.panel, limited.note) == (untrimmed.header, untrimmed.panel, untrimmed.note)
+    dropped = []
+    for index, (got, full) in enumerate(zip(limited.rows, untrimmed.rows, strict=True)):
+        assert (got.label, got.finding) == (full.label, full.finding)
+        if got.text != full.text:
+            text, _, how = full.text.rpartition("\n")
+            assert got.text == text and how.startswith("-# ")
+            dropped.append(index)
+    assert dropped == list(range(len(limited.rows) - len(dropped), len(limited.rows)))
+    if dropped:
+        rows = list(limited.rows)
+        rows[dropped[0]] = untrimmed.rows[dropped[0]]
+        with pytest.raises(OverLimit):
+            check_finished(replace(limited, rows=tuple(rows)))
+    return len(dropped)
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["drawing", "graphs failing"])
+@pytest.mark.parametrize("spread", [None, SPREAD], ids=["not measured", "measured"])
+@pytest.mark.parametrize("unlisted", [False, True], ids=["surges listed", "surges older than those listed"])
+@pytest.mark.parametrize(
+    ("stale", "gone"),
+    [(False, False), (True, False), (False, True), (True, True)],
+    ids=["current", "stale reading", "no longer listed", "stale and no longer listed"],
+)
+async def test_the_longest_report_fits_one_post(
+    universe, synthetic_curve, monkeypatch, spread, broken, unlisted, stale, gone
+):
+    """Every section at its longest, both Triggers, every kind of Track record and every graph:
+    drawn or failing here, and refused in `assert_fits`, each answered and shared."""
+    await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
+    await store_universe(universe, {"ABCD": "A" * 200, "SPY": "Index Fund"})
+    before = baseline_polls()
+    await store_popularity(
+        universe,
+        listing("ABCD", before if gone else [*before, NOW], rank=85, mentions=99_999),
+        listing("OTHER", [NOW], rank=1, mentions=9),
+    )
+    await store_polls(universe, reading("ABCD", NOW, 1_234.5, 999_999_999, 1_000.0), reading("SPY", NOW, 1.0, 1, 1.0))
+    asked = NOW + timedelta(minutes=45) if stale else NOW
+    big = [
+        contract(far, strike, side, volume=999_999, open_interest=999_999, symbol="ABCD", non_standard=True,
+                 option_symbol=f"ABCD{side}{strike}")
+        for far, strike in ((date(2028, 1, 21), 1_234.5), (date(2028, 1, 21), 1_240.0))
+        for side in ("C", "P")
+    ]
+    await store_history(universe, [100] * 20)
+    await store_chain(universe, LAST, big)
+    days = sessions(8, date(2026, 11, 30))
+    # Popularity surges older than the hits the row lists leave it a line in place of its graph.
+    surge_days = sessions(8, date(2026, 10, 30)) if unlisted else days
+    await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in surge_days], count=99_999,
+                   no_move_size=999, unpriced=999, case_sizes=spread, ordinary_sizes=spread)
+    await volume_measured(
+        universe,
+        *[volume_hit(day, 0.99, -0.99, 12.5, kind=("volume_only", "price_move")[n % 2]) for n, day in enumerate(days)],
+        count=99_999, case_sizes=spread, ordinary_sizes=spread,
+    )
+    for day in surge_days:
+        await posted(universe, day)
+    # Replies among the hits listed add the table's second footnote.
+    async with universe() as session:
+        first = (await session.execute(select(func.min(AlertRow.id)))).scalar_one()
+    for day in days[-3:]:
+        await volume_message(universe, day, reply_to=first)
+
+    def fail(*args):
+        raise RuntimeError("planted graph fault")
+
+    if broken:
+        for name in (
+            "draw_candle_graph", "draw_recent_graph", "draw_change_graph", "draw_strikes_graph", "draw_surges_graph",
+            "draw_sizes_graph",
+        ):
+            monkeypatch.setattr(rs_bot.graphs, name, fail)
+
+    # Each Report as it stood before any how-to-read line was dropped.
+    untrimmed: list[Layout] = []
+    fitted = rs_bot.render._fitted
+    monkeypatch.setattr(rs_bot.render, "_fitted", lambda layout: fitted(untrimmed.append(layout) or layout))
+
+    sent = await report(universe, "ABCD", asked)
+
+    assert ("over 30 minutes old" in row(sent, "Price and volume").text) is stale
+    assert ("Not listed at the latest poll." in fields(sent)["Popularity"]) is gone
+    (before_fitting,) = untrimmed
+    dropped = _how_lines_dropped(layout_of(sent), before_fitting)
+    if not (stale or gone):
+        assert dropped == 0
+    assert len(layout_of(sent).rows) == 7
+    sizes = [f"sizes-{kind}.png" for kind in ("popularity_surge", "volume_surge-volume_only", "volume_surge-price_move")]
+    past_hits = [] if unlisted else ["past-hits.png"]
+    images = ["report.png", "recent.png", "change.png", "options.png", *past_hits, *(sizes if spread else [])]
+    assert [image.filename for image in layout_of(sent).images] == ([] if broken else images)
+    # Every graph of the post is there, drawn or as the line saying why not.
+    missing = [ROW_GRAPH_FAILED] * 3 + ([NO_SURGE_LISTED] if unlisted else [ROW_GRAPH_FAILED])
+    if broken:
+        assert layout_of(sent).graph == GRAPH_FAILED
+        assert [r.graph for r in layout_of(sent).rows] == missing + [ROW_GRAPH_FAILED if spread else SIZES_NOT_MEASURED] * 3
+    else:
+        assert all(r.graph is not None for r in layout_of(sent).rows)
+    assert_fits(sent)
+    # Too long in full, so the Track record rows are shorter; each still explains its own figures.
+    how = "-# vs SPY, x typical: medians. 2x+: share at 2x typical; ordinary: usual."
+    records = [r.text.split("\n") for r in before_fitting.rows if r.label.startswith("Track record")]
+    assert len(records) == 3
+    for lines in records:
+        assert lines[-1] == how
+        assert lines[0] == "99999 cases, 2 live"
+        # The counts of the two rows the table gives up, with what each means.
+        assert not [line for line in lines if line.startswith(("no size", "unpriced"))]
+    assert [lines[-2] for lines in records] == [
+        "1d/5d/20d: no size 999/999/999 (move unknown); unpriced 999/999/999 (no bar)",
+        *["1d/5d/20d: no size 1/1/1 (move unknown); unpriced 1/1/1 (no bar)"] * 2,
+    ]
+
+
+async def test_a_thread_report_over_the_limit_drops_its_last_how_to_read_line(universe, monkeypatch):
+    async def built() -> Layout:
+        post = await rs_bot.report.build_report(
+            universe, "ABCD", NOW, counters=new_counters(), thread=(1, volume_alert()), calendar=ExchangeCalendar(),
+        )
+        return post.layout
+
+    def takes(limit: int) -> bool:
+        monkeypatch.setattr(rs_bot.layout, "MAX_CHARACTERS", limit)
+        try:
+            check_finished(fits)
+        except OverLimit:
+            return False
+        return True
+
+    fits = await built()
+    assert all("\n-# " in r.text for r in fits.rows)
+    # One character fewer than the post needs.
+    needs = bisect.bisect_left(range(4_000), True, key=takes)
+    monkeypatch.setattr(rs_bot.layout, "MAX_CHARACTERS", needs - 1)
+
+    assert _how_lines_dropped(await built(), fits) == 1
+
+
+@pytest.mark.parametrize(
+    ("alert", "colour"),
+    [(volume_alert(), discord.Colour(0xD28E05)), (volume_alert().model_copy(update={"trigger": "popularity_surge"}), discord.Colour.blue())],
+)
+async def test_a_thread_reports_panel_is_its_triggers_colour(universe, alert, colour):
+    built = await rs_bot.report.build_report(
+        universe, "ABCD", NOW, counters=new_counters(), thread=(1, alert), calendar=ExchangeCalendar(),
+    )
+
+    assert built.layout.colour == colour
+
+
+# -- the rows' graphs --------------------------------------------------------------------------
+
+
+def drawn(monkeypatch, name: str) -> list:
+    """What each call of the drawing `name` was given, after the symbol."""
+    calls = []
+    draw = getattr(rs_bot.graphs, name)
+
+    def keep(symbol, *args):
+        calls.append(args)
+        return draw(symbol, *args)
+
+    monkeypatch.setattr(rs_bot.graphs, name, keep)
+    return calls
+
+
+async def test_the_options_row_shows_its_evening_chain_by_strike(universe, monkeypatch):
+    await store_chain(universe, sessions(2, LAST)[0], [contract(EXPIRY, 99.0, "C", volume=7)])
+    await store_chain(universe, SESSION, chain_of_the_session())
+    calls = drawn(monkeypatch, "draw_strikes_graph")
+
+    sent = await report(universe, "ABCD")
+
+    ((session, graph),) = calls
+    assert session == SESSION
+    assert [(s.strike, s.calls, s.puts) for s in graph.strikes] == [(20.0, 0, 1_100), (25.0, 4_200, 2_000),
+                                                                   (30.0, 8_200, 0)]
+    assert graph.price == 25.0
+    picture = row(sent, "Options").graph
+    assert isinstance(picture, PostImage) and picture.data.startswith(b"\x89PNG")
+    assert picture.description.startswith("ABCD contracts traded by strike, session of Fri Dec 18")
+    assert "Most calls: 8,200 at $30.00. Most puts: 2,000 at $25.00. Stock price: $25.00." in picture.description
+    assert_fits(sent)
+
+
+def test_the_strikes_figure_puts_calls_above_the_line_puts_below_and_marks_the_price():
+    graph = StrikesGraph((StrikeVolume(20.0, 0, 1_100), StrikeVolume(25.0, 4_200, 2_000)), price=26.0, outside=12)
+
+    (panel,) = rs_bot.chart.strikes_figure("ABCD", SESSION, graph).axes
+
+    assert panel.get_title(loc="left") == "ABCD contracts by strike, Fri Dec 18"
+    assert [bar.get_height() for bar in panel.patches] == [0, 4_200, -1_100, -2_000]
+    assert [line.get_xdata()[0] for line in panel.lines if line.get_linestyle() == "--"] == [26.0]
+    said = [text.get_text() for text in panel.texts]
+    assert said == ["Calls (up)", "Puts (down)\n12 at other strikes not shown", "price $26.00"]
+
+
+@pytest.mark.parametrize(
+    ("status", "contracts", "reason"),
+    [
+        (FetchStatus.FAILED, [], None),
+        (FetchStatus.EMPTY, [], None),
+        (None, [], None),
+        (None, [contract(EXPIRY, 25.0, "C")], "No graph: no contract traded."),
+    ],
+)
+async def test_an_options_row_with_nothing_to_draw_has_no_graph(universe, status, contracts, reason):
+    if status is not None or contracts:
+        await store_chain(universe, SESSION, contracts, status=status)
+
+    assert row(await report(universe, "ABCD"), "Options").graph == reason
+
+
+async def test_past_hits_draw_the_popularity_surges_the_row_lists(universe, monkeypatch):
+    await spy_bars(universe)
+    days = [date(2026, 10, 1), date(2026, 10, 5), date(2026, 11, 12)]
+    await measured(universe, *[outcomes(day, 0.01, 0.02, 0.03) for day in days])
+    await volume_message(universe, date(2026, 12, 1))
+    await posted(universe, date(2026, 12, 17))  # its later returns are due
+    await store_popularity(
+        universe,
+        listing("ABCD", [at for back in range(14, 0, -1) for at in polls(date(2026, 12, 17) - timedelta(back), 4)],
+                rank=85, mentions=60),
+        listing("ABCD", polls(date(2026, 12, 17), 1), rank=2, mentions=300),
+    )
+    calls = drawn(monkeypatch, "draw_surges_graph")
+
+    sent = await report(universe, "ABCD")
+
+    ((cases, as_of),) = calls
+    assert as_of == NOW.date()
+    listed = [date(*(2026, month, day)) for month, day in ((12, 17), (11, 12), (10, 5), (10, 1))]
+    assert [case.hit.day for case in cases] == listed  # not the Volume surge's
+    newest = cases[0]
+    assert newest.normal == 60
+    assert newest.multiples[AROUND_DAYS - 1 : AROUND_DAYS + 2] == (1.0, 5.0, None)
+    assert newest.hit.moves[1:] == (NoMove.DUE, NoMove.DUE)
+    assert cases[1].normal is None and set(cases[1].multiples) == {None}
+    picture = row(sent, "Past hits").graph
+    assert isinstance(picture, PostImage) and picture.data.startswith(b"\x89PNG")
+    assert "past hits of Popularity surge only" in picture.description
+    assert "Dec 17: 5.0x normal on the day; 1d n/a, 5d due, 20d due." in picture.description
+    assert "Nov 12: no normal to compare mentions with; 1d +1.0%, 5d +2.0%, 20d +3.0%." in picture.description
+    assert_fits(sent)
+
+
+def test_the_surges_figure_leaves_a_return_that_is_not_known_undrawn():
+    def case(day: date, moves: tuple, multiples: tuple, normal: int | None = 60) -> SurgeCase:
+        hit = PastHit(POPULARITY_SURGE, day, NOW, "", True, False, moves)
+        return SurgeCase(hit, normal, multiples)
+
+    around = [None] * AROUND_DAYS
+    newest = case(date(2026, 12, 17), (0.01, NoMove.DUE, NoMove.NOT_AVAILABLE), (*around, 5.0, *around))
+    older = case(date(2025, 11, 3), (-0.02, -0.04, -0.06), (*around, None, *around), normal=None)
+
+    figure = rs_bot.chart.surges_figure("ABCD", (newest, older), NOW.date())
+
+    mentions, after = figure.axes
+    assert mentions.get_title(loc="left") == "ABCD Popularity surges only"
+    assert [text.get_text() for text in figure.legends[0].get_texts()] == ["Dec 17", "Nov 3 2025"]
+    first, second = after.lines[:2]
+    assert first.get_ydata()[0] == 0.01 and all(math.isnan(value) for value in first.get_ydata()[1:])
+    assert list(second.get_ydata()) == [-0.02, -0.04, -0.06]
+    assert first.get_marker() != second.get_marker()
+    assert "due or n/a: not drawn" in [text.get_text() for text in after.texts]
+    assert "1.0" not in [text.get_text() for text in mentions.texts]
+    assert "5.0x Dec 17" in [text.get_text() for text in mentions.texts]
+    assert any("no normal: Nov 3 2025" in text.get_text() for text in mentions.texts)
+
+
+async def test_a_stock_with_no_past_popularity_surge_says_why_its_past_hits_have_no_graph(universe):
+    await spy_bars(universe)
+    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity hit."
+
+    await volume_message(universe, LAST)
+
+    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity hit."
+
+
+async def test_popularity_surges_older_than_the_hits_listed_are_not_drawn(universe):
+    await spy_bars(universe)
+    await posted(universe, date(2026, 11, 2))
+    for day in sessions(5):
+        await volume_message(universe, day)
+
+    sent = await report(universe, "ABCD")
+
+    assert row(sent, "Past hits").graph == "No graph: no listed Popularity surge."
+
+
+async def test_past_hits_with_nothing_yet_to_draw_have_no_graph(universe):
+    await spy_bars(universe)
+    await posted(universe, LAST)
+
+    sent = await report(universe, "ABCD")
+
+    assert row(sent, "Past hits").graph == "No graph: nothing to draw for past hits."
+
+
+async def test_a_thread_reports_graph_of_past_hits_leaves_its_own_alerts_hit_out(universe, monkeypatch):
+    await spy_bars(universe)
+    await measured(universe, outcomes(date(2026, 11, 3), 0.01, 0.02, 0.03))
+    await posted(universe, NOW.date())
+    calls = drawn(monkeypatch, "draw_surges_graph")
+
+    await rs_bot.report.build_report(
+        universe, "ABCD", NOW + timedelta(hours=1), counters=new_counters(), thread=(1, volume_alert()),
+        calendar=ExchangeCalendar(),
+    )
+
+    ((cases, _),) = calls
+    assert [case.hit.day for case in cases] == [date(2026, 11, 3)]
+
+
+def test_the_surges_figure_tells_a_normal_of_no_mentions_from_one_not_known():
+    none = (None,) * (2 * AROUND_DAYS + 1)
+    cases = tuple(
+        SurgeCase(PastHit(POPULARITY_SURGE, day, NOW, "", True, False, (0.01, 0.02, 0.03)), normal, none)
+        for day, normal in ((date(2026, 12, 17), 0), (date(2026, 11, 3), None))
+    )
+
+    mentions, _ = rs_bot.chart.surges_figure("ABCD", cases, NOW.date()).axes
+
+    assert [text.get_text() for text in mentions.texts] == [
+        "No multiple to draw\nno normal: Nov 3\nnot normally discussed: Dec 17"
+    ]
+
+
+# -- the Track record rows' graphs ----------------------------------------------------------------
+
+
+async def every_kind_measured(session_factory, **figures) -> None:
+    days = sessions(8, date(2026, 11, 30))
+    await measured(session_factory, *[outcomes(day, 0.99, -0.99, 12.5) for day in days], **figures)
+    await volume_measured(
+        session_factory,
+        *[volume_hit(day, 0.99, -0.99, 12.5, kind=("volume_only", "price_move")[n % 2]) for n, day in enumerate(days)],
+        **figures,
+    )
+    for day in days:
+        await posted(session_factory, day)
+
+
+def record_rows(sent: dict) -> list[Row]:
+    return [r for r in layout_of(sent).rows if r.label.startswith("Track record")]
+
+
+async def test_each_track_record_row_of_a_report_has_its_own_graph(universe):
+    await spy_bars(universe)
+    await every_kind_measured(universe, case_sizes=SPREAD, ordinary_sizes=SPREAD)
+
+    sent = await report(universe, "ABCD")
+
+    assert [r.graph.filename for r in record_rows(sent)] == [
+        "sizes-popularity_surge.png", "sizes-volume_surge-volume_only.png", "sizes-volume_surge-price_move.png",
+    ]
+    assert_fits(sent)
+
+
+async def test_a_report_row_not_yet_measured_says_so(universe):
+    await spy_bars(universe)
+    await every_kind_measured(universe)
+
+    sent = await report(universe, "ABCD")
+
+    assert [r.graph for r in record_rows(sent)] == [SIZES_NOT_MEASURED] * 3

@@ -19,8 +19,13 @@ import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import DISCORD_TIMEOUT_SECONDS
-from rs_bot.render import Report, alert_price_field, report_marker
-from rs_bot.report import build_report, report_unless_refused, send_with_fallback
+from rs_bot.render import Post
+from rs_bot.report import (
+    AttachFilesPing,
+    build_report,
+    report_unless_refused,
+    send_with_fallback,
+)
 from rs_bot.retry_gate import RetryGate
 from rs_domain import ALERT_STALE_AFTER, Clock, Delivery, TradingCalendar
 from rs_observability import HealthTracker, Source, notify_ops, unit_of_work
@@ -32,7 +37,7 @@ logger = logging.getLogger(__name__)
 class ReportSender(Protocol):
     """The Discord seam for Reports; `find_report` is as the Alert finds are."""
 
-    async def send_report(self, thread_id: int, report: Report, *, alert_id: int) -> int: ...
+    async def send_report(self, thread_id: int, post: Post, *, alert_id: int) -> int: ...
 
     async def find_report(self, thread_id: int, alert_id: int, since: datetime) -> int | None: ...
 
@@ -55,6 +60,7 @@ class ReportDelivery:
         wake: asyncio.Event,
         stopping: asyncio.Event,
         calendar: TradingCalendar,
+        attach_files: AttachFilesPing,
     ) -> None:
         self._session_factory = session_factory
         self._sender = sender
@@ -66,7 +72,7 @@ class ReportDelivery:
         self._wake = wake
         self._stopping = stopping
         self._calendar = calendar
-        self._attach_files_pinged = False
+        self._attach_files = attach_files
 
     async def deliver(self) -> None:
         """Try every waiting Report in Alert order, until a wake or a stop."""
@@ -121,8 +127,7 @@ class ReportDelivery:
                 item.alert.triggered_at,  # the Alert's poll: nothing newer is read, however late it is sent
                 counters=self._counters,
                 calendar=self._calendar,
-                at_alert=alert_price_field(item.alert),
-                footer=report_marker(item.alert_id),
+                thread=(item.alert_id, item.alert),
             )
         )
         async with self._session_factory() as session:
@@ -135,19 +140,12 @@ class ReportDelivery:
             send_with_fallback(
                 report,
                 lambda shown: self._send_once(thread_id, shown, item.alert_id),
-                refusal_log="Discord refused the chart of the thread Report",
+                refusal_log="Discord refused the graph of the thread Report",
             )
         )
         await self._health.report_ok(Source.DISCORD)
         await self._record(item, message_id)
-        # The text went where the image did not, so a 403 is the permission to attach.
-        if isinstance(refusal, discord.Forbidden) and not self._attach_files_pinged:
-            self._attach_files_pinged = True
-            await notify_ops(
-                "The bot may not attach files, so Reports post without their charts. "
-                "Give its role the Attach Files permission in the Alert channel.",
-                key="attach-files",
-            )
+        await self._attach_files.after(refusal)
 
     async def _preemptible[T](self, work: Coroutine[Any, Any, T]) -> T:
         """Run `work`, dropping it if a wake comes first, since an Alert may be waiting. A stop
@@ -171,9 +169,9 @@ class ReportDelivery:
         async with asyncio.timeout(DISCORD_TIMEOUT_SECONDS):
             return await self._sender.find_report(thread_id, alert_id, since)
 
-    async def _send_once(self, thread_id: int, report: Report, alert_id: int) -> int:
+    async def _send_once(self, thread_id: int, post: Post, alert_id: int) -> int:
         async with asyncio.timeout(DISCORD_TIMEOUT_SECONDS):
-            return await self._sender.send_report(thread_id, report, alert_id=alert_id)
+            return await self._sender.send_report(thread_id, post, alert_id=alert_id)
 
     async def _record(self, item: PendingReport, message_id: int, sent_at: datetime | None = None) -> None:
         try:

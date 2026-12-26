@@ -14,6 +14,7 @@ from rs_analysis.outcomes import (
     Status,
     align,
     measure_case,
+    size_distribution,
     split_factor,
     summarize,
 )
@@ -167,6 +168,9 @@ class TestMeasure:
         # Five-session windows: 246 of them. Of those holding either squeeze day, the ones holding
         # both net out near zero; the window starting at 96 holds only the +80% and the one at 101 only the -44%.
         assert five.measure.ordinary_share == pytest.approx(2 / 246)
+        for found in (one, five):
+            assert sum(found.ordinary_sizes) == pytest.approx(1)
+            assert sum(found.ordinary_sizes[4:]) == pytest.approx(found.measure.ordinary_share)
 
     def test_fewer_than_120_sessions_has_no_move_size(self):
         young = stock_from(with_entry_moves(alternating(), 0.06, 0.0), start=ENTRY - 100)
@@ -304,6 +308,7 @@ def result(horizon: int, excess: float, multiple: float | None, ordinary: float 
             benchmark_return=0.0, excess_return=excess, typical_move=None if multiple is None else 0.01,
             move_multiple=multiple, ordinary_share=None if multiple is None else ordinary,
         ),
+        None if multiple is None else (1 - ordinary, 0, 0, 0, ordinary, 0, 0, 0, 0, 0, 0),
     )
 
 
@@ -330,6 +335,16 @@ class TestSummarize:
         assert summary.median_multiple == pytest.approx(2.0)
         # Direction counts every Outcome, sized or not: median of -0.02, -0.01, 0.03, 0.50.
         assert summary.median_excess == pytest.approx(0.01)
+        # The spreads are of the same cases as the shares, a bin every half typical move.
+        assert summary.case_sizes == pytest.approx((0, 0, 1 / 3, 0, 1 / 3, 0, 1 / 3, 0, 0, 0, 0))
+        assert sum(summary.case_sizes[4:]) == pytest.approx(summary.share_at_2x)
+        assert sum(summary.ordinary_sizes[4:]) == pytest.approx(summary.ordinary_share)
+        assert sum(summary.ordinary_sizes) == pytest.approx(1)
+
+    def test_a_spread_holds_each_lower_edge_and_leaves_the_last_bin_open(self):
+        spread = size_distribution(np.array([0.0, 0.49, 0.5, 1.99, 2.0, 4.99, 5.0, 50.0]))
+
+        assert spread == (2 / 8, 1 / 8, 0, 1 / 8, 1 / 8, 0, 0, 0, 0, 1 / 8, 2 / 8)
 
     def test_nothing_measured_has_no_statistics(self):
         summary = summarize([HorizonResult(1, Status.NOT_MATURED)])
@@ -339,6 +354,7 @@ class TestSummarize:
         assert summary.ordinary_share is None
         assert summary.median_multiple is None
         assert summary.median_excess is None
+        assert summary.case_sizes is None and summary.ordinary_sizes is None
 
 
 @pytest.mark.parametrize(
