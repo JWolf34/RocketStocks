@@ -210,17 +210,18 @@ def render(
     facts: AlertFacts | None = None,
     graph: PostImage | str | None = None,
     activity_graph: PostImage | str | None = None,
+    price_graph: PostImage | str | None = None,
     record_graph: PostImage | str | None = None,
 ) -> Post:
     """`track_record` is the Trigger version's rows of the Alert's kind, one per horizon.
     `track_record_failed` says the read errored, so "none measured yet" is not claimed.
     `facts` is what an Alert shows beyond its payload, and `graph` its main graph or the line
-    saying why it is missing. `activity_graph` is the same for a Volume surge Alert's
-    Activity row, and `record_graph` for the Track record row."""
+    saying why it is missing. `activity_graph`, `price_graph` and `record_graph` are the same
+    for its Activity, Price response and Track record rows."""
     try:
         return _render_full(
             pending, track_record, track_record_failed, facts or AlertFacts(), graph, activity_graph,
-            record_graph,
+            price_graph, record_graph,
         )
     except Exception:
         logger.exception(
@@ -236,6 +237,7 @@ def _render_full(
     facts: AlertFacts,
     graph: PostImage | str | None,
     activity_graph: PostImage | str | None,
+    price_graph: PostImage | str | None,
     record_graph: PostImage | str | None,
 ) -> Post:
     alert = pending.alert
@@ -246,12 +248,12 @@ def _render_full(
     if alert.trigger == VOLUME_SURGE:
         volume = VolumeSurgePayload.model_validate(alert.payload)
         layout = _volume_layout(
-            pending, volume, track_record, track_record_failed, facts, activity_graph, record_graph
+            pending, volume, track_record, track_record_failed, facts, activity_graph, price_graph, record_graph
         )
     else:
         popularity = PopularitySurgePayload.model_validate(alert.payload)
         layout = _popularity_layout(
-            pending, popularity, track_record, track_record_failed, facts, record_graph
+            pending, popularity, track_record, track_record_failed, facts, activity_graph, price_graph, record_graph
         )
     return _layout_post(replace(layout, graph=graph), pending.id)
 
@@ -275,6 +277,8 @@ def _popularity_layout(
     track_record: Sequence[TrackRecord],
     track_record_failed: bool,
     facts: AlertFacts,
+    activity_graph: PostImage | str | None,
+    price_graph: PostImage | str | None,
     record_graph: PostImage | str | None,
 ) -> Layout:
     symbol = pending.alert.symbol
@@ -312,12 +316,14 @@ def _popularity_layout(
                 _activity_finding(payload, facts.mentions),
                 _activity_lines(payload, facts.mentions),
                 "Normal is the median reading of the 14 days before; the high compares each day's highest.",
+                activity_graph,
             ),
             _row(
                 "Price response",
                 _price_finding(change, size),
                 _price_lines(price, move, size, size_before),
                 "A typical daily move is how far the stock usually moves against SPY in a day.",
+                price_graph,
             ),
             _row(
                 "Track record",
@@ -570,6 +576,7 @@ def _volume_layout(
     track_record_failed: bool,
     facts: AlertFacts,
     activity_graph: PostImage | str | None,
+    price_graph: PostImage | str | None,
     record_graph: PostImage | str | None,
 ) -> Layout:
     symbol = pending.alert.symbol
@@ -614,6 +621,7 @@ def _volume_layout(
                 _price_finding(change, size),
                 _volume_price_lines(figures, typical, size, size_before, move),
                 "A typical daily move is how far the stock usually moves against SPY in a day.",
+                price_graph,
             ),
             _row(
                 "Track record",
@@ -923,7 +931,7 @@ _HOW_TRACK_RECORD = (
     "vs SPY: median excess return. 2x+: share of cases that moved 2x typical or more; ordinary: the "
     "same stocks' usual share. x typical: median multiple."
 )
-_HOW_TRACK_RECORD_BRIEF = "vs SPY, x typical: medians. 2x+: share moving 2x typical; ordinary: usual."
+_HOW_TRACK_RECORD_BRIEF = "vs SPY, x typical: medians. 2x+: share at 2x; ordinary: usual."
 # What explains a table's marks and counts, under each table that has them: as a line each, or
 # for a post short of room in fewer words.
 _NA_NOTE = ("n/a: not measurable (too little price history or missing bars).", "n/a: not measurable")
@@ -1128,18 +1136,20 @@ class ReportData:
     graph: PostImage | str
     # The Alert whose thread the Report goes into, with its id; None for `/report`.
     thread: tuple[int, Alert] | None = None
-    # Each a row's graph or the line saying why it is missing; None for a row with none, whose
-    # figures say why.
+    # The Popularity row's graph and the Price and volume row's.
+    popularity_graph: PostImage | str | None = None
+    price_graph: PostImage | str | None = None
+    # The same for the Options and Past hits rows; None for one with none, whose figures say why.
     options_graph: PostImage | str | None = None
     past_hits_graph: PostImage | str | None = None
 
 
 _COULD_NOT_READ = "Could not be read"
 _SECTION_UNREADABLE = "This section could not be read."
-_HOW_POPULARITY = "Normal: the median of the 14 days before."
-_HOW_PRICE = "vs SPY: less SPY's move. x typical: of its usual move. Normal volume: 60-session median."
+_HOW_POPULARITY = "Normal: median of the 14 days before."
+_HOW_PRICE = "vs SPY: less SPY's. x typical: of usual move. Normal volume: 60-session median."
 _HOW_OPTIONS = "Priced-in: the move option prices imply."
-_HOW_PAST_HITS = "What the stock did 1, 5 and 20 days after each hit."
+_HOW_PAST_HITS = "Moves 1, 5 and 20 days after each hit."
 
 
 def render_report(report: ReportData) -> Post:
@@ -1153,8 +1163,8 @@ def render_report(report: ReportData) -> Post:
         quoted = alert_price_line(thread[1])
         marker = report_marker(thread[0])
     rows = [
-        _popularity_row(report.popularity),
-        _price_volume_row(report.price, report.volume),
+        _popularity_row(report.popularity, report.popularity_graph),
+        _price_volume_row(report.price, report.volume, report.price_graph),
         replace(_options_row(report.options), graph=report.options_graph),
         replace(_past_hits_row(report.history, symbol, report.as_of), graph=report.past_hits_graph),
     ]
@@ -1389,9 +1399,9 @@ def _hits_of(section: HistorySection, trigger: str) -> str:
     return f"{total or 'no'} {TRIGGER_LABELS[trigger]}"
 
 
-def _popularity_row(section: PopularitySection | None) -> Row:
+def _popularity_row(section: PopularitySection | None, graph: PostImage | str | None) -> Row:
     if section is None:
-        return _row("Popularity", _COULD_NOT_READ, [_SECTION_UNREADABLE], _HOW_POPULARITY)
+        return _row("Popularity", _COULD_NOT_READ, [_SECTION_UNREADABLE], _HOW_POPULARITY, graph)
     latest, normal = section.latest, section.normal
     if latest is None:
         finding = "No Popularity is stored"
@@ -1402,10 +1412,12 @@ def _popularity_row(section: PopularitySection | None) -> Row:
         multiple = _times_normal(latest, normal)
         if multiple is not None:
             finding += f", {multiple:.1f}x normal"
-    return _row("Popularity", finding, [popularity_field(latest, normal)[1]], _HOW_POPULARITY)
+    return _row("Popularity", finding, [popularity_field(latest, normal)[1]], _HOW_POPULARITY, graph)
 
 
-def _price_volume_row(price: PriceSection | None, volume: VolumeSection | None) -> Row:
+def _price_volume_row(
+    price: PriceSection | None, volume: VolumeSection | None, graph: PostImage | str | None
+) -> Row:
     label = "Price and volume"
     if price is None:
         price_lines = f"Price: {_SECTION_UNREADABLE.lower()}"
@@ -1439,7 +1451,7 @@ def _price_volume_row(price: PriceSection | None, volume: VolumeSection | None) 
         else:
             traded = "volume multiple n/a" if multiple is None else f"volume {multiple:.1f}x normal"
         finding = f"{moved}, {traded}"
-    return _row(label, finding[0].upper() + finding[1:], [price_lines, volume_lines], _HOW_PRICE)
+    return _row(label, finding[0].upper() + finding[1:], [price_lines, volume_lines], _HOW_PRICE, graph)
 
 
 def _options_row(section: OptionsSection | None) -> Row:
@@ -1738,7 +1750,7 @@ def past_hits_field(
     if any(hit.posted for hit in shown):
         lines.append("* posted as an Alert")
     if any(hit.replied for hit in shown):
-        lines.append("+ posted as a reply to another Alert")
+        lines.append("+ posted as a reply")
     return f"Past hits (moves vs {BENCHMARK} after each)" if shown else "Past hits", "\n".join(lines)
 
 

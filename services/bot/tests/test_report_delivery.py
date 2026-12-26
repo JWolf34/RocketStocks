@@ -677,7 +677,8 @@ async def test_a_graph_that_cannot_be_drawn_leaves_the_post_and_its_marker(sessi
 
     assert worker.counters["report_part_failures_total"] == 1
     (report,) = fake.reports
-    assert (report.post.images, report.post.layout.graph) == ((), GRAPH_FAILED)
+    assert [image.filename for image in report.post.images] == ["recent.png", "change.png"]
+    assert report.post.layout.graph == GRAPH_FAILED
     assert _marker(report) == report_marker(alert_id)
     assert (await _row(session_factory, alert_id)).delivery == Delivery.POSTED
     assert notices == []

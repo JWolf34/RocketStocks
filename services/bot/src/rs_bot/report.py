@@ -10,6 +10,9 @@ Price and volume each add a line on the session under way, from the latest intra
 at or before the as-of time: from the first mark of a session until that session's daily bar
 is stored, and never on another day.
 
+The Popularity and the Price and volume rows each open on a graph, read and drawn like the
+main one, and each left out on its own.
+
 Every way of sending one goes through `send_with_fallback`, as an Alert does, so a refused
 image never costs the text.
 """
@@ -49,7 +52,14 @@ from rs_analysis.price import (
     volume_reading,
 )
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.graphs import options_graph, past_hits_graph, report_graph, sizes_graph
+from rs_bot.graphs import (
+    change_row_graph,
+    options_graph,
+    past_hits_graph,
+    recent_row_graph,
+    report_graph,
+    sizes_graph,
+)
 from rs_bot.hits import trigger_history
 from rs_bot.layout import PostImage
 from rs_bot.render import (
@@ -398,8 +408,12 @@ async def build_report(
     # A thread Report shows no Track record.
     records = () if history is None or thread is not None else history.records
     # Together, so the Report waits once for all its graphs.
-    graph, options_image, past_hits_image, record_graphs = await asyncio.gather(
+    graph, popularity_graph, price_graph, options_image, past_hits_image, record_graphs = await asyncio.gather(
         report_graph(session_factory, symbol, as_of, failed=lambda: failed("draw the graph")),
+        recent_row_graph(
+            session_factory, symbol, as_of, calendar, failed=lambda: failed("draw the Popularity graph")
+        ),
+        change_row_graph(session_factory, symbol, as_of, failed=lambda: failed("draw the price graph")),
         options_row_graph(),
         past_hits_row_graph(),
         asyncio.gather(
@@ -429,6 +443,8 @@ async def build_report(
             earnings=earnings or FactUnavailable(reason="it could not be read"),
             graph=graph,
             thread=thread,
+            popularity_graph=popularity_graph,
+            price_graph=price_graph,
             options_graph=options_image,
             past_hits_graph=past_hits_image,
         )

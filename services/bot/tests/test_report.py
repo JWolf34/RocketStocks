@@ -17,7 +17,7 @@ from discord import app_commands
 from matplotlib.collections import LineCollection
 from matplotlib.dates import num2date
 from matplotlib.patches import Rectangle
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 import rs_bot.chart
 import rs_bot.graphs
@@ -30,7 +30,7 @@ from rs_analysis.popularity import CHART_DAYS
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
-from rs_bot.graphs import SIZES_NOT_MEASURED
+from rs_bot.graphs import NO_SURGE_LISTED, SIZES_NOT_MEASURED
 from rs_bot.layout import (
     GRAPH_FAILED,
     GRAPH_REFUSED,
@@ -85,6 +85,7 @@ from rs_domain import (
 )
 from rs_persistence import (
     AlertRepository,
+    AlertRow,
     ChainRepository,
     DailyBarRepository,
     EarningsSnapshotRepository,
@@ -739,10 +740,52 @@ async def test_a_graph_that_cannot_be_read_or_drawn_is_left_out(universe, monkey
 
     sent = await report(universe, "ABCD")
 
-    assert "files" not in sent
+    assert [file.filename for file in sent["files"]] == ["recent.png", "change.png"]
     assert layout_of(sent).graph == GRAPH_FAILED
     assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
     assert "draw the graph of the Report on ABCD" in caplog.text
+
+
+def row_images(sent: dict) -> dict[str, PostImage]:
+    return {r.label: r.graph for r in layout_of(sent).rows if isinstance(r.graph, PostImage)}
+
+
+async def test_the_popularity_and_price_rows_each_hold_a_graph(universe):
+    await store_bars(universe, series("ABCD", rising(100, 0.01)), series("SPY", [100.0] * 100))
+
+    sent = await report(universe, "ABCD")
+
+    graphs = row_images(sent)
+    assert list(graphs) == ["Popularity", "Price and volume"]
+    assert [file.filename for file in sent["files"]] == ["report.png", "recent.png", "change.png"]
+    assert "no 15-minute readings are stored" in graphs["Popularity"].description
+    assert "SPY: latest +0.0%" in graphs["Price and volume"].description
+
+
+async def test_spys_own_report_draws_no_comparison_with_itself_and_says_so(universe):
+    await store_bars(universe, series("SPY", rising(100, 0.01)))
+
+    sent = await report(universe, "SPY")
+
+    said = row_images(sent)["Price and volume"].description
+    assert "SPY is the benchmark, so there is nothing to compare it with." in said
+    assert said.count("SPY: latest") == 1
+
+
+@pytest.mark.parametrize(
+    ("broken", "label"), [("draw_recent_graph", "Popularity"), ("draw_change_graph", "Price and volume")]
+)
+async def test_one_failed_row_graph_is_left_out_alone_and_counted(universe, monkeypatch, broken, label):
+    def fail(*args):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.graphs, broken, fail)
+    counters = new_counters()
+
+    sent = await report(universe, "ABCD", counters=counters)
+
+    assert row(sent, label).graph == ROW_GRAPH_FAILED
+    assert len(sent["files"]) == 2 and counters["report_part_failures_total"] == 1
 
 
 def a_report(*, graph: PostImage | None = None) -> Post:
@@ -1232,7 +1275,7 @@ async def test_past_hits_of_both_triggers_are_one_list_newest_first(universe):
     assert sorted((row[0], row[2].endswith("*")) for row in rows[2:4]) == [("P", True), ("V", False)]
     assert rows[4][:3] == ["V", "Oct", "5"]
     assert section(sent, "Past hits")[1].split("\n")[-2:] == [
-        "* posted as an Alert", "+ posted as a reply to another Alert",
+        "* posted as an Alert", "+ posted as a reply",
     ]
     assert row(sent, "Past hits").finding == "3 Popularity surge, 4 Volume surge"
     assert note(sent)[-1] == "**Past hits:** 3 Popularity surge since March, 4 Volume surge since June"
@@ -1327,8 +1370,10 @@ def assert_fits(sent: dict) -> None:
     view = sent["view"]
     check_message(sent)
     for shown in (layout_of(sent), layout_of(sent).without_images()):
+        answered = shown.view(share=discord.ui.Button(label="Share"))
         shared = shown.view(shared_by="Shared by <@9999999999999999999>")
-        check_layout(shared.to_components(), images=len(shown.images))
+        for posted_as in (answered, shared):
+            check_layout(posted_as.to_components(), images=len(shown.images))
     for r in layout_of(sent).rows:
         assert not r.finding.endswith("...") and not r.label.endswith("...")
         for table in r.text.split("```")[1::2]:
@@ -2320,17 +2365,12 @@ async def test_a_section_that_cannot_be_read_keeps_its_row(universe, monkeypatch
         assert row(sent, label).finding == "Price could not be read, volume 3.1x normal"
 
 
-@pytest.mark.parametrize(
-    ("spread", "broken"),
-    [
-        (None, ()),
-        (SPREAD, ()),
-        (SPREAD, ("draw_candle_graph", "draw_strikes_graph", "draw_surges_graph", "draw_sizes_graph")),
-    ],
-    ids=["not measured", "graphs", "graphs failing"],
-)
-async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monkeypatch, spread, broken):
-    """Every section at its longest, both Triggers and every kind of Track record."""
+@pytest.mark.parametrize("broken", [False, True], ids=["drawing", "graphs failing"])
+@pytest.mark.parametrize("spread", [None, SPREAD], ids=["not measured", "measured"])
+@pytest.mark.parametrize("unlisted", [False, True], ids=["surges listed", "surges older than those listed"])
+async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monkeypatch, spread, broken, unlisted):
+    """Every section at its longest, both Triggers, every kind of Track record and every graph:
+    drawn or failing here, and refused in `assert_fits`, each answered and shared."""
     await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
     await store_universe(universe, {"ABCD": "A" * 200, "SPY": "Index Fund"})
     before = baseline_polls()
@@ -2345,33 +2385,50 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monke
     await store_history(universe, [100] * 20)
     await store_chain(universe, LAST, big)
     days = sessions(8, date(2026, 11, 30))
-    await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in days], count=99_999, no_move_size=999,
-                   unpriced=999, case_sizes=spread, ordinary_sizes=spread)
+    # Popularity surges older than the hits the row lists leave it a line in place of its graph.
+    surge_days = sessions(8, date(2026, 10, 30)) if unlisted else days
+    await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in surge_days], count=99_999,
+                   no_move_size=999, unpriced=999, case_sizes=spread, ordinary_sizes=spread)
     await volume_measured(
         universe,
         *[volume_hit(day, 0.99, -0.99, 12.5, kind=("volume_only", "price_move")[n % 2]) for n, day in enumerate(days)],
         count=99_999, case_sizes=spread, ordinary_sizes=spread,
     )
-    for day in days:
+    for day in surge_days:
         await posted(universe, day)
+    # Replies among the hits listed add the table's second footnote.
+    async with universe() as session:
+        first = (await session.execute(select(func.min(AlertRow.id)))).scalar_one()
+    for day in days[-3:]:
+        await volume_message(universe, day, reply_to=first)
 
     def fail(*args):
         raise RuntimeError("planted graph fault")
 
-    for name in broken:
-        monkeypatch.setattr(rs_bot.graphs, name, fail)
+    if broken:
+        for name in (
+            "draw_candle_graph", "draw_recent_graph", "draw_change_graph", "draw_strikes_graph", "draw_surges_graph",
+            "draw_sizes_graph",
+        ):
+            monkeypatch.setattr(rs_bot.graphs, name, fail)
 
     sent = await report(universe, "ABCD")
 
     assert len(layout_of(sent).rows) == 7
     sizes = [f"sizes-{kind}.png" for kind in ("popularity_surge", "volume_surge-volume_only", "volume_surge-price_move")]
-    drawn_images = [] if broken else ["report.png", "options.png", "past-hits.png", *(sizes if spread else [])]
-    assert [image.filename for image in layout_of(sent).images] == drawn_images
-    if broken:  # Options, Past hits and the three Track record rows
-        assert [r.graph for r in layout_of(sent).rows[2:]] == [ROW_GRAPH_FAILED] * 5
+    past_hits = [] if unlisted else ["past-hits.png"]
+    images = ["report.png", "recent.png", "change.png", "options.png", *past_hits, *(sizes if spread else [])]
+    assert [image.filename for image in layout_of(sent).images] == ([] if broken else images)
+    # Every graph of the post is there, drawn or as the line saying why not.
+    missing = [ROW_GRAPH_FAILED] * 3 + ([NO_SURGE_LISTED] if unlisted else [ROW_GRAPH_FAILED])
+    if broken:
+        assert layout_of(sent).graph == GRAPH_FAILED
+        assert [r.graph for r in layout_of(sent).rows] == missing + [ROW_GRAPH_FAILED if spread else SIZES_NOT_MEASURED] * 3
+    else:
+        assert all(r.graph is not None for r in layout_of(sent).rows)
     assert_fits(sent)
     # Too long in full, so the Track record rows are shorter; each still explains its own figures.
-    how = "-# vs SPY, x typical: medians. 2x+: share moving 2x typical; ordinary: usual."
+    how = "-# vs SPY, x typical: medians. 2x+: share at 2x; ordinary: usual."
     records = [r.text.split("\n") for r in layout_of(sent).rows if r.label.startswith("Track record")]
     assert len(records) == 3
     for lines in records:
@@ -2534,7 +2591,7 @@ async def test_popularity_surges_older_than_the_hits_listed_are_not_drawn(univer
 
     sent = await report(universe, "ABCD")
 
-    assert row(sent, "Past hits").graph == "No graph: no Popularity surge among those listed."
+    assert row(sent, "Past hits").graph == "No graph: no listed Popularity surge."
 
 
 async def test_past_surges_with_nothing_yet_to_draw_have_no_graph(universe):
@@ -2543,7 +2600,7 @@ async def test_past_surges_with_nothing_yet_to_draw_have_no_graph(universe):
 
     sent = await report(universe, "ABCD")
 
-    assert row(sent, "Past hits").graph == "No graph: no multiple or return to draw for past surges."
+    assert row(sent, "Past hits").graph == "No graph: nothing to draw for past surges."
 
 
 async def test_a_thread_reports_graph_of_past_hits_leaves_its_own_alerts_hit_out(universe, monkeypatch):
