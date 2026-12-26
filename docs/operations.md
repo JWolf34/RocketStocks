@@ -33,7 +33,7 @@ Each procedure lists the exact commands and what to expect.
   `rs_run migrate "$(rs_image)" python -m <tool>` runs one in a throwaway container of the deployed version with the variables of the `migrate` container, among them the superuser DSN; `rs_run ingest` gives it ingest's (the Schwab credentials and ingest's database role).
   A file the tool reads goes in as a read-only mount, for example `-v ~/file:/data/file:ro` before the image.
   SQL snippets run through `psql`, and the `-X`, `-At` and heredoc uses pass extra flags to it.
-- On a development machine the same tools also run from the shared venv (`uv sync --all-packages`, then `.venv/bin/python -m ...`), with `.env`'s `RS_DB_URL`, the superuser DSN on `127.0.0.1:5498`, exported first (uncomment that line of `.env` if you copied it from `.env.example`, and do not source `.env`: it has unquoted spaces and CRLF line endings):
+- On a development machine the same tools also run from the shared venv (`uv sync --all-packages`, then `.venv/bin/python -m ...`), with `.env`'s `RS_DB_URL`, the superuser DSN on `127.0.0.1:5498`, exported first (if you copied `.env` from `.env.example`, uncomment that line and put your `RS_DB_PASSWORD` in it; do not source `.env`: it has unquoted spaces and CRLF line endings):
   ```
   export RS_DB_URL="$(grep '^RS_DB_URL=' .env | cut -d= -f2- | tr -d '\r')"
   ```
@@ -166,6 +166,7 @@ Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketS
 
 1. Pick a release made from the code the old stack runs, or newer.
    A release older than the database's schema fails in `migrate` with `Can't locate revision`, having changed nothing.
+   If the checkout's `.env` names an Alert channel and the release reads it from `/setup` instead, read "Upgrading to settings in `/setup`" now and follow it along the way.
 2. Copy `.env` out of the checkout, to the VM's home directory and to your own machine:
    ```
    cp .env ~/rocketstocks.env
@@ -184,7 +185,6 @@ Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketS
    Never add `-v` here: it deletes the database.
 5. Create the stack as in "First deploy", step 4, loading your copy of `.env`.
    `RS_DB_PASSWORD` must be the one the old stack used: the database keeps the password it was created with.
-   If that copy names an Alert channel, the old stack predates the settings in `/setup`: also follow "Upgrading to settings in `/setup`".
 6. Check that the data came along.
    Run the checks of "First deploy", step 5, then count again as in "Verify a restore":
    ```
@@ -236,13 +236,13 @@ The migrate gate also drops the `rs_mcp` and `rs_research` database roles that a
 This applies when the stack's variables name an Alert channel: the running release reads that channel, and whether Volume surge posts, from variables.
 The new release reads both from the database, where nothing is chosen yet, and imports no old value.
 
-Before step 1:
+Before you stop the services:
 
 - Note the Alert channel the stack's variables name, and give the bot there the permissions in "The Alert channel"; `add` refuses a channel where one is missing.
 - Note whether Volume surge posts, and whether it posts price moves only: the running release's `env.example` explains its two posting variables.
 - Keep a copy of the stack's variables while you may still roll back: an earlier release reads the old ones.
 
-In step 3, edit the variables before you click "Update the stack", so that one update does it all.
+Edit the variables as you deploy the new release, in step 3 before you click "Update the stack" (on the move to Portainer, in its step 5 before "Deploy the stack"), so that one deployment does it all.
 Set `RS_OPS_WEBHOOK_URL` and `RS_BOT_ADMIN_USER_ID` if they are not set.
 The old variables left in the stack do nothing; delete these, where present:
 
@@ -266,7 +266,7 @@ The old variables left in the stack do nothing; delete these, where present:
 
 Delete any other variable that the release's `env.example` does not list, too.
 
-After step 4, and **within an hour of upgrading**, as an administrator:
+Once the new services are up and checked, and **within an hour of upgrading**, as an administrator:
 
 1. Run `/setup channels add`, purpose "Alerts", and choose that channel.
    No Alert posts until you do: they wait, and one whose hit is over an hour old is recorded as stale and never posts.
@@ -278,6 +278,7 @@ After step 4, and **within an hour of upgrading**, as an administrator:
 
 Rolling back is deploying the earlier version, outside the same hours.
 If the two releases' compose files pin different `timescale/timescaledb` images, keep the newer `image:` line of `timescaledb` in the file you paste: an older image may not load a database whose extension was updated.
+If you deleted old variables when upgrading (see "Upgrading to settings in `/setup`") and the earlier release reads them, put them back from your copy before you click "Update the stack".
 
 **The schema did not change** between the two versions (the newer release's notes say so, and so does every release in between):
 
