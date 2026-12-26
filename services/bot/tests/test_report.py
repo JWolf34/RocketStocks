@@ -2428,7 +2428,7 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monke
         assert all(r.graph is not None for r in layout_of(sent).rows)
     assert_fits(sent)
     # Too long in full, so the Track record rows are shorter; each still explains its own figures.
-    how = "-# vs SPY, x typical: medians. 2x+: share at 2x; ordinary: usual."
+    how = "-# vs SPY, x typical: medians. 2x+: share at 2x typical; ordinary: usual."
     records = [r.text.split("\n") for r in layout_of(sent).rows if r.label.startswith("Track record")]
     assert len(records) == 3
     for lines in records:

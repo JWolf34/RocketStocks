@@ -931,7 +931,7 @@ _HOW_TRACK_RECORD = (
     "vs SPY: median excess return. 2x+: share of cases that moved 2x typical or more; ordinary: the "
     "same stocks' usual share. x typical: median multiple."
 )
-_HOW_TRACK_RECORD_BRIEF = "vs SPY, x typical: medians. 2x+: share at 2x; ordinary: usual."
+_HOW_TRACK_RECORD_BRIEF = "vs SPY, x typical: medians. 2x+: share at 2x typical; ordinary: usual."
 # What explains a table's marks and counts, under each table that has them: as a line each, or
 # for a post short of room in fewer words.
 _NA_NOTE = ("n/a: not measurable (too little price history or missing bars).", "n/a: not measurable")
@@ -1147,7 +1147,7 @@ class ReportData:
 _COULD_NOT_READ = "Could not be read"
 _SECTION_UNREADABLE = "This section could not be read."
 _HOW_POPULARITY = "Normal: median of the 14 days before."
-_HOW_PRICE = "vs SPY: less SPY's. x typical: of usual move. Normal volume: 60-session median."
+_HOW_PRICE = "vs SPY: less SPY's move. x typical: of usual move. Normal volume: 60-session median."
 _HOW_OPTIONS = "Priced-in: the move option prices imply."
 _HOW_PAST_HITS = "Moves 1, 5 and 20 days after each hit."
 

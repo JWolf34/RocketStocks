@@ -670,7 +670,7 @@ def strikes_figure(symbol: str, session: date, graph: StrikesGraph) -> Figure:
     reach = max(shown) - min(shown) or max(shown) * 0.1
     gap = min((high - low for low, high in zip(strikes, strikes[1:], strict=False)), default=reach / 10)
     # Never so thin that a phone loses it.
-    width = max(gap * 0.8, reach / 120)
+    width = max(gap * 0.8, min(reach / 120, gap))
     panel.bar(strikes, [s.calls for s in graph.strikes], width=width, color=_BARS)
     panel.bar(strikes, [-s.puts for s in graph.strikes], width=width, color=_LINE)
     top = max(max(s.calls, s.puts) for s in graph.strikes) * 1.6  # room for the words

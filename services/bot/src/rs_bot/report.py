@@ -10,8 +10,8 @@ Price and volume each add a line on the session under way, from the latest intra
 at or before the as-of time: from the first mark of a session until that session's daily bar
 is stored, and never on another day.
 
-The Popularity and the Price and volume rows each open on a graph, read and drawn like the
-main one, and each left out on its own.
+The rows can each open on a graph too, read and drawn like the main one, and each left out on
+its own.
 
 Every way of sending one goes through `send_with_fallback`, as an Alert does, so a refused
 image never costs the text.
