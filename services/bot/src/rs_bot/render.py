@@ -1296,7 +1296,7 @@ def render_report(report: ReportData) -> Post:
     if thread is None:
         layout = _with_track_records(layout, report.history)
     else:
-        check_finished(layout)
+        layout = _fitted(layout)
     post = Post(layout=layout, images=layout.images)
     if thread is not None and marked_report_id(post) != thread[0]:
         raise ValueError("the post's marker does not read back")
@@ -1310,9 +1310,24 @@ def _with_track_records(layout: Layout, history: HistorySection | None) -> Layou
     try:
         check_finished(full)
     except OverLimit:
-        full = replace(layout, rows=(*layout.rows, *_track_record_rows(history, brief=True)))
-        check_finished(full)
+        return _fitted(replace(layout, rows=(*layout.rows, *_track_record_rows(history, brief=True))))
     return full
+
+
+def _fitted(layout: Layout) -> Layout:
+    """A Report inside Discord's limits. One still over them drops the how-to-read lines of its
+    rows, the last row's first, only as many as it takes to fit. No figure is dropped."""
+    rows = list(layout.rows)
+    for index in reversed(range(len(rows))):
+        try:
+            check_finished(layout)
+            return layout
+        except OverLimit:
+            # `_row` closes each row's text with that line.
+            rows[index] = replace(rows[index], text=rows[index].text.rpartition("\n")[0])
+            layout = replace(layout, rows=tuple(rows))
+    check_finished(layout)
+    return layout
 
 
 def _trigger_colour(alert: Alert | None) -> discord.Colour:

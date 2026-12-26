@@ -61,6 +61,7 @@ As-of times
 - A Track record row graphs the sizes of the 5-day moves after past cases, in typical moves, against the same stocks' ordinary days.
   With too few cases, or before the nightly job has stored the spread, a line says why there is no graph.
 - A `/report` too long for one post says its Track record rows in fewer characters; each still explains its own table. No figure is dropped.
+- One exception to a line on how to read each row: a Report, in a thread or from `/report`, still over Discord's limit drops these lines one at a time, the last row's first, until it fits. No figure is dropped, and a Report that fits keeps every line.
 - Share and Paper trade sit inside the post, below the panel.
 - A section that cannot be read keeps its row and says so.
 - The Popularity row opens on a graph of mentions every 30 minutes over five days, above the price every 15 minutes, with market hours shaded. A missed poll or reading is a gap, and with no 15-minute readings the price pane says why it is missing.
