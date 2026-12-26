@@ -240,9 +240,9 @@ Running `migrate` again covers a migration that needed the newer extension and f
 The bot needs these permissions, granted by its role in the server (and not denied in the Alert channel):
 
 - View Channels, Send Messages, Embed Links and Read Message History, to post Alerts and to check the channel before a resend.
-- Attach Files, for an Alert's graph, and for a Report's graph in an Alert's thread, in a `/report` answer and when one is shared.
-  Without it an Alert or Report goes out without its graph, saying the graph is unavailable.
-  An Alert or thread Report also sends the operator one Ops ping per bot run; `/report` and Share only log it.
+- Attach Files, for an Alert's or a reply's graph, and for a Report's graph in an Alert's thread, in a `/report` answer and when one is shared.
+  Without it an Alert, reply or Report goes out without its graph, saying the graph is unavailable.
+  An Alert, reply or thread Report also sends the operator one Ops ping per bot run; `/report` and Share only log it.
 - Create Public Threads and Send Messages in Threads, for the thread under each Alert, its Report and its replies.
 - Manage Roles, so `/pings` can give and take the Alert roles on a member's behalf.
   The member needs no permission of their own.
@@ -1313,7 +1313,7 @@ Which pings to expect, by cause:
   The next-earnings date, which is estimated from EDGAR, is then missing from the Alert and labelled so.
 - `Nasdaq Trader is failing ...`, `Nasdaq options list is failing ...` and `Cboe is failing ...`: the Universe snapshot could not use the listing files, `options.txt` or the Cboe directory.
   See "The Universe snapshot" for what the night then uses.
-- `Discord is failing ...`: the bot's sends or history reads failed for a reason other than one Alert (a rejected embed is one Alert).
+- `Discord is failing ...`: the bot's sends or history reads failed for a reason other than one Alert (a rejected post is one Alert).
   Undelivered Alerts stay queued and the sweep retries them; one older than an hour when Discord returns is recorded as stale and not posted.
 - `Volume surge ranking is failing ...`: hits could not be ranked, because fewer than 7 of the 30 days before them count, or no replayed day holds a hit.
   They are stored with no strength, so none posts an Alert.
