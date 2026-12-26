@@ -66,6 +66,8 @@ def shared_by_line(mention: str) -> str:
 GRAPH_FAILED = "The graph is unavailable: it could not be read or drawn."
 GRAPH_LATE = "The graph is unavailable: it was not ready in time."
 GRAPH_REFUSED = "The graph is unavailable: Discord would not take the image."
+# The same in a row, where a `/report` has little room and several rows can each say it.
+ROW_GRAPH_REFUSED = "Graph refused by Discord."
 
 
 @dataclass(frozen=True)
@@ -107,11 +109,11 @@ class Layout:
 
     def without_images(self) -> "Layout":
         """The same post saying, where each image was, that Discord refused it."""
-        def refused[G](graph: G) -> G | str:
-            return GRAPH_REFUSED if isinstance(graph, PostImage) else graph
+        def refused[G](graph: G, line: str) -> G | str:
+            return line if isinstance(graph, PostImage) else graph
 
-        rows = tuple(replace(row, graph=refused(row.graph)) for row in self.rows)
-        return replace(self, graph=refused(self.graph), rows=rows)
+        rows = tuple(replace(row, graph=refused(row.graph, ROW_GRAPH_REFUSED)) for row in self.rows)
+        return replace(self, graph=refused(self.graph, GRAPH_REFUSED), rows=rows)
 
     def items(
         self, role_ids: Sequence[int] = (), *, shared_by: str | None = None, share: discord.ui.Button | None = None
