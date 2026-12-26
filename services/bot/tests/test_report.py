@@ -2621,7 +2621,7 @@ async def test_past_hits_draw_the_popularity_surges_the_row_lists(universe, monk
     assert cases[1].normal is None and set(cases[1].multiples) == {None}
     picture = row(sent, "Past hits").graph
     assert isinstance(picture, PostImage) and picture.data.startswith(b"\x89PNG")
-    assert "past Popularity surges only" in picture.description
+    assert "past hits of Popularity surge only" in picture.description
     assert "Dec 17: 5.0x normal on the day; 1d n/a, 5d due, 20d due." in picture.description
     assert "Nov 12: no normal to compare mentions with; 1d +1.0%, 5d +2.0%, 20d +3.0%." in picture.description
     assert_fits(sent)
@@ -2653,11 +2653,11 @@ def test_the_surges_figure_leaves_a_return_that_is_not_known_undrawn():
 
 async def test_a_stock_with_no_past_popularity_surge_says_why_its_past_hits_have_no_graph(universe):
     await spy_bars(universe)
-    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity surge."
+    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity hit."
 
     await volume_message(universe, LAST)
 
-    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity surge."
+    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity hit."
 
 
 async def test_popularity_surges_older_than_the_hits_listed_are_not_drawn(universe):
@@ -2671,13 +2671,13 @@ async def test_popularity_surges_older_than_the_hits_listed_are_not_drawn(univer
     assert row(sent, "Past hits").graph == "No graph: no listed Popularity surge."
 
 
-async def test_past_surges_with_nothing_yet_to_draw_have_no_graph(universe):
+async def test_past_hits_with_nothing_yet_to_draw_have_no_graph(universe):
     await spy_bars(universe)
     await posted(universe, LAST)
 
     sent = await report(universe, "ABCD")
 
-    assert row(sent, "Past hits").graph == "No graph: nothing to draw for past surges."
+    assert row(sent, "Past hits").graph == "No graph: nothing to draw for past hits."
 
 
 async def test_a_thread_reports_graph_of_past_hits_leaves_its_own_alerts_hit_out(universe, monkeypatch):

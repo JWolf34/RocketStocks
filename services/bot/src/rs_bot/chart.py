@@ -14,7 +14,7 @@ surges, above the stock's and SPY's change. Their times are New York's.
 
 A row's graphs: mentions above price over five days with market hours shaded, the change
 over three months beside SPY's, the contracts traded by strike (calls above the line, puts
-below), and past Popularity surges: mentions around each, above its return against SPY.
+below), and past hits of Popularity surge: mentions around each, above its return against SPY.
 
 Drawing blocks, so callers run it off the event loop. matplotlib is not safe to use from
 two threads at once, hence the lock.
@@ -482,7 +482,7 @@ def today_figure(symbol: str, graph: TodayGraph) -> Figure:
         shares.plot(*_so_far(surge), color=_PAST, linewidth=1.5)
     if graph.surges:
         days = " and ".join(f"{surge.day:%b} {surge.day.day}" for surge in graph.surges)
-        note += f"\ngrey: past surge{'s' if len(graph.surges) > 1 else ''}, {days}"
+        note += f"\ngrey: past hit{'s' if len(graph.surges) > 1 else ''}, {days}"
     x, totals = at[: today.due + 1], totals[: today.due + 1]
     shares.plot(x, totals, color=_VOLUME, linewidth=3, marker="o", markersize=3)
     shares.set_ylim(0, shares.get_ylim()[1] * 1.45)  # room for the note above the lines
@@ -700,7 +700,7 @@ def strikes_figure(symbol: str, session: date, graph: StrikesGraph) -> Figure:
     return figure
 
 
-# One for each past surge, newest first, so that none is told apart by colour alone.
+# One for each past hit, newest first, so that none is told apart by colour alone.
 _SURGES = ((_INK, "o"), (_BARS, "s"), (_LINE, "^"), (_AVERAGE, "D"), (_PAST, "v"))
 
 

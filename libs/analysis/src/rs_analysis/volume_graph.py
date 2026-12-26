@@ -192,5 +192,5 @@ class TodayGraph:
     today: GraphSession
     benchmark: GraphSession
     usual: UsualRange | Gap
-    # Past surges, oldest first.
+    # Past hits, oldest first.
     surges: tuple[GraphSession, ...]
