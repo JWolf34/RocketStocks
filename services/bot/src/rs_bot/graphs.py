@@ -217,7 +217,7 @@ def _change_description(symbol: str, graph: ChangeGraph) -> str:
         return f"{symbol}: no price line, the stored prices hold a suspected split."
     if graph.since is None:
         return f"{symbol}: no daily bars stored."
-    said = [f"Change from the close of {day_text(graph.since)} to {day_text(graph.last)}."]
+    said = [f"Change from the close of {day_text(graph.since)}."]
     lines = [(symbol, graph.stock)]
     if graph.benchmark is not None:
         lines.append((BENCHMARK, graph.benchmark))
@@ -226,7 +226,7 @@ def _change_description(symbol: str, graph: ChangeGraph) -> str:
         if known:
             said.append(f"{name}: latest {known[-1][1]:+.1%} on {day_text(known[-1][0])}.")
         else:
-            said.append(f"{name}: no daily bars stored.")
+            said.append(f"{name}: no daily bars to compare with.")
     if graph.benchmark is None:
         said.append(f"{BENCHMARK} is the benchmark, so there is nothing to compare it with.")
     missing = sum(day >= graph.since and value is None for day, value in graph.stock)

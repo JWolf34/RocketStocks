@@ -467,7 +467,7 @@ def _change_lines(
     if not ends:
         return set()
     reach = max(least, *(abs(value) * 1.4 for value in drawn))
-    panel.set_ylim(-reach, reach)
+    panel.set_ylim(max(-reach, -1.0), reach)  # a price cannot fall further than all of it
     panel.axhline(0, color=_MUTED, linewidth=1)
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4, symmetric=True))
     panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value * 100:+.10g}%" if value else "0%"))
@@ -507,8 +507,10 @@ def recent_figure(symbol: str, graph: RecentGraph) -> Figure:
         _mark_end(mentions, polled, f"{polled[-1][1]:,}")
 
     for session in graph.sessions:
-        # To the close, or as far as the session has come.
-        end = session.steps[max(session.due, 1) - 1].mark
+        if not session.due:
+            continue
+        # To the close, or to the latest mark of a session under way.
+        end = session.steps[session.due - 1].mark
         for panel in (mentions, price):
             panel.axvspan(date2num(session.opens), date2num(end), color=_INK, alpha=0.1, linewidth=0, zorder=0)
 
@@ -569,7 +571,7 @@ def change_figure(symbol: str, graph: ChangeGraph) -> Figure:
     if graph.benchmark is None:
         note = f"{BENCHMARK} is the benchmark: nothing to compare with"
     elif BENCHMARK not in drawn:
-        note = f"No {BENCHMARK} bars stored"
+        note = f"No {BENCHMARK} bars to compare with"
     if note is not None:
         panel.text(0.01, 0.96, note, transform=panel.transAxes, ha="left", va="top", color=_INK,
                    fontsize=_TEXT - 3, bbox=_BACKING, zorder=4)

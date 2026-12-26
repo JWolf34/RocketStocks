@@ -404,6 +404,20 @@ async def test_the_price_response_row_shows_the_change_against_spy(session_facto
     assert "SPY: latest" in image.description
 
 
+async def test_a_large_gain_gives_no_change_axis_below_losing_it_all(session_factory, row_figures):
+    closes = [1.0] * (len(SESSIONS) - 1) + [4.0]
+    await _store(session_factory, bars=[_bar("GME", day, close) for day, close in zip(SESSIONS, closes, strict=True)])
+    fake = FakeDiscord()
+    await _insert(session_factory)
+
+    await _worker(session_factory, fake).sweep()
+
+    (panel,) = row_figures["change_figure"].axes
+    low, high = panel.get_ylim()
+    assert low == -1 and high > 3
+    assert "No SPY bars to compare with" in [text.get_text() for text in panel.texts]
+
+
 @pytest.mark.parametrize(
     ("broken", "label"), [("draw_recent_graph", "Activity"), ("draw_change_graph", "Price response")]
 )
