@@ -19,6 +19,11 @@ a horizon.
   sessions that moved BIG_MOVE x typical or more, measured the same way as the
   Outcome, so the two shares compare like with like.
 
+A spread of move sizes is the share of them in each bin of SIZE_BIN typical moves, the last
+bin open ended. BIG_MOVE is an edge between bins, so the bins from it on add up to the
+share of big moves. The spread of ordinary days is the mean of each case's stock's own, as
+the ordinary share is.
+
 Bars that are not known to be split-adjusted are guarded: a case whose window
 holds a close-to-close jump that looks like a split is excluded, not measured.
 """
@@ -44,6 +49,10 @@ MIN_TYPICAL_SESSIONS = 120
 MAD_TO_SIGMA = 1.4826
 # A move this many typical moves or more is "big".
 BIG_MOVE = 2.0
+# The width of a bin of a spread of move sizes, in typical moves, and how many there are.
+SIZE_BIN = 0.5
+SIZE_BINS = 11  # the last holds 5x and more
+BIG_BIN = int(BIG_MOVE / SIZE_BIN)  # the first bin of big moves
 
 # Close-to-close ratios (or their inverses) that look like a split in unadjusted bars.
 SPLIT_RATIOS = (2.0, 3.0, 4.0, 5.0, 10.0, 20.0)
@@ -125,6 +134,9 @@ class HorizonResult:
     horizon: int
     status: Status
     measure: Measure | None = None
+    # The spread of the stock's ordinary windows, whose share of big moves is the measure's
+    # `ordinary_share`; None where that is.
+    ordinary_sizes: tuple[float, ...] | None = None
 
 
 def usable(price: float) -> bool:
@@ -190,26 +202,35 @@ def horizon_move(daily: float, horizon: int) -> float:
     return daily * math.sqrt(horizon)
 
 
-def move_multiple(excess: float, typical: float) -> float:
+def move_multiple[T: (float, np.ndarray)](excess: T, typical: float) -> T:
     """The size of an excess move in typical moves."""
     return abs(excess) / typical
 
 
-def _ordinary_share(
+def size_distribution(multiples: np.ndarray) -> tuple[float, ...]:
+    """The share of the move sizes, of which there is at least one, in each bin: from 0 up in
+    steps of SIZE_BIN typical moves, each holding its lower edge, the last open ended."""
+    bins = np.minimum(multiples // SIZE_BIN, SIZE_BINS - 1).astype(int)
+    return tuple((np.bincount(bins, minlength=SIZE_BINS) / multiples.size).tolist())
+
+
+def big_share(sizes: Sequence[float]) -> float:
+    """The share of big moves in a spread of move sizes."""
+    return sum(sizes[BIG_BIN:])
+
+
+def _ordinary_multiples(
     stock: AlignedBars, benchmark: AlignedBars, first: int, entry: int, horizon: int, typical: float
-) -> float | None:
-    """The share of the rolling `horizon`-session windows inside [first, entry) whose
-    excess move is BIG_MOVE x `typical` or more."""
+) -> np.ndarray:
+    """The move sizes, in `typical` moves, of the rolling `horizon`-session windows inside
+    [first, entry) that both sides can price."""
     lo = max(first, 0)
     if entry - lo < horizon:
-        return None
+        return np.empty(0)
     starts, ends = slice(lo, entry - horizon + 1), slice(lo + horizon - 1, entry)
     with np.errstate(divide="ignore", invalid="ignore"):
         excess = (stock.close[ends] / stock.open[starts]) - (benchmark.close[ends] / benchmark.open[starts])
-    excess = excess[np.isfinite(excess)]
-    if excess.size == 0:
-        return None
-    return float(np.mean(np.abs(excess) >= BIG_MOVE * typical))
+    return move_multiple(excess[np.isfinite(excess)], typical)
 
 
 def measure_case(
@@ -239,6 +260,11 @@ def measure_case(
         benchmark_return = bench_close / bench_open - 1.0
         excess = stock_return - benchmark_return
         typical = None if daily is None else horizon_move(daily, horizon)
+        ordinary = (
+            np.empty(0)
+            if typical is None
+            else _ordinary_multiples(stock, benchmark, first, entry, horizon, typical)
+        )
         results.append(
             HorizonResult(
                 horizon,
@@ -251,12 +277,9 @@ def measure_case(
                     excess_return=excess,
                     typical_move=typical,
                     move_multiple=None if typical is None else move_multiple(excess, typical),
-                    ordinary_share=(
-                        None
-                        if typical is None
-                        else _ordinary_share(stock, benchmark, first, entry, horizon, typical)
-                    ),
+                    ordinary_share=float(np.mean(ordinary >= BIG_MOVE)) if ordinary.size else None,
                 ),
+                size_distribution(ordinary) if ordinary.size else None,
             )
         )
     return results
@@ -301,6 +324,9 @@ class HorizonSummary(BaseModel):
     share_at_2x: float | None
     ordinary_share: float | None
     median_multiple: float | None
+    # The spreads of the move sizes behind the two shares.
+    case_sizes: tuple[float, ...] | None
+    ordinary_sizes: tuple[float, ...] | None
     # Over every Outcome: direction needs no move size.
     median_excess: float | None
 
@@ -309,10 +335,14 @@ def summarize(results: Sequence[HorizonResult]) -> HorizonSummary:
     """Summarise one horizon's results (one per case)."""
     measures = [r.measure for r in results if r.measure is not None]
     multiples = [m.move_multiple for m in measures if m.move_multiple is not None]
-    ordinary = [
-        m.ordinary_share
-        for m in measures
-        if m.move_multiple is not None and m.ordinary_share is not None
+    # The sized cases whose stock has ordinary windows to be held against.
+    compared = [
+        (r.measure.ordinary_share, r.ordinary_sizes)
+        for r in results
+        if r.measure is not None
+        and r.measure.move_multiple is not None
+        and r.measure.ordinary_share is not None
+        and r.ordinary_sizes is not None
     ]
     return HorizonSummary(
         outcomes=len(measures),
@@ -320,7 +350,11 @@ def summarize(results: Sequence[HorizonResult]) -> HorizonSummary:
         split_excluded=sum(r.status is Status.SUSPECTED_SPLIT for r in results),
         no_move_size=len(measures) - len(multiples),
         share_at_2x=fmean(x >= BIG_MOVE for x in multiples) if multiples else None,
-        ordinary_share=fmean(ordinary) if ordinary else None,
+        ordinary_share=fmean(share for share, _ in compared) if compared else None,
         median_multiple=median(multiples) if multiples else None,
+        case_sizes=size_distribution(np.array(multiples)) if multiples else None,
+        ordinary_sizes=(
+            tuple(np.mean([sizes for _, sizes in compared], axis=0).tolist()) if compared else None
+        ),
         median_excess=median(m.excess_return for m in measures) if measures else None,
     )

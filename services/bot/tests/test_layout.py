@@ -6,7 +6,7 @@ import discord
 import pytest
 
 from rs_bot.layout import (
-    GRAPH_REFUSED,
+    ROW_GRAPH_REFUSED,
     Layout,
     OverLimit,
     PostImage,
@@ -62,7 +62,7 @@ def test_a_rows_graph_is_sent_above_its_text_and_said_to_be_refused_without_imag
     assert text == {"type": 10, "content": "figures"}
     assert layout.images == (image,) and layout.view().total_children_count == 8
     bare = layout.without_images()
-    assert bare.images == () and bare.rows[0].graph == GRAPH_REFUSED
+    assert bare.images == () and bare.rows[0].graph == ROW_GRAPH_REFUSED
     check_finished(layout)
 
 

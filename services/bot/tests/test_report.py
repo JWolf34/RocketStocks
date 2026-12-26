@@ -28,6 +28,7 @@ from rs_analysis.popularity import CHART_DAYS
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
+from rs_bot.graphs import SIZES_NOT_MEASURED
 from rs_bot.layout import (
     GRAPH_FAILED,
     GRAPH_REFUSED,
@@ -1030,6 +1031,9 @@ async def test_a_share_discord_refuses_is_said_privately_and_logged_without_the_
     assert await uses(universe) == [(7, NOW, False)]
 
 
+SPREAD = (0.45, 0.20, 0.05, 0.05, 0.10, 0.05, 0.04, 0.03, 0.02, 0.0, 0.01)
+
+
 # -- past hits and the Track records ----------------------------------------------------------
 
 
@@ -1165,11 +1169,11 @@ def volume_hit(day: date, *excess: float, kind: str = "volume_only", symbol: str
     return [o.model_copy(update=update) for o in outcomes(day, *excess, symbol=symbol)]
 
 
-async def volume_measured(session_factory, *cases: list[Outcome], count: int = 40) -> None:
+async def volume_measured(session_factory, *cases: list[Outcome], count: int = 40, **figures) -> None:
     await measured(
         session_factory, *cases, trigger=VOLUME_SURGE, version="1", count=count, kinds=("volume_only", "price_move"),
         no_move_size=1, unpriced=1, rest_of_day_cases=count, rest_of_day_median_excess=-0.003,
-        rest_of_day_share_beating=0.45,
+        rest_of_day_share_beating=0.45, **figures,
     )
 
 
@@ -1319,8 +1323,9 @@ def assert_fits(sent: dict) -> None:
     """Inside Discord's limits as answered and as shared, and every table fits a phone."""
     view = sent["view"]
     check_message(sent)
-    shared = layout_of(sent).view(shared_by="Shared by <@9999999999999999999>")
-    check_layout(shared.to_components(), images=1)
+    for shown in (layout_of(sent), layout_of(sent).without_images()):
+        shared = shown.view(shared_by="Shared by <@9999999999999999999>")
+        check_layout(shared.to_components(), images=len(shown.images))
     for r in layout_of(sent).rows:
         assert not r.finding.endswith("...") and not r.label.endswith("...")
         for table in r.text.split("```")[1::2]:
@@ -2307,7 +2312,12 @@ async def test_a_section_that_cannot_be_read_keeps_its_row(universe, monkeypatch
         assert row(sent, label).finding == "Price could not be read, volume 3.1x normal"
 
 
-async def test_the_longest_report_fits_one_post(universe, synthetic_curve):
+@pytest.mark.parametrize(
+    ("spread", "broken"),
+    [(None, ()), (SPREAD, ()), (SPREAD, ("draw_candle_graph", "draw_sizes_graph"))],
+    ids=["not measured", "graphs", "graphs failing"],
+)
+async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monkeypatch, spread, broken):
     """Every section at its longest, both Triggers and every kind of Track record."""
     await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
     await store_universe(universe, {"ABCD": "A" * 200, "SPY": "Index Fund"})
@@ -2324,14 +2334,20 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve):
     await store_chain(universe, LAST, big)
     days = sessions(8, date(2026, 11, 30))
     await measured(universe, *[outcomes(day, 0.99, -0.99, 12.5) for day in days], count=99_999, no_move_size=999,
-                   unpriced=999)
+                   unpriced=999, case_sizes=spread, ordinary_sizes=spread)
     await volume_measured(
         universe,
         *[volume_hit(day, 0.99, -0.99, 12.5, kind=("volume_only", "price_move")[n % 2]) for n, day in enumerate(days)],
-        count=99_999,
+        count=99_999, case_sizes=spread, ordinary_sizes=spread,
     )
     for day in days:
         await posted(universe, day)
+
+    def fail(*args):
+        raise RuntimeError("planted graph fault")
+
+    for name in broken:
+        monkeypatch.setattr(rs_bot.graphs, name, fail)
 
     sent = await report(universe, "ABCD")
 
@@ -2362,3 +2378,43 @@ async def test_a_thread_reports_panel_is_its_triggers_colour(universe, alert, co
     )
 
     assert built.layout.colour == colour
+
+
+# -- the Track record rows' graphs ----------------------------------------------------------------
+
+
+async def every_kind_measured(session_factory, **figures) -> None:
+    days = sessions(8, date(2026, 11, 30))
+    await measured(session_factory, *[outcomes(day, 0.99, -0.99, 12.5) for day in days], **figures)
+    await volume_measured(
+        session_factory,
+        *[volume_hit(day, 0.99, -0.99, 12.5, kind=("volume_only", "price_move")[n % 2]) for n, day in enumerate(days)],
+        **figures,
+    )
+    for day in days:
+        await posted(session_factory, day)
+
+
+def record_rows(sent: dict) -> list[Row]:
+    return [r for r in layout_of(sent).rows if r.label.startswith("Track record")]
+
+
+async def test_each_track_record_row_of_a_report_has_its_own_graph(universe):
+    await spy_bars(universe)
+    await every_kind_measured(universe, case_sizes=SPREAD, ordinary_sizes=SPREAD)
+
+    sent = await report(universe, "ABCD")
+
+    assert [r.graph.filename for r in record_rows(sent)] == [
+        "sizes-popularity_surge.png", "sizes-volume_surge-volume_only.png", "sizes-volume_surge-price_move.png",
+    ]
+    assert_fits(sent)
+
+
+async def test_a_report_row_not_yet_measured_says_so(universe):
+    await spy_bars(universe)
+    await every_kind_measured(universe)
+
+    sent = await report(universe, "ABCD")
+
+    assert [r.graph for r in record_rows(sent)] == [SIZES_NOT_MEASURED] * 3

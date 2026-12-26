@@ -14,10 +14,12 @@ Every way of sending one goes through `send_with_fallback`, as an Alert does, so
 image never costs the text.
 """
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -42,7 +44,7 @@ from rs_analysis.price import (
     volume_reading,
 )
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.graphs import report_graph
+from rs_bot.graphs import report_graph, sizes_graph
 from rs_bot.hits import trigger_history
 from rs_bot.render import (
     HistorySection,
@@ -370,7 +372,25 @@ async def build_report(
         earnings = alert_next_earnings(thread[1])
     else:
         earnings = await part("read the next earnings", lambda s: _next_earnings(s, symbol, as_of, calendar=calendar))
-    graph = await report_graph(session_factory, symbol, as_of, failed=lambda: failed("draw the graph"))
+    # A thread Report shows no Track record.
+    records = () if history is None or thread is not None else history.records
+    # Together, so the Report waits once for all its graphs.
+    graph, record_graphs = await asyncio.gather(
+        report_graph(session_factory, symbol, as_of, failed=lambda: failed("draw the graph")),
+        asyncio.gather(
+            *(
+                sizes_graph(
+                    rows,
+                    filename=f"sizes-{'-'.join(filter(None, (trigger, kind)))}.png",
+                    failed=partial(failed, "draw a Track record graph"),
+                )
+                for trigger, kind, rows in records
+            )
+        ),
+    )
+    if history is not None and records:
+        keys = [(trigger, kind) for trigger, kind, _ in records]
+        history = replace(history, graphs=dict(zip(keys, record_graphs, strict=True)))
     return render_report(
         ReportData(
             symbol=symbol,

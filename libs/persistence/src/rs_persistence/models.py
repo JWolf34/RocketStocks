@@ -33,7 +33,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import ENUM, JSONB, TIMESTAMP
+from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, TIMESTAMP
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from rs_domain import (
@@ -428,6 +428,8 @@ class TrackRecordRow(Base):
     rest_of_day_cases: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     rest_of_day_median_excess: Mapped[float | None] = mapped_column(Double)
     rest_of_day_share_beating: Mapped[float | None] = mapped_column(Double)
+    case_sizes: Mapped[list[float] | None] = mapped_column(ARRAY(Double))
+    ordinary_sizes: Mapped[list[float] | None] = mapped_column(ARRAY(Double))
 
 
 class SchwabAuthRequestRow(Base):
