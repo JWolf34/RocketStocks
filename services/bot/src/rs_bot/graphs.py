@@ -59,7 +59,7 @@ from rs_bot.chart import (
     draw_today_graph,
     surge_day,
 )
-from rs_bot.hits import past_surge_days
+from rs_bot.hits import past_hit_days
 from rs_bot.layout import (
     GRAPH_FAILED,
     GRAPH_LATE,
@@ -100,17 +100,17 @@ logger = logging.getLogger(__name__)
 
 # The longest an Alert waits for its graphs.
 GRAPH_SECONDS = 10.0
-# The past surges the Activity row's graph draws, the latest with stored readings.
-PAST_SURGES = 2
+# The past hits the Activity row's graph draws, the latest with stored readings.
+PAST_HITS_DRAWN = 2
 RECENT_FILE = "recent.png"
 SESSIONS_FILE = "sessions.png"
 CHANGE_FILE = "change.png"
 NO_READINGS = "The graph is unavailable: no 15-minute readings are stored for this stock."
 # Why a Report's row has no graph, kept short: the post's characters are limited.
 NO_CONTRACTS_TRADED = "No graph: no contract traded."
-NO_SURGE = "No graph: no past Popularity surge."
+NO_SURGE = "No graph: no past Popularity hit."
 NO_SURGE_LISTED = "No graph: no listed Popularity surge."
-NOTHING_OF_SURGES = "No graph: nothing to draw for past surges."
+NOTHING_OF_HITS = "No graph: nothing to draw for past hits."
 # The lines of a Track record row with no graph. Short: a `/report` has little room to spare.
 TOO_FEW_SIZES = "No graph: too few cases."
 SIZES_NOT_MEASURED = "Graph not measured yet."
@@ -413,7 +413,7 @@ async def past_hits_graph(
     failed: Callable[[], None],
 ) -> PostImage | str:
     """The graph of a Report's Past hits row, or the line saying why there is none. `hits` are
-    all the row counts, newest first; the graph draws the Popularity surges among those it
+    all the row counts, newest first; the graph draws the hits of Popularity surge among those it
     lists. Nothing newer than `as_of` is read."""
 
     async def draw() -> PostImage | str:
@@ -427,7 +427,7 @@ async def past_hits_graph(
             or any(not isinstance(move, NoMove) for move in case.hit.moves)
             for case in cases
         ):
-            return NOTHING_OF_SURGES
+            return NOTHING_OF_HITS
         day = eastern_day(as_of)
         image = await asyncio.to_thread(draw_surges_graph, symbol, cases, day)
         return _image("past-hits.png", image, _surges_description(symbol, cases, day))
@@ -465,7 +465,7 @@ def _strikes_description(symbol: str, session: date, graph: StrikesGraph) -> str
 
 def _surges_description(symbol: str, cases: tuple[SurgeCase, ...], as_of: date) -> str:
     said = [
-        f"{symbol}, past Popularity surges only. Above: mentions per day from {AROUND_DAYS} days before each to "
+        f"{symbol}, past hits of Popularity surge only. Above: mentions per day from {AROUND_DAYS} days before each to "
         f"{AROUND_DAYS} after, as a multiple of normal. Below: return against {BENCHMARK} after each."
     ]
     for case in cases:
@@ -505,9 +505,9 @@ async def volume_graphs(
             stock, benchmark = await bars_with_benchmark(session, symbol, polled_at, lookback=LOOKBACK)
             surges: list[GraphSession] = []
             begins = await readings_begin(session, polled_at)
-            for past in await past_surge_days(session, symbol, polled_at):
+            for past in await past_hit_days(session, symbol, polled_at):
                 # SPY is read at every poll, so its first reading is where the readings begin.
-                if len(surges) == PAST_SURGES or (begins is not None and past < eastern_day(begins)):
+                if len(surges) == PAST_HITS_DRAWN or (begins is not None and past < eastern_day(begins)):
                     break
                 readings = await _readings(session, calendar, symbol, polled_at, past, past)
                 # Shares counted before a split would be drawn on another scale than today's.
@@ -630,9 +630,9 @@ def _today_description(symbol: str, graph: TodayGraph) -> str:
             f"against a usual full day of {short_shares(graph.usual.low)} to {short_shares(graph.usual.high)}."
         )
     if graph.surges:
-        said.append(f"Past surges drawn: {' and '.join(day_text(surge.day) for surge in graph.surges)}.")
+        said.append(f"Past hits drawn: {' and '.join(day_text(surge.day) for surge in graph.surges)}.")
     else:
-        said.append("No past surge to draw.")
+        said.append("No past hit to draw.")
     changes = []
     for name, session in ((symbol, today), (BENCHMARK, graph.benchmark)):
         moved = [step.change for step in session.steps if step.change is not None]

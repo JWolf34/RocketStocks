@@ -140,7 +140,7 @@ def past_hits(
 
 @dataclass(frozen=True)
 class SurgeCase:
-    """One past surge as a graph draws it."""
+    """One past hit as a graph draws it."""
 
     hit: PastHit
     # The mentions of its Baseline; None with too few polls before it to say.

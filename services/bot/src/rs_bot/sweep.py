@@ -224,7 +224,9 @@ class SweepWorker:
             return none
         if popularity is not None:
             return await asyncio.gather(
-                read_alert_facts(self._session_factory, alert.symbol, popularity, self._calendar),
+                read_alert_facts(
+                    self._session_factory, alert.symbol, popularity, self._calendar, counters=self.counters
+                ),
                 popularity_graphs(
                     self._session_factory,
                     alert.symbol,
@@ -237,7 +239,9 @@ class SweepWorker:
         if volume is not None:
             figures = volume.figures
             return await asyncio.gather(
-                read_volume_facts(self._session_factory, alert.symbol, figures, self._calendar),
+                read_volume_facts(
+                    self._session_factory, alert.symbol, figures, self._calendar, counters=self.counters
+                ),
                 volume_graphs(
                     self._session_factory,
                     alert.symbol,
@@ -266,6 +270,7 @@ class SweepWorker:
                 calendar=self._calendar,
                 # A Volume surge reply quotes the price it was judged on.
                 price=not isinstance(payload.figures, VolumeSurgeFigures),
+                counters=self.counters,
             ),
             reply_graph(
                 self._session_factory,

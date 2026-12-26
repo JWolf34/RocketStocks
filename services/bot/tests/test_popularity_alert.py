@@ -11,6 +11,7 @@ import discord
 import pytest
 from matplotlib.dates import num2date
 
+import rs_bot.alert_facts
 import rs_bot.chart
 import rs_bot.graphs
 from rs_bot.counters import new_counters
@@ -726,3 +727,20 @@ async def test_a_track_record_graph_that_cannot_be_drawn_is_left_out(session_fac
     assert row.graph == ROW_GRAPH_FAILED
     assert worker.counters["graph_failures_total"] == 1
     assert "could not show the graph of the Alert or reply on GME: sizes.png" in caplog.text
+
+
+async def test_a_fact_that_cannot_be_read_is_counted_and_the_alert_still_posts(session_factory, monkeypatch, caplog):
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.alert_facts, "security_name", fail)
+    await _history(session_factory)
+    await _insert(session_factory)
+    fake = FakeDiscord()
+    worker = _worker(session_factory, fake)
+
+    await worker.sweep()
+
+    assert len(fake.messages) == 1
+    assert worker.counters["fact_read_failures_total"] == 1
+    assert "could not read the company name of the Alert on GME" in caplog.text

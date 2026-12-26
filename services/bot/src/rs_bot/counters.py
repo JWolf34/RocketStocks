@@ -13,6 +13,7 @@ COUNTER_NAMES = (
     "reports_abandoned_total",
     "report_part_failures_total",
     "graph_failures_total",
+    "fact_read_failures_total",
     "fills_posted_total",
     "fill_post_failures_total",
     "fills_abandoned_total",

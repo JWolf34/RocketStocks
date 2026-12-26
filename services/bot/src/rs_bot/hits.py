@@ -1,5 +1,5 @@
 """One Trigger's stored history on a stock, read for a Report and for what a Volume surge
-Alert draws of the stock's past surges."""
+Alert draws of the stock's past hits."""
 
 from datetime import date, datetime
 
@@ -39,7 +39,7 @@ async def trigger_history(
     return records, announced, found
 
 
-async def past_surge_days(session: AsyncSession, symbol: str, as_of: datetime) -> tuple[date, ...]:
+async def past_hit_days(session: AsyncSession, symbol: str, as_of: datetime) -> tuple[date, ...]:
     """The days before `as_of`'s of the stock's past hits of Volume surge, newest first, as
     its Report lists them."""
     *_, hits = await trigger_history(session, VOLUME_SURGE, symbol, as_of)

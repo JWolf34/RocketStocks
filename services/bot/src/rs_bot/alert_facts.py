@@ -1,8 +1,8 @@
 """What an Alert shows beyond its stored payload, read as of the Alert's poll, so
 that an Alert never shows anything newer than its hit.
 
-Each part reads for itself: one that fails is logged and is None, and the Alert says it
-could not be read while the rest still shows.
+Each part reads for itself: one that fails is logged, counted and is None, and the Alert says
+it could not be read while the rest still shows.
 """
 
 import asyncio
@@ -83,13 +83,15 @@ async def read_part[T](
     what: str,
     read: Callable[[AsyncSession], Awaitable[T]],
     *,
+    counters: dict[str, int],
     post: str = "Alert",
 ) -> T | None:
-    """What `read` answers in its own session, or None, logged, when it fails."""
+    """What `read` answers in its own session, or None, logged and counted, when it fails."""
     try:
         async with session_factory() as session:
             return await read(session)
     except Exception:
+        counters["fact_read_failures_total"] += 1
         logger.exception("could not read the %s of the %s on %s", what, post, symbol)
         return None
 
@@ -99,10 +101,12 @@ async def read_alert_facts(
     symbol: str,
     payload: PopularitySurgePayload,
     calendar: TradingCalendar,
+    *,
+    counters: dict[str, int],
 ) -> AlertFacts:
     as_of = payload.polled_at
 
-    part = partial(read_part, session_factory, symbol)
+    part = partial(read_part, session_factory, symbol, counters=counters)
 
     price = payload.facts.price_move
     # A quote from before the poll's day is that day's move, not the poll day's.
@@ -120,6 +124,8 @@ async def read_volume_facts(
     symbol: str,
     figures: VolumeSurgeFigures,
     calendar: TradingCalendar,
+    *,
+    counters: dict[str, int],
 ) -> AlertFacts:
     as_of = figures.polled_at
     day = eastern_day(as_of)
@@ -131,7 +137,7 @@ async def read_volume_facts(
             at_high=volume_three_month_high(figures.volume, stock, day),
         )
 
-    part = partial(read_part, session_factory, symbol)
+    part = partial(read_part, session_factory, symbol, counters=counters)
     name, traded, move = await asyncio.gather(
         part("company name", lambda s: security_name(s, symbol, as_of)),
         part("usual volume", volume),

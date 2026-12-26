@@ -5,9 +5,11 @@ stand-in that records what Discord would be told.
 """
 
 import asyncio
+import bisect
 import logging
 import math
 import threading
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -22,6 +24,7 @@ from sqlalchemy import func, select
 import rs_bot.chart
 import rs_bot.graphs
 import rs_bot.hits
+import rs_bot.layout
 import rs_bot.render
 import rs_bot.report
 from rs_analysis.options import StrikesGraph, StrikeVolume
@@ -36,8 +39,10 @@ from rs_bot.layout import (
     GRAPH_REFUSED,
     ROW_GRAPH_FAILED,
     Layout,
+    OverLimit,
     PostImage,
     Row,
+    check_finished,
     check_layout,
 )
 from rs_bot.pings import PingRoles
@@ -2369,17 +2374,50 @@ async def test_a_section_that_cannot_be_read_keeps_its_row(universe, monkeypatch
         assert row(sent, label).finding == "Price could not be read, volume 3.1x normal"
 
 
+def _how_lines_dropped(limited: Layout, untrimmed: Layout) -> int:
+    """How many rows of `limited` lack their how-to-read line, having checked that nothing else
+    differs from `untrimmed`, that the last rows gave theirs up first and that no more did than
+    the limits need."""
+    assert (limited.header, limited.panel, limited.note) == (untrimmed.header, untrimmed.panel, untrimmed.note)
+    dropped = []
+    for index, (got, full) in enumerate(zip(limited.rows, untrimmed.rows, strict=True)):
+        assert (got.label, got.finding) == (full.label, full.finding)
+        if got.text != full.text:
+            text, _, how = full.text.rpartition("\n")
+            assert got.text == text and how.startswith("-# ")
+            dropped.append(index)
+    assert dropped == list(range(len(limited.rows) - len(dropped), len(limited.rows)))
+    if dropped:
+        rows = list(limited.rows)
+        rows[dropped[0]] = untrimmed.rows[dropped[0]]
+        with pytest.raises(OverLimit):
+            check_finished(replace(limited, rows=tuple(rows)))
+    return len(dropped)
+
+
 @pytest.mark.parametrize("broken", [False, True], ids=["drawing", "graphs failing"])
 @pytest.mark.parametrize("spread", [None, SPREAD], ids=["not measured", "measured"])
 @pytest.mark.parametrize("unlisted", [False, True], ids=["surges listed", "surges older than those listed"])
-async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monkeypatch, spread, broken, unlisted):
+@pytest.mark.parametrize(
+    ("stale", "gone"),
+    [(False, False), (True, False), (False, True), (True, True)],
+    ids=["current", "stale reading", "no longer listed", "stale and no longer listed"],
+)
+async def test_the_longest_report_fits_one_post(
+    universe, synthetic_curve, monkeypatch, spread, broken, unlisted, stale, gone
+):
     """Every section at its longest, both Triggers, every kind of Track record and every graph:
     drawn or failing here, and refused in `assert_fits`, each answered and shared."""
     await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
     await store_universe(universe, {"ABCD": "A" * 200, "SPY": "Index Fund"})
     before = baseline_polls()
-    await store_popularity(universe, listing("ABCD", [*before, NOW], rank=85, mentions=99_999))
+    await store_popularity(
+        universe,
+        listing("ABCD", before if gone else [*before, NOW], rank=85, mentions=99_999),
+        listing("OTHER", [NOW], rank=1, mentions=9),
+    )
     await store_polls(universe, reading("ABCD", NOW, 1_234.5, 999_999_999, 1_000.0), reading("SPY", NOW, 1.0, 1, 1.0))
+    asked = NOW + timedelta(minutes=45) if stale else NOW
     big = [
         contract(far, strike, side, volume=999_999, open_interest=999_999, symbol="ABCD", non_standard=True,
                  option_symbol=f"ABCD{side}{strike}")
@@ -2416,8 +2454,19 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monke
         ):
             monkeypatch.setattr(rs_bot.graphs, name, fail)
 
-    sent = await report(universe, "ABCD")
+    # Each Report as it stood before any how-to-read line was dropped.
+    untrimmed: list[Layout] = []
+    fitted = rs_bot.render._fitted
+    monkeypatch.setattr(rs_bot.render, "_fitted", lambda layout: fitted(untrimmed.append(layout) or layout))
 
+    sent = await report(universe, "ABCD", asked)
+
+    assert ("over 30 minutes old" in row(sent, "Price and volume").text) is stale
+    assert ("Not listed at the latest poll." in fields(sent)["Popularity"]) is gone
+    (before_fitting,) = untrimmed
+    dropped = _how_lines_dropped(layout_of(sent), before_fitting)
+    if not (stale or gone):
+        assert dropped == 0
     assert len(layout_of(sent).rows) == 7
     sizes = [f"sizes-{kind}.png" for kind in ("popularity_surge", "volume_surge-volume_only", "volume_surge-price_move")]
     past_hits = [] if unlisted else ["past-hits.png"]
@@ -2433,7 +2482,7 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monke
     assert_fits(sent)
     # Too long in full, so the Track record rows are shorter; each still explains its own figures.
     how = "-# vs SPY, x typical: medians. 2x+: share at 2x typical; ordinary: usual."
-    records = [r.text.split("\n") for r in layout_of(sent).rows if r.label.startswith("Track record")]
+    records = [r.text.split("\n") for r in before_fitting.rows if r.label.startswith("Track record")]
     assert len(records) == 3
     for lines in records:
         assert lines[-1] == how
@@ -2444,6 +2493,30 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monke
         "1d/5d/20d: no size 999/999/999 (move unknown); unpriced 999/999/999 (no bar)",
         *["1d/5d/20d: no size 1/1/1 (move unknown); unpriced 1/1/1 (no bar)"] * 2,
     ]
+
+
+async def test_a_thread_report_over_the_limit_drops_its_last_how_to_read_line(universe, monkeypatch):
+    async def built() -> Layout:
+        post = await rs_bot.report.build_report(
+            universe, "ABCD", NOW, counters=new_counters(), thread=(1, volume_alert()), calendar=ExchangeCalendar(),
+        )
+        return post.layout
+
+    def takes(limit: int) -> bool:
+        monkeypatch.setattr(rs_bot.layout, "MAX_CHARACTERS", limit)
+        try:
+            check_finished(fits)
+        except OverLimit:
+            return False
+        return True
+
+    fits = await built()
+    assert all("\n-# " in r.text for r in fits.rows)
+    # One character fewer than the post needs.
+    needs = bisect.bisect_left(range(4_000), True, key=takes)
+    monkeypatch.setattr(rs_bot.layout, "MAX_CHARACTERS", needs - 1)
+
+    assert _how_lines_dropped(await built(), fits) == 1
 
 
 @pytest.mark.parametrize(
@@ -2548,7 +2621,7 @@ async def test_past_hits_draw_the_popularity_surges_the_row_lists(universe, monk
     assert cases[1].normal is None and set(cases[1].multiples) == {None}
     picture = row(sent, "Past hits").graph
     assert isinstance(picture, PostImage) and picture.data.startswith(b"\x89PNG")
-    assert "past Popularity surges only" in picture.description
+    assert "past hits of Popularity surge only" in picture.description
     assert "Dec 17: 5.0x normal on the day; 1d n/a, 5d due, 20d due." in picture.description
     assert "Nov 12: no normal to compare mentions with; 1d +1.0%, 5d +2.0%, 20d +3.0%." in picture.description
     assert_fits(sent)
@@ -2580,11 +2653,11 @@ def test_the_surges_figure_leaves_a_return_that_is_not_known_undrawn():
 
 async def test_a_stock_with_no_past_popularity_surge_says_why_its_past_hits_have_no_graph(universe):
     await spy_bars(universe)
-    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity surge."
+    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity hit."
 
     await volume_message(universe, LAST)
 
-    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity surge."
+    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity hit."
 
 
 async def test_popularity_surges_older_than_the_hits_listed_are_not_drawn(universe):
@@ -2598,13 +2671,13 @@ async def test_popularity_surges_older_than_the_hits_listed_are_not_drawn(univer
     assert row(sent, "Past hits").graph == "No graph: no listed Popularity surge."
 
 
-async def test_past_surges_with_nothing_yet_to_draw_have_no_graph(universe):
+async def test_past_hits_with_nothing_yet_to_draw_have_no_graph(universe):
     await spy_bars(universe)
     await posted(universe, LAST)
 
     sent = await report(universe, "ABCD")
 
-    assert row(sent, "Past hits").graph == "No graph: nothing to draw for past surges."
+    assert row(sent, "Past hits").graph == "No graph: nothing to draw for past hits."
 
 
 async def test_a_thread_reports_graph_of_past_hits_leaves_its_own_alerts_hit_out(universe, monkeypatch):

@@ -8,6 +8,7 @@ import discord
 import pytest
 from sqlalchemy import update
 
+import rs_bot.alert_facts
 import rs_bot.chart
 from rs_bot.counters import new_counters
 from rs_bot.graphs import NO_READINGS
@@ -167,7 +168,7 @@ async def test_nothing_newer_than_the_reading_that_fired_is_shown(session_factor
     assert max(_bars_drawn(shares)) == 525_000
 
 
-async def test_the_latest_past_surge_with_readings_is_drawn(session_factory, figures):
+async def test_the_latest_past_hit_with_readings_is_drawn(session_factory, figures):
     await _history(session_factory)
     before = previous_session(CALENDAR, DAY)
     async with session_factory() as session:
@@ -181,10 +182,10 @@ async def test_the_latest_past_surge_with_readings_is_drawn(session_factory, fig
 
     message, _ = await _posted(session_factory)
 
-    assert "Past surges drawn: Thu Jul 2." in message.post.images[1].description
+    assert "Past hits drawn: Thu Jul 2." in message.post.images[1].description
 
 
-async def test_a_past_surge_from_before_a_split_is_not_drawn(session_factory):
+async def test_a_past_hit_from_before_a_split_is_not_drawn(session_factory):
     await _history(session_factory)
     before = previous_session(CALENDAR, DAY)
     # Its readings were on a tenfold price, which the bars, restated since, no longer are.
@@ -203,7 +204,7 @@ async def test_a_past_surge_from_before_a_split_is_not_drawn(session_factory):
 
     message, _ = await _posted(session_factory)
 
-    assert "No past surge to draw." in message.post.images[1].description
+    assert "No past hit to draw." in message.post.images[1].description
 
 
 async def test_with_no_readings_the_graphs_are_left_out_with_the_reason(session_factory):
@@ -262,6 +263,19 @@ async def test_the_track_record_row_graphs_the_alerts_own_kind(session_factory):
 
     message, _ = await _posted(session_factory)
 
-    (row,) = [row for row in message.post.layout.rows if row.label == "Track record"]
+    (row,) = [row for row in message.post.layout.rows if row.label == "Track record: volume only"]
     assert row.graph in message.post.images
     assert f"{kind_count} past cases" in row.graph.description
+
+
+async def test_a_fact_that_cannot_be_read_is_counted_and_the_alert_still_posts(session_factory, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.alert_facts, "usual_volume", fail)
+    await _history(session_factory)
+
+    message, worker = await _posted(session_factory)
+
+    assert "Usual full day: unavailable, it could not be read" in message.text
+    assert worker.counters["fact_read_failures_total"] == 1

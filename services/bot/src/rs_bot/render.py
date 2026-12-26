@@ -611,7 +611,8 @@ def _volume_layout(
     size = move_size(change, typical)
     size_before = None if move is None else move_size(move.change_before, move.typical_before)
     response = price_response(change, size, size_before)
-    kind = _KIND_LABELS[volume_kind(figures.fired)].capitalize()
+    kind_label = _KIND_LABELS[volume_kind(figures.fired)]
+    kind = kind_label.capitalize()
     record_finding, record_fact, record_text = _record_at(track_record, track_record_failed, figures.polled_at)
 
     note = [
@@ -647,8 +648,8 @@ def _volume_layout(
                 price_graph,
             ),
             _row(
-                "Track record",
-                f"{kind}: {record_finding[0].lower()}{record_finding[1:]}",
+                f"Track record: {kind_label}",
+                record_finding,
                 [f"{kind} cases", record_text],
                 _HOW_TRACK_RECORD,
                 record_graph,
@@ -1296,7 +1297,7 @@ def render_report(report: ReportData) -> Post:
     if thread is None:
         layout = _with_track_records(layout, report.history)
     else:
-        check_finished(layout)
+        layout = _fitted(layout)
     post = Post(layout=layout, images=layout.images)
     if thread is not None and marked_report_id(post) != thread[0]:
         raise ValueError("the post's marker does not read back")
@@ -1310,9 +1311,24 @@ def _with_track_records(layout: Layout, history: HistorySection | None) -> Layou
     try:
         check_finished(full)
     except OverLimit:
-        full = replace(layout, rows=(*layout.rows, *_track_record_rows(history, brief=True)))
-        check_finished(full)
+        return _fitted(replace(layout, rows=(*layout.rows, *_track_record_rows(history, brief=True))))
     return full
+
+
+def _fitted(layout: Layout) -> Layout:
+    """A Report inside Discord's limits. One still over them drops the how-to-read lines of its
+    rows, the last row's first, only as many as it takes to fit. No figure is dropped."""
+    rows = list(layout.rows)
+    for index in reversed(range(len(rows))):
+        try:
+            check_finished(layout)
+            return layout
+        except OverLimit:
+            # `_row` closes each row's text with that line.
+            rows[index] = replace(rows[index], text=rows[index].text.rpartition("\n")[0])
+            layout = replace(layout, rows=tuple(rows))
+    check_finished(layout)
+    return layout
 
 
 def _trigger_colour(alert: Alert | None) -> discord.Colour:
