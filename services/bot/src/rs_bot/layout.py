@@ -66,7 +66,9 @@ def shared_by_line(mention: str) -> str:
 GRAPH_FAILED = "The graph is unavailable: it could not be read or drawn."
 GRAPH_LATE = "The graph is unavailable: it was not ready in time."
 GRAPH_REFUSED = "The graph is unavailable: Discord would not take the image."
-# The same in a row, where a `/report` has little room and several rows can each say it.
+# The same in fewer words for a row: a `/report` has little room and several rows can each say one.
+ROW_GRAPH_FAILED = "Graph could not be drawn."
+ROW_GRAPH_LATE = "Graph not ready in time."
 ROW_GRAPH_REFUSED = "Graph refused by Discord."
 
 

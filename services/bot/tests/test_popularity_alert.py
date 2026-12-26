@@ -15,7 +15,7 @@ import rs_bot.chart
 import rs_bot.graphs
 from rs_bot.counters import new_counters
 from rs_bot.graphs import SIZES_NOT_MEASURED, TOO_FEW_SIZES
-from rs_bot.layout import GRAPH_FAILED, GRAPH_LATE, GRAPH_REFUSED
+from rs_bot.layout import GRAPH_FAILED, GRAPH_LATE, GRAPH_REFUSED, ROW_GRAPH_FAILED
 from rs_bot.render import Post
 from rs_bot.sweep import SweepWorker
 from rs_bot.testing import CHANNEL, HIT, FakeDiscord, FixedClock, surge_alert
@@ -549,6 +549,6 @@ async def test_a_track_record_graph_that_cannot_be_drawn_is_left_out(session_fac
 
     row, _, worker = await _record_row_of(session_factory, _spread_record())
 
-    assert row.graph == GRAPH_FAILED
+    assert row.graph == ROW_GRAPH_FAILED
     assert worker.counters["graph_failures_total"] == 1
     assert "could not show the graph of the Alert on GME: sizes.png" in caplog.text

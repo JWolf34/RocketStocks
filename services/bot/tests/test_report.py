@@ -2312,8 +2312,12 @@ async def test_a_section_that_cannot_be_read_keeps_its_row(universe, monkeypatch
         assert row(sent, label).finding == "Price could not be read, volume 3.1x normal"
 
 
-@pytest.mark.parametrize("spread", [None, SPREAD], ids=["not measured", "graphs"])
-async def test_the_longest_report_fits_one_post(universe, synthetic_curve, spread):
+@pytest.mark.parametrize(
+    ("spread", "broken"),
+    [(None, ()), (SPREAD, ()), (SPREAD, ("draw_candle_graph", "draw_sizes_graph"))],
+    ids=["not measured", "graphs", "graphs failing"],
+)
+async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monkeypatch, spread, broken):
     """Every section at its longest, both Triggers and every kind of Track record."""
     await store_bars(universe, series("ABCD", rising(261, 0.03)), series("SPY", [100.0] * 261))
     await store_universe(universe, {"ABCD": "A" * 200, "SPY": "Index Fund"})
@@ -2338,6 +2342,12 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve, sprea
     )
     for day in days:
         await posted(universe, day)
+
+    def fail(*args):
+        raise RuntimeError("planted graph fault")
+
+    for name in broken:
+        monkeypatch.setattr(rs_bot.graphs, name, fail)
 
     sent = await report(universe, "ABCD")
 

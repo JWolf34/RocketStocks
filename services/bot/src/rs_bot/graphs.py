@@ -34,7 +34,15 @@ from rs_bot.chart import (
     draw_today_graph,
 )
 from rs_bot.hits import past_surge_days
-from rs_bot.layout import GRAPH_FAILED, GRAPH_LATE, PostImage, dollars, short_shares
+from rs_bot.layout import (
+    GRAPH_FAILED,
+    GRAPH_LATE,
+    ROW_GRAPH_FAILED,
+    ROW_GRAPH_LATE,
+    PostImage,
+    dollars,
+    short_shares,
+)
 from rs_bot.render import clip, day_text, eastern_time, measured_after, note_record
 from rs_domain import (
     BENCHMARK,
@@ -80,7 +88,11 @@ async def mention_history(
 
 
 async def _shown(
-    draw: Callable[[], Awaitable[PostImage | str]], failed: Callable[[], None]
+    draw: Callable[[], Awaitable[PostImage | str]],
+    failed: Callable[[], None],
+    *,
+    broken: str = GRAPH_FAILED,
+    late: str = GRAPH_LATE,
 ) -> PostImage | str:
     """What `draw` made, or the line saying why there is no image: its own, or that it failed
     or was not ready within GRAPH_SECONDS. `failed` logs and counts that, and is called while
@@ -93,7 +105,7 @@ async def _shown(
             return await draw()
     except Exception:
         failed()
-        return GRAPH_LATE if deadline.expired() else GRAPH_FAILED
+        return late if deadline.expired() else broken
 
 
 def _image(filename: str, data: bytes, description: str) -> PostImage:
@@ -126,7 +138,7 @@ async def sizes_graph(
         image = await asyncio.to_thread(draw_sizes_graph, cases, ordinary, count, record.horizon, measured)
         return _image(filename, image, _sizes_description(cases, ordinary, count, record.horizon, measured))
 
-    return await _shown(draw, failed)
+    return await _shown(draw, failed, broken=ROW_GRAPH_FAILED, late=ROW_GRAPH_LATE)
 
 
 def _sizes_description(
