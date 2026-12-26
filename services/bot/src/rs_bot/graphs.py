@@ -81,7 +81,7 @@ NO_READINGS = "The graph is unavailable: no 15-minute readings are stored for th
 NO_CONTRACTS_TRADED = "No graph: no contract traded."
 NO_SURGE = "No graph: no past Popularity surge."
 NO_SURGE_LISTED = "No graph: no Popularity surge among those listed."
-NOTHING_OF_SURGES = "No graph: the past Popularity surges have no multiple or return yet."
+NOTHING_OF_SURGES = "No graph: no multiple or return to draw for past surges."
 # Discord's limit on an image's text description.
 MAX_DESCRIPTION = 1024
 
@@ -282,8 +282,10 @@ def _surges_description(symbol: str, cases: tuple[SurgeCase, ...], as_of: date) 
     ]
     for case in cases:
         value = case.multiples[AROUND_DAYS]
-        if not case.normal:
+        if case.normal is None:
             mentions = "no normal to compare mentions with"
+        elif case.normal == 0:
+            mentions = "not normally discussed, so no multiple"
         else:
             mentions = "no reading on the day" if value is None else f"{value:.1f}x normal on the day"
         moves = ", ".join(

@@ -162,7 +162,7 @@ def test_the_graph_by_strike_adds_up_every_expiry_and_leaves_out_what_did_not_tr
 def test_the_graph_by_strike_leaves_a_far_strike_with_next_to_nothing_off_and_counts_it():
     chain = [
         contract("P", 1.0, volume=9), contract("C", 40.0, volume=990), contract("C", 41.0, volume=990),
-        contract("C", 400.0, volume=11),
+        contract("C", 400.0, volume=11), contract("P", 40.0, volume=50),
     ]
 
     graph = strikes_graph(chain)
@@ -174,3 +174,15 @@ def test_the_graph_by_strike_leaves_a_far_strike_with_next_to_nothing_off_and_co
 
 def test_a_chain_with_no_contract_traded_has_no_graph_by_strike():
     assert strikes_graph([contract("C"), contract("P")]) is None
+
+
+def test_the_graph_by_strike_always_draws_the_strike_with_the_most_of_each_side():
+    chain = [
+        contract("P", 5.0, volume=90), contract("P", 40.0, volume=5), contract("C", 40.0, volume=10_000),
+        contract("C", 41.0, volume=10_000),
+    ]
+
+    graph = strikes_graph(chain)
+
+    assert [s.strike for s in graph.strikes] == [5.0, 40.0, 41.0]
+    assert graph.outside == 0

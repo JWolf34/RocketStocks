@@ -2518,7 +2518,7 @@ async def test_past_surges_with_nothing_yet_to_draw_have_no_graph(universe):
 
     sent = await report(universe, "ABCD")
 
-    assert row(sent, "Past hits").graph == "No graph: the past Popularity surges have no multiple or return yet."
+    assert row(sent, "Past hits").graph == "No graph: no multiple or return to draw for past surges."
 
 
 async def test_a_thread_reports_graph_of_past_hits_leaves_its_own_alerts_hit_out(universe, monkeypatch):
@@ -2534,3 +2534,17 @@ async def test_a_thread_reports_graph_of_past_hits_leaves_its_own_alerts_hit_out
 
     ((cases, _),) = calls
     assert [case.hit.day for case in cases] == [date(2026, 11, 3)]
+
+
+def test_the_surges_figure_tells_a_normal_of_no_mentions_from_one_not_known():
+    none = (None,) * (2 * AROUND_DAYS + 1)
+    cases = tuple(
+        SurgeCase(PastHit(POPULARITY_SURGE, day, NOW, "", True, False, (0.01, 0.02, 0.03)), normal, none)
+        for day, normal in ((date(2026, 12, 17), 0), (date(2026, 11, 3), None))
+    )
+
+    mentions, _ = rs_bot.chart.surges_figure("ABCD", cases, NOW.date()).axes
+
+    assert [text.get_text() for text in mentions.texts] == [
+        "No multiple to draw\nno normal: Nov 3\nnot normally discussed: Dec 17"
+    ]

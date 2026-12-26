@@ -18,6 +18,7 @@ two threads at once, hence the lock.
 
 import io
 import math
+import textwrap
 import threading
 from datetime import date, datetime, timedelta
 
@@ -557,12 +558,14 @@ def _surge_mentions_axes(panel: Axes, cases: tuple[SurgeCase, ...], as_of: date)
     panel.set_xticks([-AROUND_DAYS, 0, AROUND_DAYS], [f"-{AROUND_DAYS} days", "surge", f"+{AROUND_DAYS} days"])
     panel.axvline(0, color=_GRID, linewidth=1.2, zorder=1)
     notes = ["mentions per day, x normal"]
-    unjudged = [surge_day(case.hit.day, as_of) for case in cases if not case.normal]
-    if unjudged:
-        notes.append(f"no normal: {', '.join(unjudged)}")
+    # A normal not known and one of no mentions both leave no multiple, for reasons of their own.
+    for why, normal in (("no normal", None), ("not normally discussed", 0)):
+        days = [surge_day(case.hit.day, as_of) for case in cases if case.normal == normal]
+        if days:
+            notes.append(textwrap.fill(f"{why}: {', '.join(days)}", width=44))
     drawn = [value for case in cases for value in case.multiples if value is not None]
     if not drawn:
-        _no_line(panel, "No mentions to hold\nagainst a normal")
+        _no_line(panel, "\n".join(["No multiple to draw", *notes[1:]]))
         return
     panel.set_ylim(0, max(*drawn, 1) * 1.45)  # room for the notes above the lines
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4))

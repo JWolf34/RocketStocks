@@ -111,6 +111,11 @@ def strikes_graph(contracts: Sequence[OptionContract]) -> StrikesGraph | None:
         sum(passed <= total * OFF_GRAPH for passed in accumulate(s.calls + s.puts for s in end))
         for end in (strikes, strikes[::-1])
     )
+    # The strike with the most of either side is always drawn, however little that is of all.
+    for side in ([s.calls for s in strikes], [s.puts for s in strikes]):
+        if most := max(side):
+            at = side.index(most)
+            low, high = min(low, at), min(high, len(strikes) - 1 - at)
     kept = tuple(strikes[low : len(strikes) - high])
     price = next((c.underlying_price for c in contracts if c.underlying_price is not None), None)
     return StrikesGraph(kept, price, total - sum(s.calls + s.puts for s in kept))
