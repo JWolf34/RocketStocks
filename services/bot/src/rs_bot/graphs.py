@@ -12,7 +12,22 @@ from functools import partial
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from rs_analysis.popularity import MentionsGraph, chart_start, mentions_graph
+from rs_analysis.options import StrikesGraph
+from rs_analysis.outcomes import HORIZONS
+from rs_analysis.past_hits import (
+    AROUND_DAYS,
+    NoMove,
+    PastHit,
+    SurgeCase,
+    surge_case,
+)
+from rs_analysis.popularity import (
+    MentionsGraph,
+    chart_start,
+    mentions_graph,
+    normal_popularity,
+)
+from rs_analysis.popularity_score import baseline_window
 from rs_analysis.price import LOOKBACK, Gap
 from rs_analysis.report import AVERAGE_LEAD, CandleGraph, candle_graph
 from rs_analysis.volume_graph import (
@@ -29,23 +44,29 @@ from rs_bot.chart import (
     draw_candle_graph,
     draw_mentions_graph,
     draw_sessions_graph,
+    draw_strikes_graph,
+    draw_surges_graph,
     draw_today_graph,
+    surge_day,
 )
 from rs_bot.hits import past_surge_days
 from rs_bot.layout import GRAPH_FAILED, GRAPH_LATE, PostImage, dollars, short_shares
-from rs_bot.render import clip, day_text, eastern_time
+from rs_bot.render import MAX_PAST_HITS, clip, day_text, eastern_time
 from rs_domain import (
     BENCHMARK,
+    POPULARITY_SURGE,
     IntradayReading,
     StoredDailyBar,
     TradingCalendar,
     eastern_day,
+    eastern_day_start,
 )
 from rs_query import (
     bars_with_benchmark,
     daily_bars_as_of,
     daily_mentions,
     intraday_readings,
+    popularity_window,
     readings_begin,
 )
 
@@ -56,6 +77,11 @@ GRAPH_SECONDS = 10.0
 # The past surges the Activity row's graph draws, the latest with stored readings.
 PAST_SURGES = 2
 NO_READINGS = "The graph is unavailable: no 15-minute readings are stored for this stock."
+# Why a Report's row has no graph, kept short: the post's characters are limited.
+NO_CONTRACTS_TRADED = "No graph: no contract traded."
+NO_SURGE = "No graph: no past Popularity surge."
+NO_SURGE_LISTED = "No graph: no Popularity surge among those listed."
+NOTHING_OF_SURGES = "No graph: the past Popularity surges have no multiple or return yet."
 # Discord's limit on an image's text description.
 MAX_DESCRIPTION = 1024
 
@@ -172,6 +198,99 @@ def _candle_description(symbol: str, graph: CandleGraph) -> str:
         said.append(f"Sessions without a bar: {missing}.")
     if len(polled) < len(graph.days):
         said.append(f"Days with no data: {len(graph.days) - len(polled)}.")
+    return " ".join(said)
+
+
+async def options_graph(
+    symbol: str, session: date, graph: StrikesGraph | None, *, failed: Callable[[], None]
+) -> PostImage | str:
+    """The graph of a Report's Options row, of the chain of `session`, or the line saying why
+    there is none. `graph` is None when no contract of it traded."""
+
+    async def draw() -> PostImage | str:
+        if graph is None:
+            return NO_CONTRACTS_TRADED
+        image = await asyncio.to_thread(draw_strikes_graph, symbol, session, graph)
+        return _image("options.png", image, _strikes_description(symbol, session, graph))
+
+    return await _shown(draw, failed)
+
+
+async def past_hits_graph(
+    session_factory: async_sessionmaker[AsyncSession],
+    symbol: str,
+    hits: tuple[PastHit, ...],
+    as_of: datetime,
+    *,
+    failed: Callable[[], None],
+) -> PostImage | str:
+    """The graph of a Report's Past hits row, or the line saying why there is none. `hits` are
+    all the row counts, newest first; the graph draws the Popularity surges among those it
+    lists. Nothing newer than `as_of` is read."""
+
+    async def draw() -> PostImage | str:
+        listed = [hit for hit in hits[:MAX_PAST_HITS] if hit.trigger == POPULARITY_SURGE]
+        if not listed:
+            return NO_SURGE_LISTED if any(hit.trigger == POPULARITY_SURGE for hit in hits) else NO_SURGE
+        async with session_factory() as session:
+            cases = tuple([await _surge(session, symbol, hit, as_of) for hit in listed])
+        if not any(
+            any(value is not None for value in case.multiples)
+            or any(not isinstance(move, NoMove) for move in case.hit.moves)
+            for case in cases
+        ):
+            return NOTHING_OF_SURGES
+        day = eastern_day(as_of)
+        image = await asyncio.to_thread(draw_surges_graph, symbol, cases, day)
+        return _image("past-hits.png", image, _surges_description(symbol, cases, day))
+
+    return await _shown(draw, failed)
+
+
+async def _surge(session: AsyncSession, symbol: str, hit: PastHit, as_of: datetime) -> SurgeCase:
+    around = timedelta(days=AROUND_DAYS)
+    ends = eastern_day_start(hit.day + around + timedelta(days=1)) - timedelta(microseconds=1)
+    highs = await daily_mentions(session, symbol, hit.day - around, min(as_of, ends))
+    window = await popularity_window(session, symbol, *baseline_window(hit.day))
+    return surge_case(hit, highs, normal_popularity(*window))
+
+
+def _strikes_description(symbol: str, session: date, graph: StrikesGraph) -> str:
+    low, high = graph.strikes[0].strike, graph.strikes[-1].strike
+    said = [
+        f"{symbol} contracts traded by strike, session of {day_text(session)}, calls above and puts below, "
+        f"strikes {dollars(low)} to {dollars(high)}."
+    ]
+    calls, puts = max(graph.strikes, key=lambda s: s.calls), max(graph.strikes, key=lambda s: s.puts)
+    if calls.calls:
+        said.append(f"Most calls: {calls.calls:,} at {dollars(calls.strike)}.")
+    if puts.puts:
+        said.append(f"Most puts: {puts.puts:,} at {dollars(puts.strike)}.")
+    if graph.price is None:
+        said.append("The chain has no stock price.")
+    else:
+        said.append(f"Stock price: {dollars(graph.price)}.")
+    if graph.outside:
+        said.append(f"{graph.outside:,} contracts at other strikes are not shown.")
+    return " ".join(said)
+
+
+def _surges_description(symbol: str, cases: tuple[SurgeCase, ...], as_of: date) -> str:
+    said = [
+        f"{symbol}, past Popularity surges only. Above: mentions per day from {AROUND_DAYS} days before each to "
+        f"{AROUND_DAYS} after, as a multiple of normal. Below: return against {BENCHMARK} after each."
+    ]
+    for case in cases:
+        value = case.multiples[AROUND_DAYS]
+        if not case.normal:
+            mentions = "no normal to compare mentions with"
+        else:
+            mentions = "no reading on the day" if value is None else f"{value:.1f}x normal on the day"
+        moves = ", ".join(
+            f"{horizon}d {move.value if isinstance(move, NoMove) else f'{move:+.1%}'}"
+            for horizon, move in zip(HORIZONS, case.hit.moves, strict=True)
+        )
+        said.append(f"{surge_day(case.hit.day, as_of)}: {mentions}; {moves}.")
     return " ".join(said)
 
 

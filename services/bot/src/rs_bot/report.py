@@ -2,9 +2,9 @@
 
 `build_report` reads nothing newer than its as-of time and answers with a finished
 `Post`, which every way of sending takes as it is. Each section reads for itself, so
-one that fails is logged, counted and says so while the others still show. The graph is
-read and drawn the same way (`graphs`): without it the post says it is unavailable. The past
-hits of both Triggers are read once for their section and the Track records.
+one that fails is logged, counted and says so while the others still show. The graphs are
+read and drawn the same way (`graphs`): without one the post says it is unavailable. The past
+hits of both Triggers are read once for their section, its graph and the Track records.
 
 Price and volume each add a line on the session under way, from the latest intraday reading
 at or before the as-of time: from the first mark of a session until that session's daily bar
@@ -14,6 +14,7 @@ Every way of sending one goes through `send_with_fallback`, as an Alert does, so
 image never costs the text.
 """
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -31,7 +32,12 @@ from rs_analysis.intraday import (
     session_elapsed,
     volume_today,
 )
-from rs_analysis.options import NoOpenInterest, options_activity
+from rs_analysis.options import (
+    NoOpenInterest,
+    OptionsActivity,
+    options_activity,
+    strikes_graph,
+)
 from rs_analysis.past_hits import PastHit, announced_kinds
 from rs_analysis.popularity import normal_popularity
 from rs_analysis.popularity_score import baseline_window
@@ -42,8 +48,9 @@ from rs_analysis.price import (
     volume_reading,
 )
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.graphs import report_graph
+from rs_bot.graphs import options_graph, past_hits_graph, report_graph
 from rs_bot.hits import trigger_history
+from rs_bot.layout import PostImage
 from rs_bot.render import (
     HistorySection,
     NoOptions,
@@ -284,7 +291,7 @@ async def _options(session: AsyncSession, symbol: str, as_of: datetime) -> Optio
         previous_session=previous,
         earlier_totals=[s.contracts_traded for s in earlier if s.contracts_traded is not None],
     )
-    return OptionsSection(day, activity)
+    return OptionsSection(day, activity, strikes_graph(stored.contracts))
 
 
 # Each Trigger and when its stored data begins, in the order a Report names them.
@@ -370,7 +377,29 @@ async def build_report(
         earnings = alert_next_earnings(thread[1])
     else:
         earnings = await part("read the next earnings", lambda s: _next_earnings(s, symbol, as_of, calendar=calendar))
-    graph = await report_graph(session_factory, symbol, as_of, failed=lambda: failed("draw the graph"))
+
+    async def options_row_graph() -> str | PostImage | None:
+        # A stock with no activity to show keeps the row's reason, and has no graph.
+        if options is None or options.session is None or not isinstance(options.found, OptionsActivity):
+            return None
+        return await options_graph(
+            symbol, options.session, options.by_strike, failed=lambda: failed("draw the options graph")
+        )
+
+    async def past_hits_row_graph() -> str | PostImage | None:
+        # The benchmark's hits are not measured, and the row says so.
+        if history is None or symbol == BENCHMARK:
+            return None
+        return await past_hits_graph(
+            session_factory, symbol, history.hits, as_of, failed=lambda: failed("draw the past hits graph")
+        )
+
+    # Together, so the Report waits for them as long as for one.
+    graph, options_image, past_hits_image = await asyncio.gather(
+        report_graph(session_factory, symbol, as_of, failed=lambda: failed("draw the graph")),
+        options_row_graph(),
+        past_hits_row_graph(),
+    )
     return render_report(
         ReportData(
             symbol=symbol,
@@ -384,5 +413,7 @@ async def build_report(
             earnings=earnings or FactUnavailable(reason="it could not be read"),
             graph=graph,
             thread=thread,
+            options_graph=options_image,
+            past_hits_graph=past_hits_image,
         )
     )

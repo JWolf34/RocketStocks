@@ -9,6 +9,9 @@ A Volume surge Alert has two: the last sessions in 15-minute steps (price above 
 traded, a typical day dashed), and today's shares so far against the usual full day and past
 surges, above the stock's and SPY's change. Their times are New York's.
 
+A Report's rows have one of the contracts traded by strike, calls above the line and puts below,
+and one of its past Popularity surges: mentions around each, above its return against SPY.
+
 Drawing blocks, so callers run it off the event loop. matplotlib is not safe to use from
 two threads at once, hence the lock.
 """
@@ -24,6 +27,9 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 
+from rs_analysis.options import StrikesGraph
+from rs_analysis.outcomes import HORIZONS
+from rs_analysis.past_hits import AROUND_DAYS, NoMove, SurgeCase
 from rs_analysis.popularity import ChartData, MentionDay, MentionsGraph, polled_days
 from rs_analysis.price import Gap, Missing
 from rs_analysis.report import Candle, CandleGraph
@@ -181,6 +187,23 @@ def _no_line(panel: Axes, why: str) -> None:
     panel.text(
         0.5, 0.5, why, transform=panel.transAxes, ha="center", va="center", color=_MUTED, fontsize=_TEXT,
     )
+
+
+def _note(panel: Axes, x: float, y: float, text: str, *, size: int = _TEXT - 3) -> None:
+    """Words in a corner of a panel: (x, y) as shares of it, anchored on the side they are near."""
+    panel.text(
+        x, y, text, transform=panel.transAxes, ha="left" if x < 0.5 else "right",
+        va="bottom" if y < 0.5 else "top", color=_INK, fontsize=size, bbox=_BACKING, zorder=4,
+    )
+
+
+def _percent_axis(panel: Axes, drawn: list[float], room: float) -> None:
+    """A y axis of changes, level either side of zero and `room` times the largest drawn."""
+    reach = max(MIN_CHANGE, *(abs(value) * room for value in drawn))
+    panel.set_ylim(-reach, reach)
+    panel.axhline(0, color=_MUTED, linewidth=1)
+    panel.yaxis.set_major_locator(MaxNLocator(nbins=4, symmetric=True))
+    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value * 100:+.10g}%" if value else "0%"))
 
 
 def _style(panel: Axes, title: str) -> None:
@@ -427,11 +450,7 @@ def _changes(panel: Axes, symbol: str, today: GraphSession, benchmark: GraphSess
     if not ends:
         _no_line(panel, "No price change: no previous close")
         return
-    reach = max(MIN_CHANGE, *(abs(value) * 1.4 for value in drawn))
-    panel.set_ylim(-reach, reach)
-    panel.axhline(0, color=_MUTED, linewidth=1)
-    panel.yaxis.set_major_locator(MaxNLocator(nbins=4, symmetric=True))
-    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value * 100:+.10g}%" if value else "0%"))
+    _percent_axis(panel, drawn, 1.4)
     # The higher of the two is labelled above its line's end and the other below.
     for place, (name, colour, at, value) in enumerate(sorted(ends, key=lambda end: end[-1])):
         above = place == len(ends) - 1
@@ -451,3 +470,125 @@ def _axis_shares(value: float) -> str:
 
 def _clock(moment: datetime) -> str:
     return f"{moment.astimezone(EASTERN):%I:%M}".lstrip("0")
+
+
+def draw_strikes_graph(symbol: str, session: date, graph: StrikesGraph) -> bytes:
+    """The graph of a Report's Options row as a PNG."""
+    with _lock:
+        return _png(strikes_figure(symbol, session, graph))
+
+
+def draw_surges_graph(symbol: str, cases: tuple[SurgeCase, ...], as_of: date) -> bytes:
+    """The graph of a Report's Past hits row as a PNG."""
+    with _lock:
+        return _png(surges_figure(symbol, cases, as_of))
+
+
+def strikes_figure(symbol: str, session: date, graph: StrikesGraph) -> Figure:
+    figure = Figure(figsize=_SIZE, facecolor=_SURFACE, layout="constrained")
+    panel = figure.subplots()
+    _style(panel, f"{symbol} contracts by strike, {session:%a %b} {session.day}")
+    strikes = [s.strike for s in graph.strikes]
+    shown = [*strikes, *([] if graph.price is None else [graph.price])]
+    reach = max(shown) - min(shown) or max(shown) * 0.1
+    gap = min((high - low for low, high in zip(strikes, strikes[1:], strict=False)), default=reach / 10)
+    # Never so thin that a phone loses it.
+    width = max(gap * 0.8, reach / 120)
+    panel.bar(strikes, [s.calls for s in graph.strikes], width=width, color=_BARS)
+    panel.bar(strikes, [-s.puts for s in graph.strikes], width=width, color=_LINE)
+    top = max(max(s.calls, s.puts) for s in graph.strikes) * 1.6  # room for the words
+    panel.set_ylim(-top, top)
+    panel.set_xlim(min(shown) - reach * 0.05 - width, max(shown) + reach * 0.05 + width)
+    panel.axhline(0, color=_MUTED, linewidth=1)
+    panel.yaxis.set_major_locator(MaxNLocator(nbins=6, symmetric=True, integer=True))
+    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: _axis_shares(abs(value))))
+    panel.xaxis.set_major_locator(MaxNLocator(nbins=5))
+    panel.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
+    _note(panel, 0.01, 0.98, "Calls (up)", size=_TEXT - 2)
+    below = "Puts (down)"
+    if graph.outside:
+        below += f"\n{graph.outside:,} at other strikes not shown"
+    _note(panel, 0.01, 0.02, below, size=_TEXT - 2)
+    if graph.price is None:
+        _note(panel, 0.99, 0.98, "No stock price in the chain")
+    else:
+        panel.axvline(graph.price, color=_INK, linewidth=1.5, linestyle="--", zorder=3)
+        # Beside the line, on the side with more room.
+        right = graph.price <= sum(panel.get_xlim()) / 2
+        panel.annotate(
+            f"price {dollars(graph.price)}", (graph.price, 0.9), xycoords=("data", "axes fraction"),
+            xytext=(4 if right else -4, 0), textcoords="offset points", ha="left" if right else "right",
+            color=_INK, fontsize=_TEXT - 1, fontweight="bold", bbox=_BACKING, zorder=4,
+        )
+    return figure
+
+
+# One for each past surge, newest first, so that none is told apart by colour alone.
+_SURGES = ((_INK, "o"), (_BARS, "s"), (_LINE, "^"), (_AVERAGE, "D"), (_PAST, "v"))
+
+
+def surge_day(day: date, as_of: date) -> str:
+    year = "" if day.year == as_of.year else f" {day.year}"
+    return f"{day:%b} {day.day}{year}"
+
+
+def surges_figure(symbol: str, cases: tuple[SurgeCase, ...], as_of: date) -> Figure:
+    """`cases` are newest first, at most as many as there are markers."""
+    figure = Figure(figsize=_REPORT_SIZE, facecolor=_SURFACE, layout="constrained")
+    mentions, after = figure.subplots(2, 1)
+    _style(mentions, f"{symbol} Popularity surges only")
+    _style(after, f"Return vs {BENCHMARK} after each")
+    offsets = range(-AROUND_DAYS, AROUND_DAYS + 1)
+    horizons = range(len(HORIZONS))
+    for case, (colour, marker) in zip(cases, _SURGES[: len(cases)], strict=True):
+        style = {"color": colour, "marker": marker, "markersize": 5, "linewidth": 1.8}
+        label = surge_day(case.hit.day, as_of)
+        mentions.plot(offsets, [_number(value) for value in case.multiples], label=label, **style)
+        moves = [math.nan if isinstance(move, NoMove) else move for move in case.hit.moves]
+        after.plot(horizons, moves, **style)
+    _surge_mentions_axes(mentions, cases, as_of)
+    _surge_moves_axes(after, cases, as_of)
+    _legend(figure)
+    return figure
+
+
+def _surge_mentions_axes(panel: Axes, cases: tuple[SurgeCase, ...], as_of: date) -> None:
+    panel.set_xlim(-AROUND_DAYS - 0.5, AROUND_DAYS + 0.5)
+    panel.set_xticks([-AROUND_DAYS, 0, AROUND_DAYS], [f"-{AROUND_DAYS} days", "surge", f"+{AROUND_DAYS} days"])
+    panel.axvline(0, color=_GRID, linewidth=1.2, zorder=1)
+    notes = ["mentions per day, x normal"]
+    unjudged = [surge_day(case.hit.day, as_of) for case in cases if not case.normal]
+    if unjudged:
+        notes.append(f"no normal: {', '.join(unjudged)}")
+    drawn = [value for case in cases for value in case.multiples if value is not None]
+    if not drawn:
+        _no_line(panel, "No mentions to hold\nagainst a normal")
+        return
+    panel.set_ylim(0, max(*drawn, 1) * 1.45)  # room for the notes above the lines
+    panel.yaxis.set_major_locator(MaxNLocator(nbins=4))
+    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:,.10g}x"))
+    panel.axhline(1, color=_MUTED, linewidth=1, linestyle="--")
+    _note(panel, 0.01, 0.98, "\n".join(notes))
+    for case in cases:  # the newest with a value on its surge's day
+        value = case.multiples[AROUND_DAYS]
+        if value is not None:
+            _mark(panel, 0, value, f"{value:.1f}x {surge_day(case.hit.day, as_of)}", after=True)
+            return
+
+
+def _surge_moves_axes(panel: Axes, cases: tuple[SurgeCase, ...], as_of: date) -> None:
+    panel.set_xlim(-0.4, len(HORIZONS) - 0.6)
+    panel.set_xticks(range(len(HORIZONS)), [f"{horizon}d" for horizon in HORIZONS])
+    drawn = [move for case in cases for move in case.hit.moves if not isinstance(move, NoMove)]
+    if not drawn:
+        _no_line(panel, "No return yet due and measurable")
+        return
+    _percent_axis(panel, drawn, 1.6)
+    if len(drawn) < len(cases) * len(HORIZONS):
+        _note(panel, 0.01, 0.98, "due or n/a: not drawn")
+    for case in cases:  # the newest with a return, at its latest horizon
+        known = [(x, move) for x, move in enumerate(case.hit.moves) if not isinstance(move, NoMove)]
+        if known:
+            x, move = known[-1]
+            _mark(panel, x, move, f"{move:+.1%} {surge_day(case.hit.day, as_of)}", after=x == 0)
+            return
