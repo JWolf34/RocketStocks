@@ -20,12 +20,9 @@ def test_psycopg_conninfo_strips_the_sqlalchemy_driver():
     )
 
 
-class _Channel:
-    guild = discord.Object(id=1)
-
-
 class _Client:
-    """Enough of discord.Client for start-up: logs in, resolves a text channel and stays up."""
+    """Enough of discord.Client for start-up: logs in and stays up. It can fetch no channel,
+    so start-up must need none."""
 
     user = discord.Object(id=2)
 
@@ -37,9 +34,6 @@ class _Client:
 
     async def connect(self) -> None:
         await asyncio.Event().wait()
-
-    async def fetch_channel(self, channel_id: int) -> _Channel:
-        return _Channel()
 
     async def wait_until_ready(self) -> None:
         pass
@@ -75,7 +69,6 @@ async def test_start_up_gives_the_report_command_and_the_thread_reports_the_trad
 
     tree = type("Tree", (), {"sync": staticmethod(sync)})
     monkeypatch.setattr(discord, "Client", _Client)
-    monkeypatch.setattr(discord, "TextChannel", _Channel)
     monkeypatch.setattr(discord.app_commands, "CommandTree", lambda client: tree())
     monkeypatch.setattr(bot_main, "register_commands", lambda *args, **kwargs: None)
     monkeypatch.setattr(bot_main, "start_metrics_server", lambda *args: (None, None))
@@ -89,7 +82,6 @@ async def test_start_up_gives_the_report_command_and_the_thread_reports_the_trad
     monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", lambda *args: None)
     monkeypatch.setenv("RS_DB_URL", "postgresql+psycopg://u:p@localhost:1/none")
     monkeypatch.setenv("RS_BOT_DISCORD_TOKEN", "token")
-    monkeypatch.setenv("RS_BOT_ALERT_CHANNEL_ID", "3")
     settings = BotSettings(_env_file=None)
 
     assert await bot_main.run_bot(settings) == 0

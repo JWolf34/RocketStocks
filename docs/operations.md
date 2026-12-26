@@ -1,7 +1,7 @@
 # Operations
 
 This is the operator's guide to running RocketStocks on the deploy VM.
-It covers making a release, deploying it as a Portainer stack, upgrading and rolling back, signing in to Schwab, serving the read API, the two rehearsals, the nightly sweep and the night that records it, day-to-day procedures, disk space, and what to back up and how to restore it.
+It covers making a release, deploying it as a Portainer stack and setting it up in Discord, upgrading and rolling back, signing in to Schwab, serving the read API, the two rehearsals, the nightly sweep and the night that records it, day-to-day procedures, disk space, and what to back up and how to restore it.
 Each procedure lists the exact commands and what to expect.
 
 ## Conventions
@@ -33,7 +33,7 @@ Each procedure lists the exact commands and what to expect.
   `rs_run migrate "$(rs_image)" python -m <tool>` runs one in a throwaway container of the deployed version with the variables of the `migrate` container, among them the superuser DSN; `rs_run ingest` gives it ingest's (the Schwab credentials and ingest's database role).
   A file the tool reads goes in as a read-only mount, for example `-v ~/file:/data/file:ro` before the image.
   SQL snippets run through `psql`, and the `-X`, `-At` and heredoc uses pass extra flags to it.
-- On a development machine the same tools also run from the shared venv (`uv sync --all-packages`, then `.venv/bin/python -m ...`), with `.env`'s `RS_DB_URL`, the superuser DSN on `127.0.0.1:5498`, exported first (do not source `.env`: it has unquoted spaces and CRLF line endings):
+- On a development machine the same tools also run from the shared venv (`uv sync --all-packages`, then `.venv/bin/python -m ...`), with `.env`'s `RS_DB_URL`, the superuser DSN on `127.0.0.1:5498`, exported first (if you copied `.env` from `.env.example`, uncomment that line and put your `RS_DB_PASSWORD` in it; do not source `.env`: it has unquoted spaces and CRLF line endings):
   ```
   export RS_DB_URL="$(grep '^RS_DB_URL=' .env | cut -d= -f2- | tr -d '\r')"
   ```
@@ -42,21 +42,41 @@ Each procedure lists the exact commands and what to expect.
 
 ## Variables to set in production
 
-These are all in `env.example` with a comment; set them in the stack's variables.
-These need setting:
+The stack's variables hold secrets, wiring and a few debug settings.
+`env.example` comments each one and groups them as below.
 
-- `RS_BOT_ADMIN_USER_ID`: set it to your own Discord user id.
-  Without it, token-age DMs go to the Discord application's owner, who may not be the guild owner, and only the guild owner may run `/setup schwab`.
-  `/setup` is hidden from everyone but server administrators, so the operator also needs the Administrator permission (see "Discord permissions and role pings").
-- `RS_BOT_ALERT_CHANNEL_ID`: the private channel Alerts post to.
+Required, the lines that are not commented out:
+
+- `RS_DB_PASSWORD`, `RS_DB_PASSWORD_INGEST`, `RS_DB_PASSWORD_BOT` and `RS_DB_PASSWORD_SERVE`: four different database passwords, each from `openssl rand -hex 24`.
+- `SCHWAB_API_KEY` and `SCHWAB_API_SECRET`: from your Schwab developer app.
+- `RS_EDGAR_USER_AGENT`: the identity EDGAR requires, for example `RocketStocks you@example.com`.
+- `RS_BOT_DISCORD_TOKEN`: from your Discord application.
+- `RS_SERVE_API_KEY`: the key callers of the read API send, from `openssl rand -hex 32`.
+
+Optional, commented out until you set them:
+
 - `RS_OPS_WEBHOOK_URL`: a webhook on a private ops channel.
-  Ingest, the bot and serve all read it.
-  Unset, Ops pings are only logged at ERROR.
-- `RS_EDGAR_USER_AGENT`: required by ingest, for example `RocketStocks you@example.com`.
-- `RS_DB_PASSWORD_SERVE`, `RS_SERVE_API_KEY` and `RS_SERVE_BIND`: serve's database password, API key and address (see "The read API (serve)").
+  Set it: ingest, the bot and serve all read it, and unset, Ops pings are only logged at ERROR.
+- `RS_BOT_ADMIN_USER_ID`: your own Discord user id.
+  Set it: without it, token-age DMs go to the Discord application's owner, who may not be the guild owner, and only the guild owner may run `/setup schwab`.
+  `/setup` is hidden from everyone but server administrators, so the operator also needs the Administrator permission (see "Discord permissions and role pings").
+- `SCHWAB_CALLBACK_URL`: only if your Schwab app registers another callback URL than `https://127.0.0.1:8182`.
+- `RS_SERVE_BIND`: the address the read API is published on (see "The read API (serve)").
 
-Optional tunables you may touch during the rehearsals: `RS_BOT_POST_MAX_ATTEMPTS` (default 5), `RS_BOT_SWEEP_SECONDS` (60), `RS_INGEST_AUTH_POLL_SECONDS` (15), `RS_INGEST_TOKEN_POLL_SECONDS` (60).
-Compose passes each one through only when it is set as a stack variable.
+Debugging and incidents, left unset in normal use: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE`, `RS_LOG_LEVEL` and `RS_LOG_FORMAT`.
+
+Development only, never set in the stack: `RS_DB_URL`, `RS_INGEST_METRICS_PORT`, `RS_BOT_METRICS_PORT`, `RS_SERVE_METRICS_PORT`, `RS_SERVE_HOST` and `RS_SERVE_PORT`.
+
+These are not variables: they are chosen in Discord, stored in the database and changed without a restart.
+
+| Setting | Command |
+| --- | --- |
+| The Alert channel and the paper trading channel | `/setup channels` |
+| What each Trigger posts | `/setup posting` |
+| Which role each Trigger pings | `/setup roles` |
+| The Schwab sign-in | `/setup schwab` |
+
+`/setup show` lists them all, with the Ops webhook and the admin user, and marks what is missing.
 
 ## Make a release
 
@@ -85,9 +105,9 @@ The release's notes say whether the database schema changed: since the full rele
 ## First deploy
 
 1. On the repo's Releases page, pick a release and download its `docker-compose.yml` and `env.example`.
-2. Fill in every uncommented line of `env.example` in a copy named `.env` on your own machine, and keep that copy somewhere safe.
-   Generate each `RS_DB_PASSWORD_*` role password with `openssl rand -hex 24`.
-   The `RS_DB_URL` line is for development and is not needed.
+2. Make a copy of `env.example` named `.env` on your own machine, fill it in and keep it somewhere safe (see "Variables to set in production").
+   Fill in every line that is not commented out, then uncomment and set `RS_OPS_WEBHOOK_URL` and `RS_BOT_ADMIN_USER_ID`: `/setup show` marks each as missing until it is set.
+   Uncomment `RS_SERVE_BIND` too if other machines are to call the read API.
 3. Create the Discord application and bot, invite it to your server with the permissions in "Discord permissions and role pings", and copy the token into `RS_BOT_DISCORD_TOKEN`.
    The bot uses default intents only.
 4. In Portainer, open the VM's environment, then Stacks, "Add stack".
@@ -108,13 +128,23 @@ The release's notes say whether the database schema changed: since the full rele
    `migrate` must show `Exited (0)`, `current` must print the head revision and `check` must report no drift.
    `ingest`, `bot` and `serve` must be `healthy` within a minute or two, on the image of the version you picked.
    Ingest starts with no Schwab token, so it pauses Schwab jobs and sends one Ops ping; the Popularity poll keeps running.
-   Do the Schwab sign-in next.
+   The bot starts with no Alert channel and sends one Ops ping, `No usable Alert channel: ...`.
+   The steps below put both right.
 6. Confirm the poll is writing:
    ```
    docker logs rocketstocks-v2-ingest-1 2>&1 | grep "popularity poll"
    psql -c "SELECT polled_at, count(*) FROM popularity_snapshot WHERE origin = 'live' GROUP BY 1 ORDER BY 1 DESC LIMIT 3"
    ```
-7. Set up your backups before the data is worth keeping (see "What to back up and how to restore").
+7. In Discord, as the guild owner or the user in `RS_BOT_ADMIN_USER_ID`, run `/setup schwab` (see "Schwab sign-in with `/setup schwab`").
+8. As an administrator, choose the channels with `/setup channels add`: once with purpose "Alerts" and once with purpose "Paper trading" (see "The Alert channel" and "The paper trading channel").
+   No Alert posts until its channel is chosen.
+9. Choose what each Trigger posts with `/setup posting`: Popularity surge On, which is also what it is with nothing chosen, and Volume surge Off.
+   Volume surge is turned on later, by the launch steps in "Volume surge".
+10. Set up the role pings: create a mentionable role per Trigger and map it with `/setup roles add` (see "Discord permissions and role pings").
+11. Run `/setup show`.
+    Nothing in its answer may carry a warning mark; a line that does ends with the command or variable that fixes it.
+    A variable is fixed by adding it to the stack's variables and clicking "Update the stack".
+12. Set up your backups before the data is worth keeping (see "What to back up and how to restore").
 
 ### When a deployment fails
 
@@ -136,6 +166,7 @@ Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketS
 
 1. Pick a release made from the code the old stack runs, or newer.
    A release older than the database's schema fails in `migrate` with `Can't locate revision`, having changed nothing.
+   If the checkout's `.env` names an Alert channel and the release reads it from `/setup` instead, read "Upgrading to settings in `/setup`" now and follow it along the way.
 2. Copy `.env` out of the checkout, to the VM's home directory and to your own machine:
    ```
    cp .env ~/rocketstocks.env
@@ -171,6 +202,7 @@ Run the commands from the checkout (on the deploy VM, `~/RocketStocks/v2/RocketS
 
 Do not upgrade from 18:05 ET until the evening's daily bars finish (a `daily_bars through` line in ingest's log), or from 07:00 to 09:30 ET: a restart then can lose the night's chains.
 Read the new release's notes, and those of every release you skip, for a schema change.
+If the stack's variables still name an Alert channel, read "Upgrading to settings in `/setup`" below before step 1.
 
 1. Fetch the new image first, so that a slow pull comes before the backup and the stop is short: `docker pull ghcr.io/jwolf34/rocketstocks:<version>`.
    Then back up while the services still run, even without a schema change: migrations change stored rows.
@@ -198,12 +230,55 @@ Fix it and update the stack again, or roll back (see also "When a deployment fai
 A poll boundary missed while ingest was stopped is caught up once it starts, if it is the one boundary before the current one; older ones are lost.
 
 The migrate gate also drops the `rs_mcp` and `rs_research` database roles that an earlier release created, wherever they exist.
-If your variables still have `RS_DB_PASSWORD_MCP` and `RS_DB_PASSWORD_RESEARCH`, nothing reads them any more and they can be deleted.
+
+### Upgrading to settings in `/setup`
+
+This applies when the stack's variables name an Alert channel: the running release reads that channel, and whether Volume surge posts, from variables.
+The new release reads both from the database, where nothing is chosen yet, and imports no old value.
+
+Before you stop the services:
+
+- Note the Alert channel the stack's variables name, and give the bot there the permissions in "The Alert channel"; `add` refuses a channel where one is missing.
+- Note whether Volume surge posts, and whether it posts price moves only: the running release's `env.example` explains its two posting variables.
+- Keep a copy of the stack's variables while you may still roll back: an earlier release reads the old ones.
+
+Edit the variables as you deploy the new release, in step 3 before you click "Update the stack" (on the move to Portainer, in its step 5 before "Deploy the stack"), so that one deployment does it all.
+Set `RS_OPS_WEBHOOK_URL` and `RS_BOT_ADMIN_USER_ID` if they are not set.
+The old variables left in the stack do nothing; delete these, where present:
+
+- `RS_BOT_ALERT_CHANNEL_ID`
+- `RS_BOT_SWEEP_SECONDS`
+- `RS_BOT_POST_MAX_ATTEMPTS`
+- `RS_INGEST_VOLUME_SURGE_POSTING`
+- `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING`
+- `RS_INGEST_VOLUME_SURGE_MIN_PRICE`
+- `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME`
+- `RS_INGEST_VOLUME_SURGE_START_MINUTES`
+- `RS_INGEST_TOKEN_POLL_SECONDS`
+- `RS_INGEST_AUTH_POLL_SECONDS`
+- `RS_INGEST_SHUTDOWN_GRACE_SECONDS`
+- `RS_INGEST_DAILY_BARS_STOP_AT`
+- `RS_INGEST_HEALTH_MAX_AGE_SECONDS`
+- `RS_OPS_DEDUP_WINDOW_SECONDS`
+- `RS_OPS_TIMEOUT_SECONDS`
+- `RS_DB_PASSWORD_MCP`
+- `RS_DB_PASSWORD_RESEARCH`
+
+Delete any other variable that the release's `env.example` does not list, too.
+
+Once the new services are up and checked, and **within an hour of upgrading**, as an administrator:
+
+1. Run `/setup channels add`, purpose "Alerts", and choose that channel.
+   No Alert posts until you do: they wait, and one whose hit is over an hour old is recorded as stale and never posts.
+2. If Volume surge should post, run `/setup posting`, choose Volume surge and On, or Price moves only.
+   It is off until you do, and a hit while it is off is stored `withheld` and never posts.
+3. Run `/setup show` and fix every line with a warning mark, as in "First deploy", step 11.
 
 ## Roll back
 
 Rolling back is deploying the earlier version, outside the same hours.
 If the two releases' compose files pin different `timescale/timescaledb` images, keep the newer `image:` line of `timescaledb` in the file you paste: an older image may not load a database whose extension was updated.
+If you deleted old variables when upgrading (see "Upgrading to settings in `/setup`") and the earlier release reads them, put them back from your copy before you click "Update the stack".
 
 **The schema did not change** between the two versions (the newer release's notes say so, and so does every release in between):
 
@@ -267,6 +342,31 @@ Alerts ping by Trigger, so people opt in to what pings them:
    The menu is private to the member.
    If the bot could not change a role, the menu says which one.
 
+### `/setup`
+
+`/setup` is hidden from members who are not administrators (Administrator is the default member permission).
+A server administrator can widen or narrow that under Server Settings, Integrations.
+`/setup schwab` also checks that the caller is the guild owner or `RS_BOT_ADMIN_USER_ID`.
+
+`/setup show` answers, to you alone, with each channel, each Trigger's posting and role, when the Schwab sign-in expires, whether the Ops webhook is set and who the admin user is.
+A line with a warning mark is missing or broken and ends with the command or variable that fixes it; a Trigger that is off or pings no role is a choice and is not marked.
+No secret is shown.
+Every change of a channel, a posting choice or a role is logged by the `bot` with the member's Discord id and the old and new value.
+
+### The Alert channel
+
+Alerts post to one channel, best a private one, chosen by an administrator with `/setup channels add`, purpose "Alerts".
+`/setup channels show` shows it and `/setup channels remove` clears it; a change needs no restart (see "Move the Alert channel").
+There the bot needs View Channel, Send Messages, Embed Links, Read Message History, Create Public Threads and Send Messages in Threads; `add` refuses a channel where one is missing and names it.
+Without Attach Files it sets the channel and warns that charts will be left out.
+
+While there is no channel the bot can post in (none chosen, the channel deleted, or one of those permissions taken away), Alerts wait without using up attempts, and Ops gets one ping, `No usable Alert channel: ...`.
+The bot looks again every minute and pings once more when there is a usable channel; the waiting Alerts then post, except those whose hit is over an hour old, which are recorded as stale.
+The bot starts and `/report`, `/trade` and `/setup` work without one.
+A Discord outage is not a missing channel: sends are retried as usual.
+
+The choice is stored in the `channel_setting` table of the database, so the backup carries it.
+
 ### The paper trading channel
 
 Each filled paper trade posts one line for everyone, such as `Sam bought 10 NVDA at $182.40 (10:42 AM ET)`, and pings nobody.
@@ -282,10 +382,6 @@ Without a channel, trading works and nothing is posted.
 A fill made before the channel was chosen, or one over an hour old, is never posted (`paper_fill.delivery` of `stale`).
 The choice is stored in the `channel_setting` table of the database, so the backup carries it.
 
-`/setup` is hidden from members who are not administrators (Administrator is the default member permission).
-A server administrator can widen or narrow that under Server Settings, Integrations.
-`/setup schwab` also checks that the caller is the guild owner or `RS_BOT_ADMIN_USER_ID`.
-
 ### Splits and holds
 
 A **hold** is paper trading's answer to a stock that may have split: nobody can trade it, holdings of it keep their value at the close of the session before and say why (shares bought the day the hold was raised, less those sold that day, keep it at the player's fill price instead, and so does SPY for an account opened since), and trades waiting on it neither fill nor run out.
@@ -300,7 +396,7 @@ Otherwise it releases the hold unchanged, once Schwab's history reaches the day 
 Both log `<stock> is no longer on hold`.
 
 A hold that two evenings have not settled sends one Ops ping, `Paper trading: <stock> has been on hold since <day> ...`.
-It comes within half an hour of the time the second evening's bars pass has to stop (3 a.m. Central by default), with the Popularity poll, whether or not the pass ran and whether or not Schwab is signed in.
+It comes within half an hour of the time the second evening's bars pass has to stop (3 a.m. Central), with the Popularity poll, whether or not the pass ran and whether or not Schwab is signed in.
 No pass has got that stock's history up to that day: find out why with `docker logs rocketstocks-v2-ingest-1 2>&1 | grep <stock>` (a halted stock has no new bar; Schwab may be failing or refusing the symbol).
 It is released by the first evening that gets the history.
 If it cannot wait, and you have checked that the stock did not split, release it by hand; a trade that was waiting on it is then cancelled for want of a price:
@@ -366,7 +462,7 @@ docker exec -it rocketstocks-v2-ingest-1 python -m rs_ingest.tools.login --manua
 In Portainer instead: Containers, `rocketstocks-v2-ingest-1`, Console, "Connect", then `python -m rs_ingest.tools.login --manual`.
 If ingest is not running, use `rs_run ingest -it "$(rs_image)" python -m rs_ingest.tools.login --manual`.
 On a development machine with a browser, `.venv/bin/python -m rs_ingest.tools.login` opens the sign-in itself; it needs `SCHWAB_API_KEY`, `SCHWAB_API_SECRET`, `RS_EDGAR_USER_AGENT` and a superuser or ingest `RS_DB_URL` in the environment.
-Ingest notices the new token on its next token poll (`RS_INGEST_TOKEN_POLL_SECONDS`): it resumes Schwab jobs when the stored token's database timestamp is newer than when they were paused.
+Ingest notices the new token on its next token poll, within 60 seconds: it resumes Schwab jobs when the stored token's database timestamp is newer than when they were paused.
 
 The Schwab refresh token lives seven days.
 The bot DMs you at 24 hours and 6 hours before it expires; re-run `/setup schwab` then.
@@ -602,24 +698,48 @@ Then do the same with a Report in flight, within an hour of staging the Alert ab
 
 ## Operating procedures
 
+### Move the Alert channel
+
+No restart is needed.
+
+1. Give the bot the permissions in "The Alert channel" in the new channel.
+2. As an administrator, run `/setup channels add`, purpose "Alerts", and choose the new channel.
+3. Run `/setup show`: the Alerts line names the new channel, with no warning mark.
+
+The next Alert posts there.
+Each Alert's thread stays where the Alert was posted, so its replies and Report still go there.
+After a crash mid-send the bot looks for the Alert in the channel it was sent to.
+
+### Turn a Trigger's posting off
+
+No restart is needed.
+
+1. As an administrator, run `/setup posting`, choose the Trigger and Off.
+2. Run `/setup show`: the Trigger's posting reads Off.
+
+It applies from the Trigger's next run, within a minute for Volume surge and half an hour for Popularity surge.
+Alerts already posted stay, and one stored but not yet sent by the bot still posts, within an hour of its hit.
+Later hits are stored `withheld`; collection and Track records carry on.
+A Trigger then posting alone is back to its own bar and budget (see "Volume surge"); on the day itself, Alerts the other one posted earlier still count against that budget.
+To turn it on again, run `/setup posting` and choose On.
+
 ### A failed-to-post Alert
 
-The bot abandons an Alert or reply after `RS_BOT_POST_MAX_ATTEMPTS` (default 5) failed sends.
+The bot abandons an Alert or reply after 5 failed sends.
 It sends an Ops ping for it unless Discord itself is already reported failing, because then the `Discord is failing` ping is the one cause and the queued Alerts add none of their own.
-Such a row has `delivery` of `pending` or `sending` and `post_attempts >= RS_BOT_POST_MAX_ATTEMPTS`.
+Such a row has `delivery` of `pending` or `sending` and `post_attempts >= 5`.
 
 Find them:
 ```
 psql -c "SELECT id, symbol, reply_to, delivery, triggered_at, post_attempts FROM alerts WHERE delivery IN ('pending', 'sending') AND post_attempts >= 5 ORDER BY id"
 ```
-(use your configured `RS_BOT_POST_MAX_ATTEMPTS` instead of 5.)
 
-Fix the cause first (channel permission, Discord outage, an oversized field), then re-queue by resetting the counter:
+Fix the cause first (a Discord outage, an oversized field, or for a reply a permission in its Alert's thread), then re-queue by resetting the counter:
 ```
 psql -c "UPDATE alerts SET post_attempts = 0 WHERE id = <id>"
 ```
 To re-queue every abandoned row at once, drop the `id` filter and use the same `delivery IN ('pending', 'sending') AND post_attempts >= 5` condition.
-The bot's next sweep (within `RS_BOT_SWEEP_SECONDS`, 60 by default) picks it up.
+The bot's next sweep, within 60 seconds, picks it up.
 A row marked `sending` is looked up in the channel's (or its thread's) history first, so re-queuing never posts a second copy of a message that did get out.
 
 An Alert or reply whose hit time is more than an hour old when the bot picks it up is recorded with `delivery` of `stale` and is not posted.
@@ -628,7 +748,7 @@ Never set `delivery`, `message_id` or `posted_at` by hand unless you posted the 
 
 ### An Alert that may or may not have posted
 
-After a crash between a send and its record, the row stays `sending`, and the bot checks history before sending it again.
+After a crash between a send and its record, the row stays `sending`, and the bot checks history before sending it again, in the channel the Alert was sent to whatever is chosen now.
 If the history cannot be read, the bot posts nothing for that row and sends an Ops ping that names it (or the `Discord is failing` ping, when that is the cause).
 The row is checked again every sweep, so the ping is not repeated; fix the cause (a missing Read Message History permission, a Discord outage) and the next sweep settles it.
 Find rows waiting like this:
@@ -640,21 +760,19 @@ psql -c "SELECT id, symbol, reply_to, sending_at FROM alerts WHERE delivery = 's
 
 Every Alert posted gets one Report in its thread, tracked in `report_delivery` with one row per Alert.
 The bot sends Reports only after every waiting Alert and reply, and waits for the thread to exist.
-It gives a Report up when it is still unposted an hour after the Trigger hit (`delivery` of `stale`), or after `RS_BOT_POST_MAX_ATTEMPTS` failed attempts (`delivery` stays `pending` or `sending`), and sends one Ops ping unless Discord is already reported failing.
+It gives a Report up when it is still unposted an hour after the Trigger hit (`delivery` of `stale`), or after 5 failed attempts (`delivery` stays `pending` or `sending`), and sends one Ops ping unless Discord is already reported failing.
 The Alert itself is not affected.
 
 Find them:
 ```
 psql -c "SELECT r.alert_id, a.symbol, a.triggered_at, r.delivery, r.post_attempts FROM report_delivery r JOIN alerts a ON a.id = r.alert_id WHERE r.delivery = 'stale' OR (r.delivery IN ('pending', 'sending') AND r.post_attempts >= 5) ORDER BY r.alert_id"
 ```
-(use your configured `RS_BOT_POST_MAX_ATTEMPTS` instead of 5.)
-
 Fix the cause first (the bot log names it), then re-queue within an hour of `triggered_at`:
 ```
 psql -c "UPDATE report_delivery SET delivery = CASE WHEN sending_at IS NULL THEN 'pending' ELSE 'sending' END::alert_delivery, post_attempts = 0 WHERE alert_id = <id>"
 ```
 A row that was ever sent goes back to `sending`, so the bot looks for it in the thread first and never posts it twice.
-After the hour a re-queued Report is given up again; its ping is left out if the last one for it was under `RS_OPS_DEDUP_WINDOW_SECONDS` (15 minutes) ago.
+After the hour a re-queued Report is given up again; its ping is left out if the last one for it was under 15 minutes ago.
 
 ### What posts and why
 
@@ -682,7 +800,7 @@ The verdicts, in the order they are decided:
 - `below_bar`: the strength is under the bar, and either the stock has no Alert yet (it can still get its first later in the day) or this is a Trigger's first hit on a stock the other Trigger alerted.
 - `over_budget`: no Alert yet, the strength clears the bar, and the day already has 5 Alerts (`DAILY_BUDGET`).
   The budget never frees within a day, so this is final for the stock until the next Eastern day.
-  While Volume surge posts, the two Triggers share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`); see "Volume surge".
+  While two Triggers post (see "Volume surge"), they share 6 Alerts a day (`SHARED_DAILY_BUDGET`) with at most 4 from either (`SHARED_TRIGGER_BUDGET`), and each bar is set for about 3 (`SHARED_BAR_TARGET`).
 - `posted`: the rest.
 
 A day is the US Eastern calendar day.
@@ -798,41 +916,36 @@ psql -c "SELECT polled_at AT TIME ZONE 'America/New_York' AS mark, asked, read, 
 The `volume_surge` job runs every minute and judges the live readings of each poll stored since its last run, from 30 minutes after the open to the close.
 Each hit is a `candidate` with `trigger` `volume_surge`; `inputs` holds the sub-rules that fired (`unusual_volume`, `price_move`) and the values it was judged on, and `price_missing` says why a price was not compared.
 
-Posting is off unless `RS_INGEST_VOLUME_SURGE_POSTING` is `true`.
-While it is off, every hit has the verdict `withheld`, and Popularity keeps its budget of 5 and its bar.
-While it is on, a hit posts as an Alert under the same rules as Popularity's, and:
+What each Trigger posts is chosen with `/setup posting`, as an administrator: pick the Trigger, then Off, On or, for Volume surge alone, Price moves only.
+With nothing chosen, Popularity surge is on and Volume surge is off.
+A change needs no restart: it applies from the Trigger's next run, and the `bot` logs each change.
+To turn posting off, and for when that takes effect, see "Turn a Trigger's posting off".
 
-- The two Triggers share at most 6 Alerts per Eastern day, at most 4 from either, and each bar is set for about 3 on a typical day.
-  Popularity's bar and budget change with the setting, even while Volume surge judges nothing.
+While Volume surge is off, every hit has the verdict `withheld`.
+While it posts, a hit posts as an Alert under the same rules as Popularity's, and:
+
+- While both Triggers post, they share at most 6 Alerts per Eastern day, at most 4 from either, and each bar is set for about 3 on a typical day.
+  A Trigger posting alone has at most 5 and a bar set for about 5.
+  Both change with the choices, even while Volume surge judges nothing.
 - On a stock already alerted that day, the other Trigger's hit replies in the thread only when it clears its own bar.
   A stock gets at most 3 replies a day in all.
-- With `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false`, a hit without a price move is withheld; the stock can still post later that day on a price move.
+- With Price moves only, a hit without a price move is withheld; the stock can still post later that day on a price move.
 - An Alert pings the role mapped to Volume surge: create the role, then `/setup roles add`, choose Volume surge and the role, and members opt in with `/pings` (see "Discord permissions and role pings").
 
-To turn posting off, without a release:
-
-1. Set the stack variable `RS_INGEST_VOLUME_SURGE_POSTING=false` in Portainer (see "Conventions").
-2. "Update the stack" (the file stays as it is), which recreates `ingest` with the new value (`docker restart` keeps the old one).
-
-Alerts already posted stay, later hits are stored `withheld`, and Popularity is back to its own bar and a budget of 5.
-On the day itself, Alerts that Volume surge posted earlier still count against those 5.
-An Alert stored but not yet sent by the bot still posts, within an hour of its hit.
-
 The normal volume by a time of day comes from the curve in the code (`VOLUME_CURVE` in `rs_analysis/intraday.py`, see "The volume probe").
-Every hit is judged on that one curve, whatever the stock's size and the dollar volume setting; a Report's line on a stock under $1M a day uses a second one (`SMALL_STOCK_VOLUME_CURVE`).
+Every hit is judged on that one curve, whatever the stock's size and the dollar volume floor; a Report's line on a stock under $1M a day uses a second one (`SMALL_STOCK_VOLUME_CURVE`).
 
 To launch, in this order:
 
-1. Deploy a release that holds the measured volume curve and scales backfilled volume (see "Upgrade to a new version"), with posting off.
+1. Deploy a release that holds the measured volume curve and scales backfilled volume (see "Upgrade to a new version"), with posting off (`/setup posting`; it is off until turned on).
 2. Run the backfill to the end (see "Backfill the intraday readings"), then `docker restart rocketstocks-v2-ingest-1`.
    Hits cannot be ranked, so none posts, without readings on at least 7 of the last 30 days.
 3. Check that new hits have a strength (the query under "Count today's hits").
-4. Create and map the Volume surge role, then set the stack variable `RS_INGEST_VOLUME_SURGE_POSTING=true` and update the stack.
+4. Create and map the Volume surge role, if that is not done yet, then run `/setup posting`, choose Volume surge and On.
 
 Volume surge launches before its launch test and is tuned afterwards (see "Volume surge Track records and the launch test").
 
-The settings are `RS_INGEST_VOLUME_SURGE_MIN_PRICE` (1), `RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME` (1,000,000), `RS_INGEST_VOLUME_SURGE_START_MINUTES` (30), `RS_INGEST_VOLUME_SURGE_POSTING` (`false`) and `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING` (`true`); after changing the stack variable of one, update the stack.
-The multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move) are not settings.
+What posts is all that is chosen. The rest of the rule is not a setting: a last price of at least $1, a normal of at least $1,000,000 traded a day, judging from 30 minutes after the open, and the multiples that fire (3 times the normal volume by the time of day, 2 times the typical daily move).
 
 `strength` ranks a hit against the rule replayed over the readings, live and backfilled, of the 30 days before.
 A day counts when SPY has a reading at half of its 15-minute marks or more.
@@ -851,8 +964,8 @@ It keeps one Track record for volume only and one for volume with a price move (
 A case's kind is that of the hit whose Alert posted, or of the day's first hit when none did.
 A reply never times a case: a hit announced only as a reply on the other Trigger's Alert leaves the case at the day's first hit.
 Each row also holds the rest of the day: from the first reading after the case to that day's last, less SPY's (`rest_of_day_cases`, `rest_of_day_median_excess`, `rest_of_day_share_beating`).
-The job judges by the price, dollar volume and start settings above, so a changed one reaches the Track record at the next run.
-The two posting settings do not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so they can change those: with volume only withheld, a later price move that posts makes it a price-move case.
+The job judges by the same price and dollar volume floors and start time as the daemon.
+What `/setup posting` chose does not change which stocks and days are cases, but a case that posted takes its time and kind from its Alert, so it can change those: with volume only withheld, a later price move that posts makes it a price-move case.
 A Volume surge Alert shows the Track record of its own kind with the rest-of-day line, and a Report shows each kind that has fired on the stock.
 
 The launch test says whether each kind is worth posting.
@@ -870,8 +983,8 @@ It reads only, and names no stock, so its output can be pasted into an issue.
 2. Then run it without `--hits-only`.
    It adds, per kind and for 1, 5 and 20 sessions, the share of cases that moved 2x the stock's typical move or more, the same stocks' ordinary share, and the 95% interval of the difference, resampled by day.
    A kind passes when the interval is wholly above zero at one horizon or more; a horizon with fewer than 30 cases, or with cases on one day only, cannot pass.
-   If volume only fails, set the stack variable `RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING=false` and update the stack, so only price moves post.
-   If both fail, turn posting off (see "Volume surge") and decide on the numbers.
+   If volume only fails, run `/setup posting`, choose Volume surge and Price moves only, so only price moves post.
+   If both fail, turn posting off (see "Turn a Trigger's posting off") and decide on the numbers.
 
 ### Backfill the intraday readings
 
@@ -1047,7 +1160,7 @@ Each symbol is fetched, written and committed on its own, so no write decompress
 Schwab's spelling of a Universe symbol is one function, `schwab_symbol` in `libs/sources/src/rs_sources/schwab/symbols.py`, used by both the chains and the bars: class shares are slashed (`BRK.B` is asked as `BRK/B`), and bars are always stored under the Universe's own symbol.
 A symbol Schwab cannot price is recorded in `unpriced_symbol` with the spelling it was asked under and is left alone for a week, unless that spelling has changed since, in which case the next run asks again.
 
-The pass stops itself at the first `RS_INGEST_DAILY_BARS_STOP_AT` (default 03:00 America/Chicago, 04:00 ET) after its evening starts, three hours before the morning pass starts at 07:00 ET, and logs `stop time ... reached with N of M symbols left`.
+The pass stops itself at the first 03:00 America/Chicago (04:00 ET) after its evening starts, three hours before the morning pass starts at 07:00 ET, and logs `stop time ... reached with N of M symbols left`.
 The next evening's run skips every symbol that is already current and resumes with the rest, so the first seed takes as many nights as the Universe needs at the shared call rate (about 108 minutes per 13,000 calls at 120 a minute, and the chains go first).
 A run that starts after that stop time (a restart the next day) skips the bars and leaves them to the next evening.
 The sweep's timeout is 13 hours, a backstop just past the bars' stop time and the Outcomes after it.
@@ -1247,7 +1360,7 @@ One-time, before the night:
 2. Have a Universe stored: the chains read the latest one and fetch nothing without it.
    Either wait for one evening's `universe_snapshot` or take it by hand (see "The Universe snapshot") and confirm `psql -c "SELECT snapshot_date, count(*) FROM universe_listing WHERE optionable GROUP BY 1 ORDER BY 1 DESC LIMIT 1"` shows about 5,500.
 3. Set the disk alarm and note `df` (see "Disk space").
-4. Check the stack's variables: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` unset or 120, and `RS_INGEST_DAILY_BARS_STOP_AT` unset or 03:00.
+4. Check the stack's variables: `RS_INGEST_SCHWAB_CALLS_PER_MINUTE` unset or 120.
 
 The evening (a trading day; a restart during the evening resumes, so the night survives one):
 
@@ -1283,7 +1396,7 @@ If a pass was missed (the stack down, a dead token past the deadline), its under
   Each record carries `service` and a `correlation_id`.
 - Metrics are on `127.0.0.1:9090` (ingest), `127.0.0.1:9091` (bot) and `127.0.0.1:9092` (serve).
 - Health: `docker ps`, or the stack's page in Portainer.
-  Ingest's check reads the loop heartbeat from its metrics, so a hung loop turns it unhealthy; `RS_INGEST_HEALTH_MAX_AGE_SECONDS` sets the limit.
+  Ingest's check reads the loop heartbeat from its metrics, so a loop that has not ticked for 120 seconds turns it unhealthy.
   The bot's check probes its metrics port.
   Serve's check calls `/health`, which fails when the database does not answer.
 
@@ -1313,6 +1426,7 @@ Which pings to expect, by cause:
 - `Nasdaq Trader is failing ...`, `Nasdaq options list is failing ...` and `Cboe is failing ...`: the Universe snapshot could not use the listing files, `options.txt` or the Cboe directory.
   See "The Universe snapshot" for what the night then uses.
 - `Discord is failing ...`: the bot's sends or history reads failed for a reason other than one Alert (a rejected embed is one Alert).
+  An Alert refused by its channel, or a history the bot may not read, is not this: see the `Alert channel` and `may or may not have posted` pings.
   Undelivered Alerts stay queued and the sweep retries them; one older than an hour when Discord returns is recorded as stale and not posted.
 - `Volume surge ranking is failing ...`: hits could not be ranked, because fewer than 7 of the 30 days before them count, or no replayed day holds a hit.
   They are stored with no strength, so none posts an Alert.
@@ -1322,11 +1436,13 @@ Which pings to expect, by cause:
 - `Serve database is failing (<type>)` and `Serve database recovered.`: serve's health check could not reach the database, then could again.
 - `Schwab token is dead ...` and `Schwab token renewed ...`: see "Schwab sign-in" and the token-expiry rehearsal.
   A dead token, or no token stored, has these pings only; it does not also send `Schwab is failing`.
+- `No usable Alert channel: ...`: none is chosen, or the chosen one is deleted or missing a permission, which the ping names; see "The Alert channel".
+  `The Alert channel is usable: ...` follows once it is put right.
 - `Alert #<id> ... failed to post after N attempts ...`: the procedure above.
   It is sent only when Discord is not already reported failing.
 - `Alert #<id> ... may or may not have posted ...`: the history check above could not be read.
 - `The Report for Alert #<id> <stock> was given up: ...`: see "A given-up Report".
-- `Paper fill #<id> <stock> was not posted: ...`: the bot tried `RS_BOT_POST_MAX_ATTEMPTS` times, or could not read the channel's history for an hour.
+- `Paper fill #<id> <stock> was not posted: ...`: the bot tried 5 times, or could not read the channel's history for an hour.
   The trade itself is filled.
   Check the bot's permissions in the paper trading channel (see "The paper trading channel").
 - `Paper trading: <stock> has been on hold since <day> ...`: see "Splits and holds".

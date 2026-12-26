@@ -42,7 +42,7 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
         "ingest": _SELECT_INSERT,
         "bot": (
             "SELECT",
-            "UPDATE (delivery, sending_at, posted_at, message_id, thread_id, post_attempts)",
+            "UPDATE (delivery, sending_at, posted_at, message_id, thread_id, post_attempts, channel_id)",
         ),
     },
     # Written once by ingest and never changed.
@@ -138,6 +138,11 @@ GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
     # Which server role an Alert pings per Trigger; the bot's /setup roles writes it.
     "trigger_role": {
         "bot": ("SELECT", "INSERT", "UPDATE", "DELETE"),
+    },
+    # What each Trigger posts; the bot's /setup posting writes it and ingest's Trigger jobs read it.
+    "trigger_posting": {
+        "ingest": _SELECT,
+        "bot": ("SELECT", "INSERT", "UPDATE"),
     },
     # One row per Report `/report` showed; a share changes only that flag.
     "report_use": {

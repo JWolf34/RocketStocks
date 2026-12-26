@@ -89,6 +89,7 @@ class AlertRow(Base):
     sending_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class ReportDeliveryRow(Base):
@@ -471,6 +472,15 @@ class TriggerRoleRow(Base):
 
     trigger: Mapped[str] = mapped_column(Text, primary_key=True)
     role_id: Mapped[int] = mapped_column(BigInteger)
+
+
+class TriggerPostingRow(Base):
+    """trigger_posting: what an admin chose for a Trigger to post."""
+
+    __tablename__ = "trigger_posting"
+
+    trigger: Mapped[str] = mapped_column(Text, primary_key=True)
+    choice: Mapped[str] = mapped_column(Text)
 
 
 class ReportUseRow(Base):

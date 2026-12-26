@@ -6,10 +6,18 @@ import json
 from datetime import timedelta
 
 import httpx
+import pytest
 
 from rs_bot.counters import new_counters
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FakeRoles, FixedClock, volume_alert
+from rs_bot.testing import (
+    HIT,
+    FakeDiscord,
+    FakeRoles,
+    FixedClock,
+    choose_alert_channel,
+    volume_alert,
+)
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_domain import POPULARITY_SURGE, VOLUME_SURGE, Alert
@@ -20,6 +28,11 @@ from rs_sources.calendar import ExchangeCalendar
 ROLE = 501
 
 
+@pytest.fixture(autouse=True)
+async def _alert_channel(session_factory) -> None:
+    await choose_alert_channel(session_factory)
+
+
 def _worker(session_factory, fake: FakeDiscord, roles: FakeRoles | None, **overrides) -> SweepWorker:
     options = {
         "clock": FixedClock(),
@@ -28,7 +41,8 @@ def _worker(session_factory, fake: FakeDiscord, roles: FakeRoles | None, **overr
         "counters": new_counters(),
         "retry_gap_seconds": 0,
     } | overrides
-    return SweepWorker(session_factory, fake, roles=roles, calendar=ExchangeCalendar(), **options)
+    roles_in = None if roles is None else lambda _channel_id: roles
+    return SweepWorker(session_factory, fake, roles_in=roles_in, calendar=ExchangeCalendar(), **options)
 
 
 async def _insert(session_factory, *alerts: Alert) -> list[int]:

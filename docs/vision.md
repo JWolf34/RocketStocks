@@ -61,7 +61,7 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 - Track records and the rule for cutting Triggers.
 - Export of all collected data (Popularity, the Universe, daily bars, intraday readings, options chains), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
 - The daily Universe snapshot, daily bars for every in-scope listing seeded back to 1990, the nightly full options chain sweep, and intraday polling.
-- `/setup` (channels, roles, Schwab sign-in) and Ops pings.
+- `/setup` (the channels for Alerts and paper trading, what each Trigger posts, roles, Schwab sign-in, and one view of every setting and what is missing) and Ops pings.
 - Paper trading, kept small (buy, sell, positions, Leaderboard), built after the core loop and treated as an experiment: it stays only if people use it.
 
 **Follow-up after v2:** a backtesting framework over v2's stored history (v1's backtesting is retired), and earnings (the calendar and the Earnings preview), paused because Nasdaq's calendar does not answer scripts (`docs/reference/earnings-calendar-block.md`).

@@ -137,6 +137,12 @@ class TokenGate:
         await notify_ops("Schwab token renewed. Schwab jobs resumed.", key="schwab-token-renewed")
 
 
+# How often a dead Schwab token is checked for renewal.
+TOKEN_POLL_SECONDS = 60.0
+# How long SIGTERM waits for in-flight jobs; compose stop_grace_period must exceed it.
+SHUTDOWN_GRACE_SECONDS = 30.0
+
+
 @dataclass
 class _JobState:
     job: Job
@@ -164,8 +170,8 @@ class Daemon:
         health: HealthTracker,
         sleep: Sleep = asyncio.sleep,
         tick_seconds: float = 15.0,
-        token_poll_seconds: float = 60.0,
-        shutdown_grace_seconds: float = 30.0,
+        token_poll_seconds: float = TOKEN_POLL_SECONDS,
+        shutdown_grace_seconds: float = SHUTDOWN_GRACE_SECONDS,
         finalizers: Sequence[Callable[[], Awaitable[None]]] = (),
     ) -> None:
         self._cron = cron

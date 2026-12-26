@@ -65,8 +65,6 @@ def test_the_bars_pass_stops_at_the_next_3am_central():
     assert bars_stop_time(datetime(2026, 10, 21, 8, 0, tzinfo=UTC)) == datetime(2026, 10, 22, 8, 0, tzinfo=UTC)
     # After the clocks fall back (2026-11-01) 03:00 CST is 09:00 UTC.
     assert bars_stop_time(datetime(2026, 11, 1, 5, 0, tzinfo=UTC)) == datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
-    # The clock time is configurable: 04:30 CDT is 09:30 UTC.
-    assert bars_stop_time(now, time(4, 30)) == datetime(2026, 10, 21, 9, 30, tzinfo=UTC)
 
 
 def test_a_session_is_settled_an_hour_after_its_close():

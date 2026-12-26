@@ -25,10 +25,12 @@ from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.pings import PingRoles
+from rs_bot.posting import PostingSettings
 from rs_bot.render import Report, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
+from rs_bot.setup_show import SetupOverview
 from rs_bot.testing import FixedClock, volume_alert, volume_figures
 from rs_bot.trade import TradeCommand
 from rs_domain import (
@@ -470,6 +472,8 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         reports=ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(universe, FixedClock(NOW)),
         channels=ChannelSettings(universe, FixedClock(NOW)),
+        posting=PostingSettings(universe),
+        overview=SetupOverview(universe, FixedClock(NOW), ops_webhook=None, admin_user_id=None),
         admin_user_id=None,
     )
     command = tree.get_command("report")
