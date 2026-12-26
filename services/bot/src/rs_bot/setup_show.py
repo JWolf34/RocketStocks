@@ -46,8 +46,9 @@ def _channel_line(purpose: str, channel_id: int | None, find: FindChannel) -> st
     if channel is None:
         return _fault(f"{label}: a channel that no longer exists (id {channel_id})", choose)
     if channel.missing:
+        missing = [*channel.missing, *(["Attach Files"] if channel.charts_left_out else [])]
         return _fault(
-            f"{label}: <#{channel_id}>, where I am missing: {', '.join(channel.missing)}",
+            f"{label}: <#{channel_id}>, where I am missing: {', '.join(missing)}",
             f"allow that in the channel's permissions, or choose another with {choose}",
         )
     if channel.charts_left_out:
@@ -125,7 +126,12 @@ class SetupOverview:
         else:
             lines.append(_fault("Ops webhook: not set", "set `RS_OPS_WEBHOOK_URL` in .env"))
         if self._admin_user_id is None:
-            lines.append("Admin user: not set, so only the server owner can run /setup schwab (`RS_BOT_ADMIN_USER_ID`)")
+            lines.append(
+                _fault(
+                    "Admin user: not set, so only the server owner can run /setup schwab",
+                    "set `RS_BOT_ADMIN_USER_ID` in .env",
+                )
+            )
         else:
             lines.append(f"Admin user: <@{self._admin_user_id}>")
         return "\n".join(lines)

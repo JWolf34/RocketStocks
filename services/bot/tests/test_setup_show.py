@@ -147,17 +147,18 @@ async def test_with_nothing_set_each_missing_thing_is_marked_and_the_choices_are
         f"Paper trading: no channel. Fix: {CHOOSE_PAPER}",
         "Never signed in. Fix: `/setup schwab`",
         "Ops webhook: not set. Fix: set `RS_OPS_WEBHOOK_URL` in .env",
+        "Admin user: not set, so only the server owner can run /setup schwab. "
+        "Fix: set `RS_BOT_ADMIN_USER_ID` in .env",
     ]
     assert "**Popularity surge**\nPosting: On\nRole: none" in answer
     assert "**Volume surge**\nPosting: Off\nRole: none" in answer
-    assert "Admin user: not set" in answer
-    assert "RS_BOT_ADMIN_USER_ID" in answer
 
 
 @pytest.mark.parametrize(
     ("denied", "missing"),
     [
         ({"view_channel": False}, "View Channel"),
+        ({"embed_links": False, "attach_files": False}, "Embed Links, Attach Files"),
         ({"embed_links": False, "create_public_threads": False}, "Embed Links, Create Public Threads"),
     ],
 )
@@ -237,4 +238,4 @@ async def test_the_longest_answer_fits_in_one_message(session_factory, server):
     await _issue_token(session_factory, NOW - timedelta(days=30))
 
     # _show checks the length.
-    assert len(_faults(await _show(session_factory, server, ops_webhook=None, admin_user_id=None))) == 6
+    assert len(_faults(await _show(session_factory, server, ops_webhook=None, admin_user_id=None))) == 7
