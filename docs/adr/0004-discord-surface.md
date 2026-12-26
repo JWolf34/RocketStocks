@@ -3,9 +3,11 @@
 Discord is the main surface, mostly used on phones, in one private server per installation.
 We decided the surface is small and fixed in shape.
 
-- **Commands:** `/report TICKER` (the Report on demand, visible only to whoever ran it, with a button to share it), `/trade` (paper trading: `buy`, `sell`, `positions` and `leaderboard`; Reports also carry a Paper trade button, Alerts never do), `/pings` (a member's private menu of the Alert roles to be pinged for) and `/setup` (admin only: channels, roles, and Schwab sign-in).
+- **Commands:** `/report TICKER` (the Report on demand, visible only to whoever ran it, with a button to share it), `/trade` (paper trading: `buy`, `sell`, `positions` and `leaderboard`; Reports also carry a Paper trade button, Alerts never do), `/pings` (a member's private menu of the Alert roles to be pinged for) and `/setup` (admin only: `channels`, `roles`, `posting`, `schwab` and `show`).
   Slash commands plus interactive components (buttons, selects, modals); no `!` prefix.
-  Discord allows three levels of nesting (command, group, subcommand), so each `/setup` area is a group with add, remove and show.
+  Discord allows three levels of nesting (command, group, subcommand), so a `/setup` area that holds a list, `channels` or `roles`, is a group with add, remove and show.
+  `/setup posting` takes a Trigger and what it posts, and `/setup schwab` signs in to Schwab; each is a single command.
+  `/setup show` answers privately with every setting, and marks what is missing or broken with the command or variable that fixes it.
 - **Roles are opted into, not assigned:** `/setup roles` maps a Trigger to an existing server role, and `/pings` lets each member add or remove those roles for themselves.
   The bot makes the change with its Manage Roles permission, so a member needs no permission, and the bot's role must sit above every role it manages.
   An Alert mentions the role of its Trigger and no one else; a reply never pings.

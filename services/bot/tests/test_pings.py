@@ -19,7 +19,8 @@ from rs_bot.pings import NO_MAPPINGS, PingRoles
 from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
-from rs_bot.testing import FakeMember, FakeRoles, FixedClock
+from rs_bot.setup_show import SetupOverview
+from rs_bot.testing import FakeMember, FakeRoles, FixedClock, discord_role
 from rs_bot.trade import TradeCommand
 from rs_domain import POPULARITY_SURGE, VOLUME_SURGE
 from rs_persistence import TriggerRoleRepository
@@ -241,20 +242,6 @@ class Replies:
         self.sent.append(kwargs)
 
 
-def _discord_role(
-    role_id: int,
-    name: str = "role",
-    *,
-    assignable: bool = True,
-    mentionable: bool = True,
-    manage_roles: bool = True,
-):
-    guild = SimpleNamespace(me=SimpleNamespace(guild_permissions=SimpleNamespace(manage_roles=manage_roles)))
-    return SimpleNamespace(
-        id=role_id, name=name, mentionable=mentionable, is_assignable=lambda: assignable, guild=guild
-    )
-
-
 def _interaction(member: FakeMember, *server_roles) -> tuple[SimpleNamespace, Replies]:
     replies = Replies()
     by_id = {role.id: role for role in server_roles}
@@ -280,6 +267,7 @@ def tree(session_factory) -> app_commands.CommandTree:
         trades=TradeCommand(session_factory, FixedClock()),
         channels=ChannelSettings(session_factory, FixedClock()),
         posting=PostingSettings(session_factory),
+        overview=SetupOverview(session_factory, FixedClock(), ops_webhook=None, admin_user_id=None),
         admin_user_id=None,
     )
     return tree
@@ -291,16 +279,16 @@ def test_setup_is_hidden_from_members_and_pings_is_not(tree):
     assert SETUP_PERMISSIONS.administrator
     assert tree.get_command("pings").default_permissions is None
     assert setup.guild_only and tree.get_command("pings").guild_only
-    assert {c.name for c in setup.commands} == {"schwab", "roles", "channels", "posting"}
+    assert {c.name for c in setup.commands} == {"schwab", "roles", "channels", "posting", "show"}
     assert {c.name for c in setup.get_command("roles").commands} == {"add", "remove", "show"}
 
 
 async def test_setup_roles_add_remove_and_show_reply_privately(tree, session_factory):
     roles = tree.get_command("setup").get_command("roles")
-    interaction, replies = _interaction(FakeMember(), _discord_role(SURGE_ROLE, "Surge watchers"))
+    interaction, replies = _interaction(FakeMember(), discord_role(SURGE_ROLE, "Surge watchers"))
 
     await roles.get_command("add").callback(
-        interaction, trigger=POPULARITY_SURGE, role=_discord_role(SURGE_ROLE)
+        interaction, trigger=POPULARITY_SURGE, role=discord_role(SURGE_ROLE)
     )
     await roles.get_command("show").callback(interaction)
     await roles.get_command("remove").callback(interaction, trigger=POPULARITY_SURGE)
@@ -315,7 +303,7 @@ async def test_setup_roles_add_refuses_an_unmanageable_role(tree, session_factor
     add = tree.get_command("setup").get_command("roles").get_command("add")
     interaction, replies = _interaction(FakeMember())
 
-    await add.callback(interaction, trigger=POPULARITY_SURGE, role=_discord_role(SURGE_ROLE, assignable=False))
+    await add.callback(interaction, trigger=POPULARITY_SURGE, role=discord_role(SURGE_ROLE, assignable=False))
 
     assert "I cannot manage" in replies.sent[0]["content"]
     assert await _mapped(session_factory) == {}
@@ -325,7 +313,7 @@ async def test_setup_roles_add_refuses_any_role_while_the_bot_lacks_manage_roles
     add = tree.get_command("setup").get_command("roles").get_command("add")
     interaction, replies = _interaction(FakeMember())
 
-    await add.callback(interaction, trigger=POPULARITY_SURGE, role=_discord_role(SURGE_ROLE, manage_roles=False))
+    await add.callback(interaction, trigger=POPULARITY_SURGE, role=discord_role(SURGE_ROLE, manage_roles=False))
 
     assert "Manage Roles" in replies.sent[0]["content"]
     assert await _mapped(session_factory) == {}
@@ -343,7 +331,7 @@ async def test_the_trigger_choices_are_the_known_triggers(tree):
 async def test_pings_opens_a_private_menu_with_the_members_current_choices_selected(tree, session_factory):
     await _map(session_factory)
     member = FakeMember(role_ids={SURGE_ROLE})
-    interaction, replies = _interaction(member, _discord_role(SURGE_ROLE, "Surge watchers"))
+    interaction, replies = _interaction(member, discord_role(SURGE_ROLE, "Surge watchers"))
 
     await tree.get_command("pings").callback(interaction)
 
@@ -359,7 +347,7 @@ async def test_pings_opens_a_private_menu_with_the_members_current_choices_selec
 async def test_picking_in_the_menu_toggles_the_role_and_redraws_the_menu(tree, session_factory):
     await _map(session_factory)
     member = FakeMember()
-    interaction, replies = _interaction(member, _discord_role(SURGE_ROLE, "Surge watchers"))
+    interaction, replies = _interaction(member, discord_role(SURGE_ROLE, "Surge watchers"))
     await tree.get_command("pings").callback(interaction)
     (select,) = replies.sent[0]["view"].children
 

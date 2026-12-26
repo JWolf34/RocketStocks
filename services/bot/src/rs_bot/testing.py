@@ -43,6 +43,41 @@ async def choose_alert_channel(
         await session.commit()
 
 
+# The channel permissions posting looks at, as discord.py names them.
+CHANNEL_PERMISSIONS = (
+    "view_channel",
+    "send_messages",
+    "embed_links",
+    "attach_files",
+    "read_message_history",
+    "create_public_threads",
+    "send_messages_in_threads",
+)
+
+
+def discord_channel(channel_id: int = 55, **denied: bool) -> SimpleNamespace:
+    """A text channel where the bot has every permission but the ones `denied`."""
+    permissions = discord.Permissions(**dict.fromkeys(CHANNEL_PERMISSIONS, True) | denied)
+    return SimpleNamespace(
+        id=channel_id, guild=SimpleNamespace(me=object()), permissions_for=lambda _member: permissions
+    )
+
+
+def discord_role(
+    role_id: int,
+    name: str = "role",
+    *,
+    assignable: bool = True,
+    mentionable: bool = True,
+    manage_roles: bool = True,
+) -> SimpleNamespace:
+    """A server role as the gateway has it, and what the bot may do with it."""
+    guild = SimpleNamespace(me=SimpleNamespace(guild_permissions=SimpleNamespace(manage_roles=manage_roles)))
+    return SimpleNamespace(
+        id=role_id, name=name, mentionable=mentionable, is_assignable=lambda: assignable, guild=guild
+    )
+
+
 @dataclass
 class Message:
     id: int
