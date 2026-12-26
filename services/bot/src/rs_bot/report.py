@@ -19,6 +19,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -48,7 +49,7 @@ from rs_analysis.price import (
     volume_reading,
 )
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.graphs import options_graph, past_hits_graph, report_graph
+from rs_bot.graphs import options_graph, past_hits_graph, report_graph, sizes_graph
 from rs_bot.hits import trigger_history
 from rs_bot.layout import PostImage
 from rs_bot.render import (
@@ -394,12 +395,27 @@ async def build_report(
             session_factory, symbol, history.hits, as_of, failed=lambda: failed("draw the past hits graph")
         )
 
-    # Together, so the Report waits for them as long as for one.
-    graph, options_image, past_hits_image = await asyncio.gather(
+    # A thread Report shows no Track record.
+    records = () if history is None or thread is not None else history.records
+    # Together, so the Report waits once for all its graphs.
+    graph, options_image, past_hits_image, record_graphs = await asyncio.gather(
         report_graph(session_factory, symbol, as_of, failed=lambda: failed("draw the graph")),
         options_row_graph(),
         past_hits_row_graph(),
+        asyncio.gather(
+            *(
+                sizes_graph(
+                    rows,
+                    filename=f"sizes-{'-'.join(filter(None, (trigger, kind)))}.png",
+                    failed=partial(failed, "draw a Track record graph"),
+                )
+                for trigger, kind, rows in records
+            )
+        ),
     )
+    if history is not None and records:
+        keys = [(trigger, kind) for trigger, kind, _ in records]
+        history = replace(history, graphs=dict(zip(keys, record_graphs, strict=True)))
     return render_report(
         ReportData(
             symbol=symbol,

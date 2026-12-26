@@ -14,7 +14,8 @@ from matplotlib.dates import num2date
 import rs_bot.chart
 import rs_bot.graphs
 from rs_bot.counters import new_counters
-from rs_bot.layout import GRAPH_FAILED, GRAPH_LATE, GRAPH_REFUSED
+from rs_bot.graphs import SIZES_NOT_MEASURED, TOO_FEW_SIZES
+from rs_bot.layout import GRAPH_FAILED, GRAPH_LATE, GRAPH_REFUSED, ROW_GRAPH_FAILED
 from rs_bot.render import Post
 from rs_bot.sweep import SweepWorker
 from rs_bot.testing import CHANNEL, HIT, FakeDiscord, FixedClock, surge_alert
@@ -468,3 +469,86 @@ async def test_without_attach_files_alerts_and_reports_ping_the_operator_once(se
 
 def _refusal(kind: type[discord.HTTPException], status: int) -> discord.HTTPException:
     return kind(SimpleNamespace(status=status, reason="planted"), "planted")
+
+
+# -- the Track record row's graph ----------------------------------------------------------------
+
+# A quarter of the cases at 2x typical or more, and 7% of ordinary days.
+CASE_SIZES = (0.40, 0.20, 0.10, 0.05, 0.10, 0.05, 0.04, 0.03, 0.02, 0.0, 0.01)
+ORDINARY_SIZES = (0.50, 0.25, 0.12, 0.06, 0.03, 0.02, 0.01, 0.01, 0.0, 0.0, 0.0)
+
+
+def _spread_record(**figures) -> TrackRecord:
+    record = _record(HIT - timedelta(hours=12))
+    return record.model_copy(update={"case_sizes": CASE_SIZES, "ordinary_sizes": ORDINARY_SIZES} | figures)
+
+
+async def _record_row_of(session_factory, record: TrackRecord):
+    await _store(session_factory, records=[record])
+    await _insert(session_factory)
+    fake = FakeDiscord()
+    worker = _worker(session_factory, fake)
+    await worker.sweep()
+    (message,) = fake.messages
+    (row,) = [row for row in message.post.layout.rows if row.label == "Track record"]
+    return row, message.post, worker
+
+
+async def test_the_track_record_row_graphs_the_past_cases_against_ordinary_days(session_factory, monkeypatch):
+    drawn = []
+    original = rs_bot.chart.sizes_figure
+
+    def keep(*args):
+        assert threading.current_thread() is not threading.main_thread()
+        drawn.append(original(*args))
+        return drawn[-1]
+
+    monkeypatch.setattr(rs_bot.chart, "sizes_figure", keep)
+
+    row, post, _ = await _record_row_of(session_factory, _spread_record(no_move_size=2))
+
+    assert row.graph in post.images and row.graph.filename == "sizes.png"
+    assert row.graph.data.startswith(b"\x89PNG")
+    assert "75 past cases" in row.graph.description
+    assert "2x or more: 25% and 7%." in row.graph.description
+    (panel,) = drawn[0].axes
+    assert [bar.get_height() for bar in panel.patches[: len(CASE_SIZES)]] == list(CASE_SIZES)
+    assert list(panel.patches[len(CASE_SIZES)].get_data().values) == list(ORDINARY_SIZES)
+    assert panel.texts[0].get_text() == "2x or more\ncases 25%\nordinary 7%"
+    assert panel.get_title(loc="left") == "Size of the 5-day move, as of Jul 5"
+    assert [label.get_text() for label in panel.get_xticklabels()] == ["0x", "1x", "2x", "3x", "4x", "5x+"]
+
+
+@pytest.mark.parametrize(
+    ("figures", "line"),
+    [
+        ({"case_sizes": None, "ordinary_sizes": None}, SIZES_NOT_MEASURED),
+        ({"outcomes": 29}, TOO_FEW_SIZES),
+        ({"no_move_size": 48}, TOO_FEW_SIZES),
+    ],
+)
+async def test_a_track_record_row_without_its_graph_says_why(session_factory, figures, line):
+    row, post, _ = await _record_row_of(session_factory, _spread_record(**figures))
+
+    assert row.graph == line
+    assert "live" in row.text  # the figures stay
+    assert not [image for image in post.images if image.filename == "sizes.png"]
+
+
+async def test_a_spread_measured_after_the_poll_is_not_drawn(session_factory):
+    row, _, _ = await _record_row_of(session_factory, _spread_record(computed_at=HIT + timedelta(minutes=1)))
+
+    assert row.graph is None
+
+
+async def test_a_track_record_graph_that_cannot_be_drawn_is_left_out(session_factory, monkeypatch, caplog):
+    def broken(*args):
+        raise RuntimeError("planted graph fault")
+
+    monkeypatch.setattr(rs_bot.graphs, "draw_sizes_graph", broken)
+
+    row, _, worker = await _record_row_of(session_factory, _spread_record())
+
+    assert row.graph == ROW_GRAPH_FAILED
+    assert worker.counters["graph_failures_total"] == 1
+    assert "could not show the graph of the Alert on GME: sizes.png" in caplog.text
