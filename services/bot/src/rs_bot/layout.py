@@ -95,7 +95,7 @@ class Layout:
     header: str
     panel: str
     colour: discord.Colour
-    note: str
+    note: str | None  # None for a reply, which has none
     rows: tuple[Row, ...]
     as_of: tuple[str, ...]  # the source line's times
     marker: str | None  # closes the source line; what the post is found by, when it is looked for
@@ -135,7 +135,8 @@ class Layout:
             items.append(discord.ui.ActionRow(*buttons))
         if self.graph is not None:
             items.append(_graph_item(self.graph))
-        items.append(discord.ui.TextDisplay(self.note))
+        if self.note is not None:
+            items.append(discord.ui.TextDisplay(self.note))
         items.append(Collapsible(self.rows))
         source = self.as_of if self.marker is None else (*self.as_of, self.marker)
         items.append(discord.ui.TextDisplay(_SOURCE_PREFIX + _SEPARATOR.join(source)))

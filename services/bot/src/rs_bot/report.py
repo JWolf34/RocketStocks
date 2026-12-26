@@ -46,6 +46,7 @@ from rs_analysis.price import (
     price_reading,
     volume_reading,
 )
+from rs_bot.alert_facts import read_part
 from rs_bot.discord_sender import report_discord_health
 from rs_bot.graphs import change_row_graph, recent_row_graph, report_graph, sizes_graph
 from rs_bot.hits import trigger_history
@@ -57,6 +58,7 @@ from rs_bot.render import (
     Post,
     PriceNow,
     PriceSection,
+    ReplyFacts,
     ReportData,
     VolumeNow,
     VolumeSection,
@@ -332,6 +334,30 @@ async def _next_earnings(
         estimated=False,
         time_of_day=None if time_of_day is None else time_of_day.value,
     )
+
+
+async def read_reply_facts(
+    session_factory: async_sessionmaker[AsyncSession],
+    symbol: str,
+    as_of: datetime,
+    *,
+    calendar: TradingCalendar,
+    price: bool,
+) -> ReplyFacts:
+    """What a reply in an Alert's thread shows of its stock, as of its own poll, read as a
+    Report reads it. `price` is False when the payload holds the price, which is then not
+    read. Each part reads for itself: one that fails is logged and is None."""
+    part = partial(read_part, session_factory, symbol, post="reply")
+
+    async def read_price() -> PriceSection | None:
+        return await part("price", lambda s: _price(s, symbol, as_of, calendar=calendar)) if price else None
+
+    name, section, earnings = await asyncio.gather(
+        part("company name", lambda s: security_name(s, symbol, as_of)),
+        read_price(),
+        part("next earnings", lambda s: _next_earnings(s, symbol, as_of, calendar=calendar)),
+    )
+    return ReplyFacts(name=name, price=section, earnings=earnings)
 
 
 async def build_report(

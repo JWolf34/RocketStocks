@@ -567,7 +567,7 @@ async def test_a_graph_that_cannot_be_read_or_drawn_is_left_out(session_factory,
     assert message.post.layout.graph == GRAPH_FAILED
     assert "**Mentions are at a three-month high" in message.text
     assert worker.counters["graph_failures_total"] == 1
-    assert "could not show the graph of the Alert on GME" in caplog.text
+    assert "could not show the graph of the Alert or reply on GME" in caplog.text
 
 
 async def test_an_alert_does_not_wait_for_a_late_graph(session_factory, monkeypatch):
@@ -713,4 +713,4 @@ async def test_a_track_record_graph_that_cannot_be_drawn_is_left_out(session_fac
 
     assert row.graph == ROW_GRAPH_FAILED
     assert worker.counters["graph_failures_total"] == 1
-    assert "could not show the graph of the Alert on GME: sizes.png" in caplog.text
+    assert "could not show the graph of the Alert or reply on GME: sizes.png" in caplog.text

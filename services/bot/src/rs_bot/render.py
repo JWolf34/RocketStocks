@@ -2,11 +2,12 @@
 its poll, and Report -> finished post, from the readings of stored data. The bot never calls a
 vendor: what a Trigger judged was written into the Alert's payload.
 
-A Popularity or Volume surge Alert and a Report are in Discord's component layout (`layout`): a
-header line, a panel with the price, the main graph (read and drawn by `graphs`), a note with a
-conclusion and labelled facts, rows that open for the figures, and a source line. A Report's
-panel also has its buttons. A reply in an Alert's thread (`reply_to` set) is a short embed
-saying which Trigger escalated and why. Every time is Discord timestamp markup, so each reader
+A Popularity or Volume surge Alert, a reply and a Report are in Discord's component layout
+(`layout`): a header line, a panel with the price, the main graph (read and drawn by `graphs`), a
+note with a conclusion and labelled facts, rows that open for the figures, and a source line. A
+Report's panel also has its buttons. A reply in an Alert's thread (`reply_to` set) says which
+Trigger escalated and why: it has no main graph or note, its panel also holds the figures, and its
+one row the graph. Every time is Discord timestamp markup, so each reader
 sees their own zone; a date without a time is shown as a date. Any other Trigger, a payload that
 does not parse, any render exception or a post over Discord's limits falls back to the generic
 embed: an alert can be render-ugly, never render-poisoned.
@@ -201,6 +202,16 @@ def marked_report_id(posted: Posted) -> int | None:
     return None
 
 
+@dataclass(frozen=True)
+class ReplyFacts:
+    """What a reply shows beyond its payload, read as of its poll. A part that could not be
+    read is None; `name` is also None for a stock no snapshot lists."""
+
+    name: str | None = None
+    price: "PriceSection | None" = None
+    earnings: NextEarningsFact | FactUnavailable | None = None
+
+
 def render(
     pending: PendingAlert,
     track_record: Sequence[TrackRecord] = (),
@@ -216,7 +227,7 @@ def render(
     `track_record_failed` says the read errored, so "none measured yet" is not claimed.
     `facts` is what an Alert shows beyond its payload, and `graph` its main graph or the line
     saying why it is missing. `activity_graph`, `price_graph` and `record_graph` are the same
-    for its Activity, Price response and Track record rows."""
+    for its Activity, Price response and Track record rows. A reply is `render_reply`'s."""
     try:
         return _render_full(
             pending, track_record, track_record_failed, facts or AlertFacts(), graph, activity_graph,
@@ -226,6 +237,21 @@ def render(
         logger.exception(
             "render failed for alert id=%d - posting the generic fallback embed", pending.id
         )
+        return render_generic(pending)
+
+
+def render_reply(
+    pending: PendingAlert, facts: ReplyFacts | None = None, graph: PostImage | str | None = None
+) -> Post:
+    """A reply in an Alert's thread, showing `facts` and, in its row, `graph`. It falls back
+    to the generic embed as `render` does."""
+    try:
+        if pending.alert.trigger not in TRIGGER_LABELS:
+            return render_generic(pending)
+        payload = EscalationPayload.model_validate(pending.alert.payload)
+        return _layout_post(_reply_layout(pending, payload, facts or ReplyFacts(), graph), pending.id)
+    except Exception:
+        logger.exception("render failed for reply id=%d - posting the generic fallback embed", pending.id)
         return render_generic(pending)
 
 
@@ -242,8 +268,6 @@ def _render_full(
     alert = pending.alert
     if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
         return render_generic(pending)
-    if alert.reply_to is not None:
-        return Post(_render_reply(pending, EscalationPayload.model_validate(alert.payload)))
     if alert.trigger == VOLUME_SURGE:
         volume = VolumeSurgePayload.model_validate(alert.payload)
         layout = _volume_layout(
@@ -726,43 +750,126 @@ def _shares_lines(figures: VolumeSurgeFigures, found: VolumeFacts | None) -> lis
     return [*lines, f"The usual full day is {short_shares(usual.low)} to {short_shares(usual.high)} shares."]
 
 
-def _render_reply(pending: PendingAlert, payload: EscalationPayload) -> discord.Embed:
-    """A short reply in the Alert's thread: which Trigger escalated, why and when."""
+# --- a reply in an Alert's thread ---------------------------------------------
+
+_REPLY_ROW = "Activity since the Alert"
+_HOW_REPLY = {
+    POPULARITY_SURGE: "The graph shows mentions every 30 minutes over five days, above the price.",
+    VOLUME_SURGE: "The graph shows five sessions in 15-minute steps: the price above shares traded, "
+    "with a typical day dashed.",
+}
+
+
+def _reply_layout(
+    pending: PendingAlert, payload: EscalationPayload, facts: ReplyFacts, graph: PostImage | str | None
+) -> Layout:
+    """Which Trigger escalated and why: what changed, the figures, and its activity."""
     alert = pending.alert
+    figures = payload.figures
+    polled = f"<t:{int(payload.polled_at.timestamp())}:f>"
+    measured = "Popularity" if alert.trigger == POPULARITY_SURGE else "Price and volume"
+    source = [f"{measured} as of {polled}"]
+    if isinstance(figures, VolumeSurgeFigures):
+        quoted = _volume_price_line(figures)
+    else:
+        quoted = _report_price(facts.price)
+        if facts.price is not None and isinstance(facts.price.today, PriceNow):
+            source.append(f"price as of <t:{int(facts.price.today.reading.quote_time.timestamp())}:f>")
+
+    stood = _reply_figure_lines(figures)
+    panel = [
+        _panel(alert.symbol, facts.name, quoted, facts.earnings or FactUnavailable(reason="it could not be read")),
+        *stood,
+    ]
+    if payload.strength_after is not None:
+        panel.append(_strength_line(alert.trigger, payload.strength_before, payload.strength_after))
+    if not (payload.first_of_trigger or payload.new_rules or payload.strength_after is not None):
+        panel.append("It escalated; the details were not stored.")
+
+    return Layout(
+        header=_reply_header(alert, payload),
+        panel="\n".join(panel),
+        colour=_trigger_colour(alert),
+        note=None,
+        rows=(
+            _row(
+                _REPLY_ROW,
+                _reply_finding(alert.trigger, figures),
+                _reply_row_lines(alert.symbol, payload) or stood,
+                _HOW_REPLY[alert.trigger],
+                graph,
+            ),
+        ),
+        as_of=tuple(source),
+        marker=footer_marker(pending.id),
+    )
+
+
+def _reply_header(alert: Alert, payload: EscalationPayload) -> str:
     label = TRIGGER_LABELS[alert.trigger]
+    changed = []
+    if payload.first_of_trigger:
+        changed.append(f"{label} also fired")
+    elif payload.new_rules:
+        rules = "rule" if len(payload.new_rules) == 1 else "rules"
+        changed.append(f"{label} {_new_rule_names(payload.new_rules)} {rules} now fired")
+    if payload.strength_after is not None:
+        subject = "" if changed else f"{label} "
+        changed.append(f"{subject}strength up to percentile {payload.strength_after * 100:.0f}")
+    return f"**{alert.symbol}** {' and '.join(changed) or f'{label} escalated'}"
+
+
+def _new_rule_names(rules: Sequence[str]) -> str:
+    return " and ".join(_RULE_NAME[rule].lower() for rule in rules)
+
+
+def _strength_line(trigger: str, before: float | None, after: float) -> str:
+    since = "" if before is None else f", up from {before * 100:.0f}"
+    return (
+        f"Strength: percentile {after * 100:.0f}{since}, ranking how far from normal this is among "
+        f"{TRIGGER_LABELS[trigger]} hits of the 30 days before."
+    )
+
+
+def _reply_figure_lines(figures: PopularityFigures | VolumeSurgeFigures | None) -> list[str]:
+    """What the reply's hit stood at."""
+    match figures:
+        case PopularityFigures():
+            day_ago, rank_ago = figures.mentions_24h_ago, figures.rank_24h_ago
+            mentions = "no reading a day earlier" if day_ago is None else f"{day_ago:,} a day earlier"
+            rank = "no rank a day earlier" if rank_ago is None else f"#{rank_ago:,} a day earlier"
+            return [f"Mentions: {figures.mentions:,}, {mentions}", f"Rank: #{figures.rank:,}, {rank}"]
+        case VolumeSurgeFigures():
+            return [
+                f"Shares: {short_shares(figures.volume)} by {_clock_time(figures.polled_at)}, "
+                f"{figures.volume_multiple:.1f}x the {short_shares(figures.normal_by_time)} normal by then"
+            ]
+        case None:
+            return []
+
+
+def _reply_finding(trigger: str, figures: PopularityFigures | VolumeSurgeFigures | None) -> str:
+    match figures:
+        case PopularityFigures():
+            return f"{_mentions(figures.mentions)}, rank #{figures.rank:,}"
+        case VolumeSurgeFigures():
+            return _shares_finding(figures, None)
+        case None:
+            return "Mentions over five days" if trigger == POPULARITY_SURGE else "Price and volume over five sessions"
+
+
+def _reply_row_lines(symbol: str, payload: EscalationPayload) -> list[str]:
+    """What the Trigger's rules saw; empty when there is nothing to add to the figures."""
     figures = payload.figures
     lines = []
-    if payload.first_of_trigger:
-        lines.append(f"{label} also fired on {alert.symbol} today.")
-        if isinstance(figures, PopularityFigures):
-            lines.extend(_popularity_figure_lines(payload.new_rules, figures))
-    elif payload.new_rules:
-        names = " and ".join(_RULE_NAME[rule].lower() for rule in payload.new_rules)
-        lines.append(f"The {names} rule also fired now; the Alert did not carry it.")
-    if isinstance(figures, VolumeSurgeFigures):
-        lines.append(_volume_talking_point(alert.symbol, figures))
+    if payload.new_rules and not payload.first_of_trigger:
+        lines.append(f"The {_new_rule_names(payload.new_rules)} rule also fired now; the Alert did not carry it.")
+    if isinstance(figures, PopularityFigures):
+        lines.extend(_popularity_figure_lines(payload.new_rules, figures))
+    elif isinstance(figures, VolumeSurgeFigures):
+        lines.append(_volume_talking_point(symbol, figures))
         lines.extend(_volume_rule_lines(figures))
-        lines.append(_volume_price_line(figures))
-    if payload.strength_after is not None:
-        lines.append(
-            f"{alert.symbol} is more Unusual than before: percentile "
-            f"{payload.strength_after * 100:.0f} of this Trigger's hits over the last 30 days"
-            + (
-                "."
-                if payload.strength_before is None
-                else f", up from {payload.strength_before * 100:.0f}."
-            )
-        )
-    if not lines:
-        lines.append("It escalated; the details were not stored.")
-    lines.append(f"As of {when(payload.polled_at)}")
-    embed = discord.Embed(
-        title=f"{alert.symbol} · {label} escalated",
-        description=clip("\n".join(lines), MAX_DESCRIPTION),
-        timestamp=alert.triggered_at,
-    )
-    embed.set_footer(text=f"{footer_marker(pending.id)} | reply to #{alert.reply_to}")
-    return embed
+    return lines
 
 
 def _popularity_figure_lines(rules: Sequence[str], figures: PopularityFigures) -> list[str]:
@@ -1173,7 +1280,7 @@ def render_report(report: ReportData) -> Post:
     layout = Layout(
         header=f"**{symbol}** Report",
         panel=_panel(symbol, report.name, quoted, report.earnings),
-        colour=_report_colour(None if thread is None else thread[1]),
+        colour=_trigger_colour(None if thread is None else thread[1]),
         note="\n".join(note),
         rows=tuple(rows),
         as_of=_report_as_of(report),
@@ -1203,8 +1310,8 @@ def _with_track_records(layout: Layout, history: HistorySection | None) -> Layou
     return full
 
 
-def _report_colour(alert: Alert | None) -> discord.Colour:
-    """A thread Report's panel is its Trigger's colour; `/report` belongs to none."""
+def _trigger_colour(alert: Alert | None) -> discord.Colour:
+    """The panel of a reply or a thread Report is its Trigger's colour; `/report` belongs to none."""
     trigger = None if alert is None else alert.trigger
     if trigger == POPULARITY_SURGE:
         return discord.Colour.blue()
@@ -1251,7 +1358,7 @@ def _latest_price(section: PriceSection | None) -> _Latest | None:
 
 
 def _report_price(section: PriceSection | None) -> str:
-    """The panel's price of a `/report`."""
+    """The panel's price of a `/report`, and of a reply whose payload holds none."""
     if section is None:
         return f"Price unavailable: {_COULD_NOT_READ.lower()}"
     latest = _latest_price(section)
