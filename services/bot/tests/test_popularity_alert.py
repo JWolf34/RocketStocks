@@ -20,9 +20,11 @@ from rs_bot.sweep import SweepWorker
 from rs_bot.testing import CHANNEL, HIT, FakeDiscord, FixedClock, surge_alert
 from rs_domain import (
     FactUnavailable,
+    IntradayReading,
     PopularityOrigin,
     PopularitySnapshot,
     PriceMoveFact,
+    ReadingOrigin,
     StoredDailyBar,
     SurgeFacts,
     TrackRecord,
@@ -30,11 +32,14 @@ from rs_domain import (
     UniverseListing,
     UniverseSnapshot,
     eastern_day_start,
+    previous_session,
+    session_marks,
 )
 from rs_observability import HealthTracker
 from rs_persistence import (
     AlertRepository,
     DailyBarRepository,
+    IntradayRepository,
     PopularityRepository,
     TrackRecordRepository,
     UniverseRepository,
@@ -290,6 +295,139 @@ async def test_an_alert_posted_as_an_embed_before_the_layout_is_still_found(sess
 # -- the graph --------------------------------------------------------------------------------
 
 
+def _reading(mark, price: float) -> IntradayReading:
+    return IntradayReading(
+        polled_at=mark, symbol="GME", price=price, previous_close=10.0, volume=1, quote_time=mark,
+        origin=ReadingOrigin.LIVE,
+    )
+
+
+async def _readings(session_factory, readings) -> None:
+    async with session_factory() as session:
+        await IntradayRepository(session).insert_readings(readings)
+        await session.commit()
+
+
+@pytest.fixture
+def row_figures(monkeypatch) -> list:
+    """The graphs of the rows as drawn, the Activity row's before the Price response row's."""
+    drawn = {}
+    for name in ("recent_figure", "change_figure"):
+        original = getattr(rs_bot.chart, name)
+
+        def keep(symbol, graph, name=name, original=original):
+            drawn[name] = original(symbol, graph)
+            return drawn[name]
+
+        monkeypatch.setattr(rs_bot.chart, name, keep)
+
+    class Drawn:
+        def __iter__(self):
+            return iter((drawn["recent_figure"], drawn["change_figure"]))
+
+    return Drawn()
+
+
+def _row_images(message) -> dict:
+    return {row.label: row.graph for row in message.post.layout.rows if row.graph is not None}
+
+
+async def test_the_activity_row_shows_mentions_above_price_over_five_days(session_factory, row_figures):
+    await _history(session_factory)
+    marks = session_marks(ExchangeCalendar(), DAY)
+    before = previous_session(ExchangeCalendar(), DAY)
+    later = [mark for mark in marks if mark > HIT]
+    await _readings(
+        session_factory,
+        [_reading(mark, 11.0) for mark in session_marks(ExchangeCalendar(), before)]
+        # The second mark of the Alert's day was missed.
+        + [_reading(marks[0], 12.0), _reading(marks[2], 12.5), _reading(later[0], 99.0)],
+    )
+    await _store(session_factory, snapshots=[_snapshot(HIT + timedelta(minutes=30), 9_999, rank=1)])
+    fake = FakeDiscord()
+    await _insert(session_factory)
+
+    await _worker(session_factory, fake).sweep()
+
+    (message,) = fake.messages
+    recent, _ = row_figures
+    mentions, price = recent.axes
+    assert mentions.get_position().y0 > price.get_position().y1
+    said = mentions.lines[0].get_ydata()
+    assert max(value for value in said if not math.isnan(value)) == 100
+    assert any(math.isnan(value) for value in said)  # missed polls break the line
+    assert [patch for patch in mentions.patches if patch.get_hatch()]
+    assert _marked(mentions)[1:] == (100, "100")
+    days = [list(line.get_ydata()) for line in price.lines if len(line.get_ydata()) > 2]
+    assert days[0] == [11.0] * len(session_marks(ExchangeCalendar(), before))
+    today = days[1]
+    assert (today[0], today[2]) == (12.0, 12.5) and math.isnan(today[1])
+    assert 99.0 not in today and _marked(price)[1:] == (12.5, "$12.50")
+    # Both panels shade the market hours of the two sessions of those days.
+    for panel in (mentions, price):
+        assert len([patch for patch in panel.patches if not patch.get_hatch()]) == 2
+    image = _row_images(message)["Activity"]
+    assert "Market hours are shaded." in image.description and "9,999" not in image.description
+    assert "latest $12.50" in image.description
+
+
+async def test_with_no_readings_the_mentions_show_and_the_price_pane_says_why(session_factory, row_figures):
+    await _history(session_factory)
+    fake = FakeDiscord()
+    await _insert(session_factory)
+
+    await _worker(session_factory, fake).sweep()
+
+    recent, _ = row_figures
+    mentions, price = recent.axes
+    assert mentions.lines
+    assert not price.lines or all(len(line.get_ydata()) == 2 for line in price.lines)  # day dividers
+    assert "no 15-minute\nreadings are stored" in price.texts[0].get_text()
+    assert "no 15-minute readings are stored" in _row_images(fake.messages[0])["Activity"].description
+
+
+async def test_the_price_response_row_shows_the_change_against_spy(session_factory, row_figures):
+    await _history(session_factory)
+    await _store(session_factory, bars=[_bar("GME", DAY, 99.0, fetched_at=HIT + timedelta(minutes=1))])
+    fake = FakeDiscord()
+    await _insert(session_factory)
+
+    await _worker(session_factory, fake).sweep()
+
+    _, change = row_figures
+    (panel,) = change.axes
+    spy, stock = panel.lines[0], panel.lines[1]
+    drawn = [value for value in stock.get_ydata() if not math.isnan(value)]
+    assert drawn[0] == 0 and max(abs(value) for value in drawn) < 0.02
+    assert num2date(stock.get_xdata()[-1]).date() == SESSIONS[-1]
+    assert [text.get_text().split()[0] for text in panel.texts] in (["GME", "SPY"], ["SPY", "GME"])
+    assert len(spy.get_ydata()) == len(stock.get_ydata())
+    low, high = panel.get_ylim()
+    assert high - low >= 0.2 - 1e-9  # a 1% swing does not fill the panel
+    image = _row_images(fake.messages[0])["Price response"]
+    assert "SPY: latest" in image.description
+
+
+@pytest.mark.parametrize(
+    ("broken", "label"), [("draw_recent_graph", "Activity"), ("draw_change_graph", "Price response")]
+)
+async def test_one_failed_row_graph_leaves_out_that_graph_alone(session_factory, monkeypatch, broken, label):
+    def fail(*args):
+        raise RuntimeError("planted graph fault")
+
+    await _history(session_factory)
+    monkeypatch.setattr(rs_bot.graphs, broken, fail)
+    fake = FakeDiscord()
+    await _insert(session_factory)
+    worker = _worker(session_factory, fake)
+
+    await worker.sweep()
+
+    (message,) = fake.messages
+    assert len(message.post.images) == 2 and _row_images(message)[label] == GRAPH_FAILED
+    assert worker.counters["graph_failures_total"] == 1
+
+
 @pytest.fixture
 def figures(monkeypatch) -> list:
     """The graphs drawn, to read back the data they hold."""
@@ -325,8 +463,9 @@ async def test_an_alert_shows_its_mentions_and_closes_over_three_months(session_
     await _worker(session_factory, fake).sweep()
 
     (message,) = fake.messages
-    (image,) = message.post.images
-    assert image.data.startswith(b"\x89PNG")
+    image, *rows = message.post.images
+    assert [found.filename for found in rows] == ["recent.png", "change.png"]
+    assert all(found.data.startswith(b"\x89PNG") for found in message.post.images)
     (figure,) = figures
     mentions, price = figure.axes
     assert mentions.get_position().y0 > price.get_position().y1
@@ -376,7 +515,7 @@ async def test_with_nothing_stored_the_graph_says_what_is_missing(session_factor
     assert [text.get_text() for text in price.texts] == ["No closing prices stored"]
 
 
-async def test_a_window_holding_a_suspected_split_has_no_price_line(session_factory, figures):
+async def test_a_window_holding_a_suspected_split_has_no_price_line(session_factory, figures, row_figures):
     bars = [_bar("GME", SESSIONS[-2], 100.0, adjusted=False), _bar("GME", SESSIONS[-1], 10.0, adjusted=False)]
     await _store(session_factory, bars=bars)
     fake = FakeDiscord()
@@ -387,7 +526,10 @@ async def test_a_window_holding_a_suspected_split_has_no_price_line(session_fact
     _, price = figures[0].axes
     assert not price.lines
     assert "suspected split" in price.texts[0].get_text()
-    assert "no price line" in fake.messages[0].post.images[0].description
+    assert all("no price line" in image.description for image in fake.messages[0].post.images if image.filename != "recent.png")
+    _, change = row_figures
+    assert not change.axes[0].lines
+    assert "suspected split" in change.axes[0].texts[0].get_text()
 
 
 @pytest.mark.parametrize("broken", ["rs_bot.graphs.mention_history", "rs_bot.graphs.draw_mentions_graph"])
@@ -404,7 +546,8 @@ async def test_a_graph_that_cannot_be_read_or_drawn_is_left_out(session_factory,
     await worker.sweep()
 
     (message,) = fake.messages
-    assert message.post.images == () and GRAPH_FAILED in message.text
+    assert [image.filename for image in message.post.images] == ["recent.png", "change.png"]
+    assert message.post.layout.graph == GRAPH_FAILED
     assert "**Mentions are at a three-month high" in message.text
     assert worker.counters["graph_failures_total"] == 1
     assert "could not show the graph of the Alert on GME" in caplog.text
@@ -418,7 +561,8 @@ async def test_an_alert_does_not_wait_for_a_late_graph(session_factory, monkeypa
         return b""
 
     monkeypatch.setattr(rs_bot.graphs, "GRAPH_SECONDS", 0.5)
-    monkeypatch.setattr(rs_bot.graphs, "draw_mentions_graph", stuck)
+    for name in ("draw_mentions_graph", "draw_recent_graph", "draw_change_graph"):
+        monkeypatch.setattr(rs_bot.graphs, name, stuck)
     fake = FakeDiscord()
     await _insert(session_factory)
     worker = _worker(session_factory, fake)
@@ -430,8 +574,8 @@ async def test_an_alert_does_not_wait_for_a_late_graph(session_factory, monkeypa
         finish.set()
 
     (message,) = fake.messages
-    assert message.post.images == () and GRAPH_LATE in message.text
-    assert worker.counters["graph_failures_total"] == 1
+    assert message.post.images == () and message.text.count(GRAPH_LATE) == 3
+    assert worker.counters["graph_failures_total"] == 3
 
 
 async def test_a_post_discord_refuses_with_its_image_goes_once_without_it(session_factory, notices):

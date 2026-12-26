@@ -40,7 +40,7 @@ from rs_analysis.past_hits import hit_kind
 from rs_bot.alert_facts import AlertFacts, read_alert_facts, read_volume_facts
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.graphs import popularity_graph, volume_graphs
+from rs_bot.graphs import popularity_graphs, volume_graphs
 from rs_bot.layout import PostImage
 from rs_bot.pings import GuildRoles, GuildUnavailable
 from rs_bot.render import Post, render, render_generic
@@ -179,10 +179,11 @@ class SweepWorker:
 
     async def _alert_parts(
         self, alert: Alert
-    ) -> tuple[AlertFacts | None, PostImage | str | None, PostImage | str | None]:
-        """What an Alert shows beyond its payload, its main graph and its Activity row's;
-        none of them for a reply or a payload that does not parse, which the render handles."""
-        none = (None, None, None)
+    ) -> tuple[AlertFacts | None, Sequence[PostImage | str | None]]:
+        """What an Alert shows beyond its payload, and its graphs: the main one, its Activity
+        row's and its Price response row's. None of them for a reply or a payload that does
+        not parse, which the render handles."""
+        none = (None, (None, None, None))
         if alert.reply_to is not None:
             return none
         popularity = volume = None
@@ -194,16 +195,19 @@ class SweepWorker:
         except ValueError:
             return none
         if popularity is not None:
-            facts, graph = await asyncio.gather(
+            return await asyncio.gather(
                 read_alert_facts(self._session_factory, alert.symbol, popularity, self._calendar),
-                popularity_graph(
-                    self._session_factory, alert.symbol, popularity.polled_at, counters=self.counters
+                popularity_graphs(
+                    self._session_factory,
+                    alert.symbol,
+                    popularity.polled_at,
+                    self._calendar,
+                    counters=self.counters,
                 ),
             )
-            return facts, graph, None
         if volume is not None:
             figures = volume.figures
-            facts, (graph, activity_graph) = await asyncio.gather(
+            return await asyncio.gather(
                 read_volume_facts(self._session_factory, alert.symbol, figures, self._calendar),
                 volume_graphs(
                     self._session_factory,
@@ -213,7 +217,6 @@ class SweepWorker:
                     counters=self.counters,
                 ),
             )
-            return facts, graph, activity_graph
         return none
 
     async def sweep(self) -> None:
@@ -296,7 +299,7 @@ class SweepWorker:
             # Last try: the plain embed cannot be rejected for its shape.
             post = render_generic(item)
         else:
-            facts, graph, activity_graph = await self._alert_parts(alert)
+            facts, (graph, activity_graph, price_graph) = await self._alert_parts(alert)
             post = render(
                 item,
                 track_record,
@@ -304,6 +307,7 @@ class SweepWorker:
                 facts=facts,
                 graph=graph,
                 activity_graph=activity_graph,
+                price_graph=price_graph,
             )
         try:
             message_id, refusal = await self._post(session, repo, item, post, parent, role_ids)

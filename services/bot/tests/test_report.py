@@ -735,10 +735,52 @@ async def test_a_graph_that_cannot_be_read_or_drawn_is_left_out(universe, monkey
 
     sent = await report(universe, "ABCD")
 
-    assert "files" not in sent
+    assert [file.filename for file in sent["files"]] == ["recent.png", "change.png"]
     assert layout_of(sent).graph == GRAPH_FAILED
     assert list(fields(sent)) == ["Popularity", "Price", "Volume", "Options", "Past hits"]
     assert "draw the graph of the Report on ABCD" in caplog.text
+
+
+def row_images(sent: dict) -> dict[str, PostImage]:
+    return {r.label: r.graph for r in layout_of(sent).rows if isinstance(r.graph, PostImage)}
+
+
+async def test_the_popularity_and_price_rows_each_hold_a_graph(universe):
+    await store_bars(universe, series("ABCD", rising(100, 0.01)), series("SPY", [100.0] * 100))
+
+    sent = await report(universe, "ABCD")
+
+    graphs = row_images(sent)
+    assert list(graphs) == ["Popularity", "Price and volume"]
+    assert [file.filename for file in sent["files"]] == ["report.png", "recent.png", "change.png"]
+    assert "no 15-minute readings are stored" in graphs["Popularity"].description
+    assert "SPY: latest +0.0%" in graphs["Price and volume"].description
+
+
+async def test_spys_own_report_draws_no_comparison_with_itself_and_says_so(universe):
+    await store_bars(universe, series("SPY", rising(100, 0.01)))
+
+    sent = await report(universe, "SPY")
+
+    said = row_images(sent)["Price and volume"].description
+    assert "SPY is the benchmark, so there is nothing to compare it with." in said
+    assert said.count("SPY: latest") == 1
+
+
+@pytest.mark.parametrize(
+    ("broken", "label"), [("draw_recent_graph", "Popularity"), ("draw_change_graph", "Price and volume")]
+)
+async def test_one_failed_row_graph_is_left_out_alone_and_counted(universe, monkeypatch, broken, label):
+    def fail(*args):
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(rs_bot.graphs, broken, fail)
+    counters = new_counters()
+
+    sent = await report(universe, "ABCD", counters=counters)
+
+    assert row(sent, label).graph == GRAPH_FAILED
+    assert len(sent["files"]) == 2 and counters["report_part_failures_total"] == 1
 
 
 def a_report(*, graph: PostImage | None = None) -> Post:
@@ -1320,7 +1362,7 @@ def assert_fits(sent: dict) -> None:
     view = sent["view"]
     check_message(sent)
     shared = layout_of(sent).view(shared_by="Shared by <@9999999999999999999>")
-    check_layout(shared.to_components(), images=1)
+    check_layout(shared.to_components(), images=len(layout_of(sent).images))
     for r in layout_of(sent).rows:
         assert not r.finding.endswith("...") and not r.label.endswith("...")
         for table in r.text.split("```")[1::2]:

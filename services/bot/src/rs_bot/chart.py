@@ -9,6 +9,9 @@ A Volume surge Alert has two: the last sessions in 15-minute steps (price above 
 traded, a typical day dashed), and today's shares so far against the usual full day and past
 surges, above the stock's and SPY's change. Their times are New York's.
 
+A row's graphs: mentions above price over five days with market hours shaded, and the change
+over three months beside SPY's.
+
 Drawing blocks, so callers run it off the event loop. matplotlib is not safe to use from
 two threads at once, hence the lock.
 """
@@ -16,6 +19,7 @@ two threads at once, hence the lock.
 import io
 import math
 import threading
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 
 from matplotlib.axes import Axes
@@ -27,9 +31,10 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator
 from rs_analysis.popularity import ChartData, MentionDay, MentionsGraph, polled_days
 from rs_analysis.price import Gap, Missing
 from rs_analysis.report import Candle, CandleGraph
+from rs_analysis.row_graphs import ChangeGraph, RecentGraph
 from rs_analysis.volume_graph import GraphSession, SessionsGraph, TodayGraph
 from rs_bot.layout import VOLUME_COLOUR, dollars, short_shares
-from rs_domain import BENCHMARK, EASTERN
+from rs_domain import BENCHMARK, EASTERN, eastern_day_start
 
 _SURFACE = "#2b2d31"  # Discord's dark embed
 _INK = "#f2f3f5"
@@ -44,6 +49,7 @@ _PAST = "#8e919c"
 # Inches and dots: a phone shows the image about a third this wide, so the type is large.
 _SIZE = (6.0, 5.4)
 _REPORT_SIZE = (6.0, 7.4)  # three panels
+_CHANGE_SIZE = (6.0, 3.8)  # one panel
 _DPI = 200
 _TEXT = 14
 # The least the graph's price axis spans, as a fraction of the price, so a small move looks small.
@@ -52,6 +58,8 @@ MIN_PRICE_SPAN = 0.2
 MIN_INTRADAY_SPAN = 0.05
 # The least the price change today spans either side of zero.
 MIN_CHANGE = 0.01
+# Days of a five-day graph that the label of its latest value reaches back over.
+_BESIDE = 0.4
 # Behind a label drawn over data, so it stays readable.
 _BACKING = {"facecolor": _SURFACE, "edgecolor": "none", "alpha": 0.85, "pad": 1.5}
 
@@ -414,20 +422,34 @@ def today_figure(symbol: str, graph: TodayGraph) -> Figure:
 
 
 def _changes(panel: Axes, symbol: str, today: GraphSession, benchmark: GraphSession) -> None:
-    ends: list[tuple[str, str, float, float]] = []
-    drawn: list[float] = []
+    lines = []
     for name, session, colour in ((BENCHMARK, benchmark, _PAST), (symbol, today, _INK)):
         x = [_minutes(session, step.mark) for step in session.steps[: session.due]]
-        values = [_number(step.change) for step in session.steps[: session.due]]
+        lines.append((name, colour, x, [_number(step.change) for step in session.steps[: session.due]]))
+    drawn = _change_lines(panel, lines, MIN_CHANGE)
+    if not drawn:
+        _no_line(panel, "No price change: no previous close")
+    elif symbol not in drawn:
+        panel.text(0.01, 0.96, f"{symbol}: no previous close", transform=panel.transAxes, ha="left",
+                   va="top", color=_INK, fontsize=_TEXT - 3, bbox=_BACKING)
+
+
+def _change_lines(
+    panel: Axes, lines: Sequence[tuple[str, str, list[float], list[float]]], least: float
+) -> set[str]:
+    """Draws each (name, colour, x, change) line around zero, its end labelled, on an axis
+    reaching at least `least` either side. Returns the names that had anything to draw."""
+    ends: list[tuple[str, str, float, float]] = []
+    drawn: list[float] = []
+    for name, colour, x, values in lines:
         panel.plot(x, values, color=colour, linewidth=2, marker="o", markersize=2)
         known = [(at, value) for at, value in zip(x, values, strict=True) if not math.isnan(value)]
         if known:
             ends.append((name, colour, *known[-1]))
             drawn.extend(value for _, value in known)
     if not ends:
-        _no_line(panel, "No price change: no previous close")
-        return
-    reach = max(MIN_CHANGE, *(abs(value) * 1.4 for value in drawn))
+        return set()
+    reach = max(least, *(abs(value) * 1.4 for value in drawn))
     panel.set_ylim(-reach, reach)
     panel.axhline(0, color=_MUTED, linewidth=1)
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4, symmetric=True))
@@ -440,9 +462,112 @@ def _changes(panel: Axes, symbol: str, today: GraphSession, benchmark: GraphSess
             ha="left", va="bottom" if above else "top", color=colour, fontsize=_TEXT - 2,
             fontweight="bold", bbox=_BACKING, zorder=4,
         )
-    if not any(name == symbol for name, *_ in ends):
-        panel.text(0.01, 0.96, f"{symbol}: no previous close", transform=panel.transAxes, ha="left",
-                   va="top", color=_INK, fontsize=_TEXT - 3, bbox=_BACKING)
+    return {name for name, *_ in ends}
+
+
+def draw_recent_graph(symbol: str, graph: RecentGraph) -> bytes:
+    """The mentions and price of the last days as a PNG."""
+    with _lock:
+        return _png(recent_figure(symbol, graph))
+
+
+def recent_figure(symbol: str, graph: RecentGraph) -> Figure:
+    figure = Figure(figsize=_SIZE, facecolor=_SURFACE, layout="constrained")
+    mentions, price = figure.subplots(2, 1, sharex=True)
+    missed = [at for at, count in graph.mentions if count is None]
+    _style(mentions, f"{symbol} mentions every 30 min" + (" (hatched: no data)" if missed else ""))
+    _style(price, "Price every 15 min (shaded: market hours)")
+
+    mentions.plot(
+        [date2num(at) for at, _ in graph.mentions], [_number(count) for _, count in graph.mentions],
+        color=_BARS, linewidth=2, marker="o", markersize=1.5,
+    )
+    half = 1 / 96  # a quarter of an hour, in days
+    for at in missed:
+        x = date2num(at)
+        mentions.axvspan(x - half, x + half, facecolor="none", edgecolor=_MUTED, hatch="////", linewidth=0)
+    polled = [(date2num(at), count) for at, count in graph.mentions if count is not None]
+    mentions.set_ylim(0, max(max((count for _, count in polled), default=0), 1) * 1.3)
+    mentions.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+    mentions.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:,.0f}"))
+    if polled:
+        x, count = polled[-1]
+        # Above the hours beside it, so the label covers none of the line.
+        _mark(mentions, x, count, f"{count:,}", above=max(value for at, value in polled if at > x - _BESIDE))
+
+    for session in graph.sessions:
+        # To the close, or as far as the session has come.
+        end = session.steps[max(session.due, 1) - 1].mark
+        for panel in (mentions, price):
+            panel.axvspan(date2num(session.opens), date2num(end), color=_INK, alpha=0.1, linewidth=0, zorder=0)
+
+    if graph.no_readings:
+        _no_line(price, "No price line: no 15-minute\nreadings are stored")
+    elif graph.suspected_split:
+        _no_line(price, "No price line: the stored data\nholds a suspected split")
+    else:
+        points: list[tuple[float, float]] = []
+        # A line for each session: the closed hours between them are not a gap.
+        for session in graph.sessions:
+            steps = session.steps[: session.due]
+            marks = [date2num(step.mark) for step in steps]
+            price.plot(marks, [_number(step.price) for step in steps], color=_INK, linewidth=1.8,
+                       marker="o", markersize=1.5)
+            points.extend((x, step.price) for x, step in zip(marks, steps, strict=True) if step.price is not None)
+        if points:
+            _hold_span(price, [value for _, value in points], MIN_INTRADAY_SPAN)
+            price.yaxis.set_major_locator(MaxNLocator(nbins=4))
+            price.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
+            x, value = points[-1]
+            above = max(beside for at, beside in points if at > x - _BESIDE)
+            _mark(price, x, value, dollars(value), above=above)
+
+    starts = [date2num(eastern_day_start(day)) for day in graph.days]
+    for start in starts[1:]:
+        for panel in (mentions, price):
+            panel.axvline(start, color=_GRID, linewidth=1)
+    price.set_xlim(starts[0], starts[-1] + 1)
+    price.set_xticks([start + 0.5 for start in starts], [f"{day:%a} {day.day}" for day in graph.days])
+    return figure
+
+
+def draw_change_graph(symbol: str, graph: ChangeGraph) -> bytes:
+    """The change over three months as a PNG."""
+    with _lock:
+        return _png(change_figure(symbol, graph))
+
+
+def change_figure(symbol: str, graph: ChangeGraph) -> Figure:
+    figure = Figure(figsize=_CHANGE_SIZE, facecolor=_SURFACE, layout="constrained")
+    panel = figure.subplots()
+    since = graph.since
+    _style(panel, "Change over three months" if since is None else f"Change since {since:%b} {since.day}")
+    _date_axis(panel, graph.first, graph.last, after=24)  # room for the labels at the lines' ends
+    if graph.suspected_split:
+        _no_line(panel, "No price line: the stored prices\nhold a suspected split")
+        return figure
+    if since is None:
+        _no_line(panel, "No daily bars stored")
+        return figure
+    lines = []
+    if graph.benchmark is not None:
+        lines.append((BENCHMARK, _PAST, graph.benchmark))
+    lines.append((symbol, _INK, graph.stock))
+    drawn = _change_lines(
+        panel,
+        [(name, colour, [date2num(day) for day, _ in line], [_number(value) for _, value in line])
+         for name, colour, line in lines],
+        MIN_PRICE_SPAN / 2,
+    )
+    note = None
+    if graph.benchmark is None:
+        note = f"{BENCHMARK} is the benchmark: nothing to compare with"
+    elif BENCHMARK not in drawn:
+        note = f"No {BENCHMARK} bars stored"
+    if note is not None:
+        panel.text(0.01, 0.96, note, transform=panel.transAxes, ha="left", va="top", color=_INK,
+                   fontsize=_TEXT - 3, bbox=_BACKING, zorder=4)
+    return figure
 
 
 def _axis_shares(value: float) -> str:

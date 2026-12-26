@@ -24,7 +24,11 @@ from rs_domain.earnings import (
     StoredEarnings,
     sessions_old,
 )
-from rs_domain.intraday import INTRADAY_POLL_MINUTES, session_marks
+from rs_domain.intraday import (
+    INTRADAY_POLL_MINUTES,
+    POPULARITY_POLL_MINUTES,
+    session_marks,
+)
 from rs_domain.models import (
     ALERT_STALE_AFTER,
     BENCHMARK,
@@ -108,6 +112,7 @@ __all__ = [
     "BENCHMARK",
     "EASTERN",
     "INTRADAY_POLL_MINUTES",
+    "POPULARITY_POLL_MINUTES",
     "MAX_TRADE_AGE",
     "POPULARITY_SURGE",
     "VOLUME_SURGE",

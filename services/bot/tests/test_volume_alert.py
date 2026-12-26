@@ -111,8 +111,10 @@ async def test_an_alert_shows_its_five_sessions_and_the_day_so_far(session_facto
 
     message, _ = await _posted(session_factory)
 
-    main, today = message.post.images
-    assert all(image.data.startswith(b"\x89PNG") for image in (main, today))
+    main, today, change = message.post.images
+    assert all(image.data.startswith(b"\x89PNG") for image in (main, today, change))
+    assert message.post.layout.rows[1].graph == change
+    assert "Change from the close of" in change.description and "SPY: latest" in change.description
     top = message.post.layout.view().to_components()
     assert top[2]["items"][0]["media"]["url"] == "attachment://sessions.png"
     assert top[4]["items"][0]["components"][0]["items"][0]["description"] == today.description
@@ -146,7 +148,7 @@ async def test_nothing_newer_than_the_reading_that_fired_is_shown(session_factor
 
     message, _ = await _posted(session_factory)
 
-    main, today = message.post.images
+    main, today, _ = message.post.images
     assert "99" not in main.description and "99.0M" not in today.description
     _, shares = figures["sessions_figure"].axes
     assert max(_bars_drawn(shares)) == 525_000
@@ -194,7 +196,7 @@ async def test_a_past_surge_from_before_a_split_is_not_drawn(session_factory):
 async def test_with_no_readings_the_graphs_are_left_out_with_the_reason(session_factory):
     message, worker = await _posted(session_factory)
 
-    assert message.post.images == ()
+    assert [image.filename for image in message.post.images] == ["change.png"]
     assert message.text.count(NO_READINGS) == 2
     assert "Usual full day: unavailable, too little history" in message.text
     assert worker.counters["graph_failures_total"] == 0
@@ -209,7 +211,7 @@ async def test_one_graph_failing_leaves_the_other(session_factory, monkeypatch):
 
     message, worker = await _posted(session_factory)
 
-    assert [image.filename for image in message.post.images] == ["sessions.png"]
+    assert [image.filename for image in message.post.images] == ["sessions.png", "change.png"]
     assert message.post.layout.rows[0].graph == GRAPH_FAILED
     assert worker.counters["graph_failures_total"] == 1
 
