@@ -5,6 +5,9 @@ shades the usual range of mentions, marks the latest value and holds the price a
 span. A Report's puts daily candles, hollow when up and solid when down, with their 20-day
 average above daily volume and daily mentions. Neither draws a price through a suspected split.
 
+A Track record's is the spread of the move sizes after its past cases, as bars, against the
+same stocks' on ordinary days, as a line over them.
+
 A Volume surge Alert has two: the last sessions in 15-minute steps (price above shares
 traded, a typical day dashed), and today's shares so far against the usual full day and past
 surges, above the stock's and SPY's change. Their times are New York's.
@@ -28,6 +31,7 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 
+from rs_analysis.outcomes import BIG_BIN, BIG_MOVE, SIZE_BIN, big_share
 from rs_analysis.popularity import ChartData, MentionDay, MentionsGraph, polled_days
 from rs_analysis.price import Gap, Missing
 from rs_analysis.report import Candle, CandleGraph
@@ -50,6 +54,7 @@ _PAST = "#8e919c"
 _SIZE = (6.0, 5.4)
 _REPORT_SIZE = (6.0, 7.4)  # three panels
 _CHANGE_SIZE = (6.0, 3.8)  # one panel
+_SIZES_SIZE = (6.0, 4.6)  # one panel
 _DPI = 200
 _TEXT = 14
 # The least the graph's price axis spans, as a fraction of the price, so a small move looks small.
@@ -76,6 +81,46 @@ def draw_mentions_graph(symbol: str, graph: MentionsGraph) -> bytes:
     """A Popularity Alert's main graph as a PNG."""
     with _lock:
         return _png(mentions_figure(symbol, graph))
+
+
+def draw_sizes_graph(
+    cases: tuple[float, ...], ordinary: tuple[float, ...], count: int, horizon: int, measured: date
+) -> bytes:
+    """The graph of a Track record row as a PNG."""
+    with _lock:
+        return _png(sizes_figure(cases, ordinary, count, horizon, measured))
+
+
+def sizes_figure(
+    cases: tuple[float, ...], ordinary: tuple[float, ...], count: int, horizon: int, measured: date
+) -> Figure:
+    """One step of the x axis for each bin of move size, the last open ended. `count` is the
+    past cases behind `cases`."""
+    figure = Figure(figsize=_SIZES_SIZE, facecolor=_SURFACE, layout="constrained")
+    panel = figure.subplots()
+    _style(panel, f"Size of the {horizon}-day move, as of {measured:%b} {measured.day}")
+    bins = len(cases)
+    panel.bar(range(bins), cases, width=0.8, color=_BARS, label=f"after {count:,} past cases")
+    edges = [n - 0.5 for n in range(bins + 1)]
+    panel.stairs(ordinary, edges, color=_INK, linewidth=2, label="ordinary days")
+    panel.axvline(edges[BIG_BIN], color=_MUTED, linewidth=1.2, linestyle="--")
+    panel.text(
+        0.98, 0.96, f"{BIG_MOVE:g}x or more\ncases {big_share(cases):.0%}\nordinary {big_share(ordinary):.0%}",
+        transform=panel.transAxes, ha="right", va="top", color=_INK, fontsize=_TEXT - 1, fontweight="bold",
+        bbox=_BACKING, zorder=4,
+    )
+    panel.set_ylim(0, max(*cases, *ordinary) * 1.45)  # room for the shares above the bars
+    panel.set_xlim(edges[0], edges[-1])
+    whole = round(1 / SIZE_BIN)  # bins to a typical move
+    ticks = range(0, bins, whole)
+    panel.set_xticks(
+        [edges[n] for n in ticks], [f"{n * SIZE_BIN:g}x{'+' if n == bins - 1 else ''}" for n in ticks]
+    )
+    panel.set_xlabel("times the stock's typical move", color=_MUTED, fontsize=_TEXT - 2)
+    panel.yaxis.set_major_locator(MaxNLocator(nbins=4))
+    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:.0%}"))
+    _legend(figure)
+    return figure
 
 
 def _png(figure: Figure) -> bytes:

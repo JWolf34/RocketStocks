@@ -6,12 +6,13 @@ GRAPH_SECONDS, is logged, counted and replaced by a line saying so.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, timedelta
 from functools import partial
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from rs_analysis.outcomes import BIG_MOVE, SIZE_BIN, big_share
 from rs_analysis.popularity import MentionsGraph, chart_start, mentions_graph
 from rs_analysis.price import LOOKBACK, Gap
 from rs_analysis.report import AVERAGE_LEAD, CandleGraph, candle_graph
@@ -38,15 +39,25 @@ from rs_bot.chart import (
     draw_mentions_graph,
     draw_recent_graph,
     draw_sessions_graph,
+    draw_sizes_graph,
     draw_today_graph,
 )
 from rs_bot.hits import past_surge_days
-from rs_bot.layout import GRAPH_FAILED, GRAPH_LATE, PostImage, dollars, short_shares
-from rs_bot.render import clip, day_text, eastern_time
+from rs_bot.layout import (
+    GRAPH_FAILED,
+    GRAPH_LATE,
+    ROW_GRAPH_FAILED,
+    ROW_GRAPH_LATE,
+    PostImage,
+    dollars,
+    short_shares,
+)
+from rs_bot.render import clip, day_text, eastern_time, measured_after, note_record
 from rs_domain import (
     BENCHMARK,
     IntradayReading,
     StoredDailyBar,
+    TrackRecord,
     TradingCalendar,
     eastern_day,
 )
@@ -68,6 +79,9 @@ PAST_SURGES = 2
 RECENT_FILE = "recent.png"
 CHANGE_FILE = "change.png"
 NO_READINGS = "The graph is unavailable: no 15-minute readings are stored for this stock."
+# The lines of a Track record row with no graph. Short: a `/report` has little room to spare.
+TOO_FEW_SIZES = "No graph: too few cases."
+SIZES_NOT_MEASURED = "Graph not measured yet."
 # Discord's limit on an image's text description.
 MAX_DESCRIPTION = 1024
 
@@ -86,7 +100,11 @@ async def mention_history(
 
 
 async def _shown(
-    draw: Callable[[], Awaitable[PostImage | str]], failed: Callable[[], None]
+    draw: Callable[[], Awaitable[PostImage | str]],
+    failed: Callable[[], None],
+    *,
+    broken: str = GRAPH_FAILED,
+    late: str = GRAPH_LATE,
 ) -> PostImage | str:
     """What `draw` made, or the line saying why there is no image: its own, or that it failed
     or was not ready within GRAPH_SECONDS. `failed` logs and counts that, and is called while
@@ -99,7 +117,7 @@ async def _shown(
             return await draw()
     except Exception:
         failed()
-        return GRAPH_LATE if deadline.expired() else GRAPH_FAILED
+        return late if deadline.expired() else broken
 
 
 def _image(filename: str, data: bytes, description: str) -> PostImage:
@@ -110,6 +128,55 @@ def _alert_graph_failed(symbol: str, filename: str, counters: dict[str, int]) ->
     """Log and count one graph of an Alert; call while handling the exception."""
     counters["graph_failures_total"] += 1
     logger.exception("could not show the graph of the Alert on %s: %s", symbol, filename)
+
+
+async def sizes_graph(
+    records: Sequence[TrackRecord], *, filename: str, failed: Callable[[], None]
+) -> PostImage | str | None:
+    """The graph of the Track record row showing `records`, one kind's rows, or the line
+    saying why it is missing. None with no record, where the row has no figures either."""
+    record = note_record(records)
+    if record is None:
+        return None
+    if record.too_few_move_sizes:
+        return TOO_FEW_SIZES
+    cases, ordinary = record.case_sizes, record.ordinary_sizes
+    if cases is None or ordinary is None:
+        return SIZES_NOT_MEASURED
+    count = record.sized_outcomes
+    measured = eastern_day(record.computed_at)
+
+    async def draw() -> PostImage:
+        image = await asyncio.to_thread(draw_sizes_graph, cases, ordinary, count, record.horizon, measured)
+        return _image(filename, image, _sizes_description(cases, ordinary, count, record.horizon, measured))
+
+    return await _shown(draw, failed, broken=ROW_GRAPH_FAILED, late=ROW_GRAPH_LATE)
+
+
+def _sizes_description(
+    cases: tuple[float, ...], ordinary: tuple[float, ...], count: int, horizon: int, measured: date
+) -> str:
+    last = len(cases) - 1
+    bins = [
+        f"{n * SIZE_BIN:g}x{' and more' if n == last else f' to {(n + 1) * SIZE_BIN:g}x'}: "
+        f"{share:.0%} and {usual:.0%}"
+        for n, (share, usual) in enumerate(zip(cases, ordinary, strict=True))
+    ]
+    return (
+        f"Size of the {horizon}-day move in typical moves, measured {day_text(measured)}: {count:,} past cases "
+        f"against the same stocks on ordinary days. {BIG_MOVE:g}x or more: {big_share(cases):.0%} and "
+        f"{big_share(ordinary):.0%}. By size, cases and ordinary: {'; '.join(bins)}."
+    )
+
+
+def alert_sizes_graph(
+    records: Sequence[TrackRecord], symbol: str, polled_at: datetime, *, counters: dict[str, int]
+) -> Awaitable[PostImage | str | None]:
+    """The graph of an Alert's Track record row. Like the row, it shows nothing measured
+    after `polled_at`."""
+    if measured_after(records, polled_at):
+        records = ()
+    return sizes_graph(records, filename="sizes.png", failed=partial(_alert_graph_failed, symbol, "sizes.png", counters))
 
 
 async def popularity_graphs(
@@ -160,7 +227,7 @@ async def recent_row_graph(
         image = await asyncio.to_thread(draw_recent_graph, symbol, graph)
         return _image(RECENT_FILE, image, _recent_description(symbol, graph))
 
-    return await _shown(draw, failed)
+    return await _shown(draw, failed, broken=ROW_GRAPH_FAILED, late=ROW_GRAPH_LATE)
 
 
 async def change_row_graph(
@@ -181,7 +248,7 @@ async def change_row_graph(
         image = await asyncio.to_thread(draw_change_graph, symbol, graph)
         return _image(CHANGE_FILE, image, _change_description(symbol, graph))
 
-    return await _shown(draw, failed)
+    return await _shown(draw, failed, broken=ROW_GRAPH_FAILED, late=ROW_GRAPH_LATE)
 
 
 def _recent_description(symbol: str, graph: RecentGraph) -> str:

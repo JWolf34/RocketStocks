@@ -11,13 +11,14 @@ from sqlalchemy import update
 import rs_bot.chart
 from rs_bot.counters import new_counters
 from rs_bot.graphs import NO_READINGS
-from rs_bot.layout import GRAPH_FAILED, GRAPH_REFUSED, PostImage
+from rs_bot.layout import GRAPH_FAILED, GRAPH_REFUSED, ROW_GRAPH_REFUSED, PostImage
 from rs_bot.sweep import SweepWorker
 from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert
 from rs_domain import (
     IntradayReading,
     ReadingOrigin,
     StoredDailyBar,
+    TrackRecord,
     previous_session,
     session_marks,
 )
@@ -27,6 +28,7 @@ from rs_persistence import (
     DailyBarRepository,
     IntradayReadingRow,
     IntradayRepository,
+    TrackRecordRepository,
 )
 from rs_sources.calendar import ExchangeCalendar
 
@@ -224,6 +226,31 @@ async def test_a_post_discord_refuses_with_its_images_goes_once_without_them(ses
     message, _ = await _posted(session_factory, fake)
 
     layout = message.post.layout
-    assert message.post.images == () and layout.graph == layout.rows[0].graph == GRAPH_REFUSED
+    assert message.post.images == ()
+    assert (layout.graph, layout.rows[0].graph) == (GRAPH_REFUSED, ROW_GRAPH_REFUSED)
     assert not isinstance(layout.graph, PostImage)
 
+
+
+async def test_the_track_record_row_graphs_the_alerts_own_kind(session_factory):
+    await _history(session_factory)
+    spread = (0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    records = [
+        TrackRecord(
+            trigger="volume_surge", rule_version=volume_alert().rule_version, kind=kind, horizon=5,
+            computed_at=HIT - timedelta(hours=12), cases=count, live_cases=1, outcomes=count,
+            share_at_2x=0.5, ordinary_share=0.5, median_multiple=1.0, median_excess=0.0,
+            case_sizes=spread, ordinary_sizes=spread,
+        )
+        for kind, count in (("volume_only", 41), ("price_move", 57))
+    ]
+    async with session_factory() as session:
+        await TrackRecordRepository(session).upsert(records)
+        await session.commit()
+    kind_count = 57 if "price_move" in volume_alert().payload["figures"]["fired"] else 41
+
+    message, _ = await _posted(session_factory)
+
+    (row,) = [row for row in message.post.layout.rows if row.label == "Track record"]
+    assert row.graph in message.post.images
+    assert f"{kind_count} past cases" in row.graph.description

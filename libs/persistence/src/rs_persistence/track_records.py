@@ -33,6 +33,8 @@ def track_record_from_row(row: TrackRecordRow) -> TrackRecord:
         rest_of_day_cases=row.rest_of_day_cases,
         rest_of_day_median_excess=row.rest_of_day_median_excess,
         rest_of_day_share_beating=row.rest_of_day_share_beating,
+        case_sizes=None if row.case_sizes is None else tuple(row.case_sizes),
+        ordinary_sizes=None if row.ordinary_sizes is None else tuple(row.ordinary_sizes),
     )
 
 

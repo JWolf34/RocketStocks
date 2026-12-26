@@ -18,7 +18,7 @@ import io
 import logging
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
@@ -210,15 +210,17 @@ def render(
     graph: PostImage | str | None = None,
     activity_graph: PostImage | str | None = None,
     price_graph: PostImage | str | None = None,
+    record_graph: PostImage | str | None = None,
 ) -> Post:
     """`track_record` is the Trigger version's rows of the Alert's kind, one per horizon.
     `track_record_failed` says the read errored, so "none measured yet" is not claimed.
     `facts` is what an Alert shows beyond its payload, and `graph` its main graph or the line
-    saying why it is missing. `activity_graph` and `price_graph` are the same for its
-    Activity and Price response rows."""
+    saying why it is missing. `activity_graph`, `price_graph` and `record_graph` are the same
+    for its Activity, Price response and Track record rows."""
     try:
         return _render_full(
-            pending, track_record, track_record_failed, facts or AlertFacts(), graph, activity_graph, price_graph
+            pending, track_record, track_record_failed, facts or AlertFacts(), graph, activity_graph,
+            price_graph, record_graph,
         )
     except Exception:
         logger.exception(
@@ -235,6 +237,7 @@ def _render_full(
     graph: PostImage | str | None,
     activity_graph: PostImage | str | None,
     price_graph: PostImage | str | None,
+    record_graph: PostImage | str | None,
 ) -> Post:
     alert = pending.alert
     if alert.trigger not in (POPULARITY_SURGE, VOLUME_SURGE):
@@ -244,12 +247,12 @@ def _render_full(
     if alert.trigger == VOLUME_SURGE:
         volume = VolumeSurgePayload.model_validate(alert.payload)
         layout = _volume_layout(
-            pending, volume, track_record, track_record_failed, facts, activity_graph, price_graph
+            pending, volume, track_record, track_record_failed, facts, activity_graph, price_graph, record_graph
         )
     else:
         popularity = PopularitySurgePayload.model_validate(alert.payload)
         layout = _popularity_layout(
-            pending, popularity, track_record, track_record_failed, facts, activity_graph, price_graph
+            pending, popularity, track_record, track_record_failed, facts, activity_graph, price_graph, record_graph
         )
     return _layout_post(replace(layout, graph=graph), pending.id)
 
@@ -275,6 +278,7 @@ def _popularity_layout(
     facts: AlertFacts,
     activity_graph: PostImage | str | None,
     price_graph: PostImage | str | None,
+    record_graph: PostImage | str | None,
 ) -> Layout:
     symbol = pending.alert.symbol
     price = payload.facts.price_move
@@ -325,6 +329,7 @@ def _popularity_layout(
                 record_finding,
                 [record_text],
                 _HOW_TRACK_RECORD,
+                record_graph,
             ),
             _row(
                 "Trigger criteria",
@@ -350,9 +355,19 @@ def _row(
 
 
 
+def measured_after(track_record: Sequence[TrackRecord], as_of: datetime) -> bool:
+    """Whether the Track record was measured after `as_of`, so is not an Alert's of then to show."""
+    return any(record.computed_at > as_of for record in track_record)
+
+
+def note_record(track_record: Sequence[TrackRecord]) -> TrackRecord | None:
+    """The row of the horizon the note states, which a Track record row's graph draws."""
+    return next((r for r in track_record if r.horizon == NOTE_HORIZON), None)
+
+
 def _record_at(track_record: Sequence[TrackRecord], failed: bool, as_of: datetime) -> tuple[str, str, str]:
     """(the Track record row's finding, the note's sentence, what the open row holds)."""
-    if any(record.computed_at > as_of for record in track_record):
+    if measured_after(track_record, as_of):
         # Measured after the poll, so not the Alert's to show.
         said = "unavailable: the Track record was re-measured after this Alert's poll"
         return "Re-measured since this Alert", said, said
@@ -528,7 +543,7 @@ def _record_summary(track_record: Sequence[TrackRecord], failed: bool) -> tuple[
     """(the Track record row's finding, the note's sentence)."""
     if failed:
         return "Could not be read", "unavailable: the Track record could not be read"
-    record = next((r for r in track_record if r.horizon == NOTE_HORIZON), None)
+    record = note_record(track_record)
     if record is None:
         return "Not measured yet", "Not measured yet for this Trigger version."
     if record.too_few_cases:
@@ -544,7 +559,7 @@ def _record_summary(track_record: Sequence[TrackRecord], failed: bool) -> tuple[
         share, ordinary = f"{record.share_at_2x:.0%}", f"{record.ordinary_share:.0%}"
         return (
             f"{share} moved 2x typical in {record.horizon} days, ordinary {ordinary}",
-            f"{share} of {record.outcomes - record.no_move_size} cases moved 2x typical or more in {record.horizon} days, "
+            f"{share} of {record.sized_outcomes} cases moved 2x typical or more in {record.horizon} days, "
             f"against an ordinary {ordinary}; {against}.",
         )
     return f"Median {median} vs {BENCHMARK} in {record.horizon} days", f"{why}; {against} in {record.horizon} days."
@@ -561,6 +576,7 @@ def _volume_layout(
     facts: AlertFacts,
     activity_graph: PostImage | str | None,
     price_graph: PostImage | str | None,
+    record_graph: PostImage | str | None,
 ) -> Layout:
     symbol = pending.alert.symbol
     figures = payload.figures
@@ -611,6 +627,7 @@ def _volume_layout(
                 f"{kind}: {record_finding[0].lower()}{record_finding[1:]}",
                 [f"{kind} cases", record_text],
                 _HOW_TRACK_RECORD,
+                record_graph,
             ),
             _row(
                 "Trigger criteria",
@@ -1099,6 +1116,8 @@ class HistorySection:
     since: Mapping[str, datetime | None]
     # The Trigger, kind and Track record of each kind that has fired on the stock.
     records: Sequence[tuple[str, str, Sequence[TrackRecord]]]
+    # The graph of a Trigger and kind's row, or the line saying why it is missing.
+    graphs: Mapping[tuple[str, str], PostImage | str | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1465,7 +1484,8 @@ def _track_record_rows(history: HistorySection | None, *, brief: bool) -> list[R
             label += f" ({_KIND_LABELS[VolumeKind(kind)]})"
         finding, _ = _record_summary(records, False)
         text = _track_record_text(records, False, brief=brief)
-        rows.append(_row(label, finding, [text], _HOW_TRACK_RECORD_BRIEF if brief else _HOW_TRACK_RECORD))
+        how = _HOW_TRACK_RECORD_BRIEF if brief else _HOW_TRACK_RECORD
+        rows.append(_row(label, finding, [text], how, history.graphs.get((trigger, kind))))
     return rows
 
 

@@ -40,7 +40,7 @@ from rs_analysis.past_hits import hit_kind
 from rs_bot.alert_facts import AlertFacts, read_alert_facts, read_volume_facts
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import report_discord_health
-from rs_bot.graphs import popularity_graphs, volume_graphs
+from rs_bot.graphs import alert_sizes_graph, popularity_graphs, volume_graphs
 from rs_bot.layout import PostImage
 from rs_bot.pings import GuildRoles, GuildUnavailable
 from rs_bot.render import Post, render, render_generic
@@ -178,12 +178,12 @@ class SweepWorker:
         return cache[key]
 
     async def _alert_parts(
-        self, alert: Alert
-    ) -> tuple[AlertFacts | None, Sequence[PostImage | str | None]]:
-        """What an Alert shows beyond its payload, and its graphs: the main one, its Activity
-        row's and its Price response row's. None of them for a reply or a payload that does
-        not parse, which the render handles."""
-        none = (None, (None, None, None))
+        self, alert: Alert, track_record: Sequence[TrackRecord]
+    ) -> tuple[AlertFacts | None, Sequence[PostImage | str | None], PostImage | str | None]:
+        """What an Alert shows beyond its payload, its graphs (the main one, its Activity row's
+        and its Price response row's) and its Track record row's graph. None of them for a reply
+        or a payload that does not parse, which the render handles."""
+        none = (None, (None, None, None), None)
         if alert.reply_to is not None:
             return none
         popularity = volume = None
@@ -204,6 +204,7 @@ class SweepWorker:
                     self._calendar,
                     counters=self.counters,
                 ),
+                alert_sizes_graph(track_record, alert.symbol, popularity.polled_at, counters=self.counters),
             )
         if volume is not None:
             figures = volume.figures
@@ -216,6 +217,7 @@ class SweepWorker:
                     self._calendar,
                     counters=self.counters,
                 ),
+                alert_sizes_graph(track_record, alert.symbol, figures.polled_at, counters=self.counters),
             )
         return none
 
@@ -299,7 +301,7 @@ class SweepWorker:
             # Last try: the plain embed cannot be rejected for its shape.
             post = render_generic(item)
         else:
-            facts, (graph, activity_graph, price_graph) = await self._alert_parts(alert)
+            facts, (graph, activity_graph, price_graph), record_graph = await self._alert_parts(alert, track_record)
             post = render(
                 item,
                 track_record,
@@ -308,6 +310,7 @@ class SweepWorker:
                 graph=graph,
                 activity_graph=activity_graph,
                 price_graph=price_graph,
+                record_graph=record_graph,
             )
         try:
             message_id, refusal = await self._post(session, repo, item, post, parent, role_ids)

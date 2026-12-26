@@ -85,6 +85,7 @@ The Report gains today's price and volume while the market is open, and an optio
 - The Activity row opens on a graph of the shares so far today against the usual range and the latest two Past hits of Volume surge with stored readings and no split since, above the stock's and SPY's change today. Its **Usual range** is the middle 80% of the 60 sessions before (at least 20).
 - The Price response row opens on a graph of the change over three months beside SPY's, as a Popularity Alert's does.
 - The Track record row names the kind of hit it covers and keeps the rest-of-day line.
+  It graphs the sizes of that kind's 5-day moves, as the Popularity Alert's row does (see the Report's spec).
 - Shares per 15 minutes are the differences of the stored readings, a backfilled one with its scale factor. A missed reading or one without a factor is a gap, never zero. A half day is drawn as long as it was.
 - With fewer than five sessions stored the main graph shows those there are, and with none it is left out with the reason. A window holding a suspected split has no price line, and says why.
 - Nothing newer than the reading that fired is shown: the figures are the Alert's payload, the rest is read as of that reading.
