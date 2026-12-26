@@ -100,6 +100,8 @@ As-of times
 - A day's mentions are its highest reading. A completed poll day without the stock is zero; a day with no polls at all is hatched "no data".
 - A graph holding a suspected split has no price candles or average and says why.
 - Past hits are not marked; the Past hits row lists them.
+- The Options row's graph shows the contracts its evening chain traded by strike, over every expiry, calls above the line and puts below, with the chain's stock price marked. Far strikes holding at most 1% of the volume at either end are left off and counted.
+- The Past hits row's graph covers the Popularity surges among the hits listed: each day's mentions from 7 days before to 7 days after, as a multiple of that surge's Baseline, above its return against SPY. A return that is due or n/a is not drawn.
 - It is drawn with matplotlib, off the event loop, as an image that suits Discord's dark theme, with a text description of what it shows.
 - If drawing or attaching fails, the post goes out with a line saying the graph is unavailable.
 

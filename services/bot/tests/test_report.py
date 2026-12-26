@@ -24,6 +24,8 @@ import rs_bot.graphs
 import rs_bot.hits
 import rs_bot.render
 import rs_bot.report
+from rs_analysis.options import StrikesGraph, StrikeVolume
+from rs_analysis.past_hits import AROUND_DAYS, NoMove, PastHit, SurgeCase
 from rs_analysis.popularity import CHART_DAYS
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
@@ -32,6 +34,7 @@ from rs_bot.graphs import SIZES_NOT_MEASURED
 from rs_bot.layout import (
     GRAPH_FAILED,
     GRAPH_REFUSED,
+    ROW_GRAPH_FAILED,
     Layout,
     PostImage,
     Row,
@@ -1425,7 +1428,8 @@ async def test_an_alert_of_an_older_rule_version_alone_still_brings_the_track_re
 
 @pytest.mark.parametrize(("module", "broken"), [
     (rs_bot.report, "security_name"), (rs_bot.report, "price_reading"), (rs_bot.hits, "past_hits"),
-    (rs_bot.graphs, "draw_candle_graph"),
+    (rs_bot.graphs, "draw_candle_graph"), (rs_bot.graphs, "draw_strikes_graph"),
+    (rs_bot.graphs, "draw_surges_graph"),
 ])
 async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypatch, module, broken):
     def fail(*args, **kwargs):
@@ -1433,6 +1437,10 @@ async def test_a_part_that_cannot_be_read_or_drawn_is_counted(universe, monkeypa
 
     monkeypatch.setattr(module, broken, fail)
     counters = new_counters()
+    # Something for the rows' graphs to draw.
+    await spy_bars(universe)
+    await store_chain(universe, LAST, chain_of_the_session())
+    await measured(universe, outcomes(date(2026, 11, 12), 0.01))
 
     await report(universe, "ABCD", counters=counters)
 
@@ -2314,7 +2322,11 @@ async def test_a_section_that_cannot_be_read_keeps_its_row(universe, monkeypatch
 
 @pytest.mark.parametrize(
     ("spread", "broken"),
-    [(None, ()), (SPREAD, ()), (SPREAD, ("draw_candle_graph", "draw_sizes_graph"))],
+    [
+        (None, ()),
+        (SPREAD, ()),
+        (SPREAD, ("draw_candle_graph", "draw_strikes_graph", "draw_surges_graph", "draw_sizes_graph")),
+    ],
     ids=["not measured", "graphs", "graphs failing"],
 )
 async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monkeypatch, spread, broken):
@@ -2352,6 +2364,11 @@ async def test_the_longest_report_fits_one_post(universe, synthetic_curve, monke
     sent = await report(universe, "ABCD")
 
     assert len(layout_of(sent).rows) == 7
+    sizes = [f"sizes-{kind}.png" for kind in ("popularity_surge", "volume_surge-volume_only", "volume_surge-price_move")]
+    drawn_images = [] if broken else ["report.png", "options.png", "past-hits.png", *(sizes if spread else [])]
+    assert [image.filename for image in layout_of(sent).images] == drawn_images
+    if broken:  # Options, Past hits and the three Track record rows
+        assert [r.graph for r in layout_of(sent).rows[2:]] == [ROW_GRAPH_FAILED] * 5
     assert_fits(sent)
     # Too long in full, so the Track record rows are shorter; each still explains its own figures.
     how = "-# vs SPY, x typical: medians. 2x+: share moving 2x typical; ordinary: usual."
@@ -2378,6 +2395,184 @@ async def test_a_thread_reports_panel_is_its_triggers_colour(universe, alert, co
     )
 
     assert built.layout.colour == colour
+
+
+# -- the rows' graphs --------------------------------------------------------------------------
+
+
+def drawn(monkeypatch, name: str) -> list:
+    """What each call of the drawing `name` was given, after the symbol."""
+    calls = []
+    draw = getattr(rs_bot.graphs, name)
+
+    def keep(symbol, *args):
+        calls.append(args)
+        return draw(symbol, *args)
+
+    monkeypatch.setattr(rs_bot.graphs, name, keep)
+    return calls
+
+
+async def test_the_options_row_shows_its_evening_chain_by_strike(universe, monkeypatch):
+    await store_chain(universe, sessions(2, LAST)[0], [contract(EXPIRY, 99.0, "C", volume=7)])
+    await store_chain(universe, SESSION, chain_of_the_session())
+    calls = drawn(monkeypatch, "draw_strikes_graph")
+
+    sent = await report(universe, "ABCD")
+
+    ((session, graph),) = calls
+    assert session == SESSION
+    assert [(s.strike, s.calls, s.puts) for s in graph.strikes] == [(20.0, 0, 1_100), (25.0, 4_200, 2_000),
+                                                                   (30.0, 8_200, 0)]
+    assert graph.price == 25.0
+    picture = row(sent, "Options").graph
+    assert isinstance(picture, PostImage) and picture.data.startswith(b"\x89PNG")
+    assert picture.description.startswith("ABCD contracts traded by strike, session of Fri Dec 18")
+    assert "Most calls: 8,200 at $30.00. Most puts: 2,000 at $25.00. Stock price: $25.00." in picture.description
+    assert_fits(sent)
+
+
+def test_the_strikes_figure_puts_calls_above_the_line_puts_below_and_marks_the_price():
+    graph = StrikesGraph((StrikeVolume(20.0, 0, 1_100), StrikeVolume(25.0, 4_200, 2_000)), price=26.0, outside=12)
+
+    (panel,) = rs_bot.chart.strikes_figure("ABCD", SESSION, graph).axes
+
+    assert panel.get_title(loc="left") == "ABCD contracts by strike, Fri Dec 18"
+    assert [bar.get_height() for bar in panel.patches] == [0, 4_200, -1_100, -2_000]
+    assert [line.get_xdata()[0] for line in panel.lines if line.get_linestyle() == "--"] == [26.0]
+    said = [text.get_text() for text in panel.texts]
+    assert said == ["Calls (up)", "Puts (down)\n12 at other strikes not shown", "price $26.00"]
+
+
+@pytest.mark.parametrize(
+    ("status", "contracts", "reason"),
+    [
+        (FetchStatus.FAILED, [], None),
+        (FetchStatus.EMPTY, [], None),
+        (None, [], None),
+        (None, [contract(EXPIRY, 25.0, "C")], "No graph: no contract traded."),
+    ],
+)
+async def test_an_options_row_with_nothing_to_draw_has_no_graph(universe, status, contracts, reason):
+    if status is not None or contracts:
+        await store_chain(universe, SESSION, contracts, status=status)
+
+    assert row(await report(universe, "ABCD"), "Options").graph == reason
+
+
+async def test_past_hits_draw_the_popularity_surges_the_row_lists(universe, monkeypatch):
+    await spy_bars(universe)
+    days = [date(2026, 10, 1), date(2026, 10, 5), date(2026, 11, 12)]
+    await measured(universe, *[outcomes(day, 0.01, 0.02, 0.03) for day in days])
+    await volume_message(universe, date(2026, 12, 1))
+    await posted(universe, date(2026, 12, 17))  # its later returns are due
+    await store_popularity(
+        universe,
+        listing("ABCD", [at for back in range(14, 0, -1) for at in polls(date(2026, 12, 17) - timedelta(back), 4)],
+                rank=85, mentions=60),
+        listing("ABCD", polls(date(2026, 12, 17), 1), rank=2, mentions=300),
+    )
+    calls = drawn(monkeypatch, "draw_surges_graph")
+
+    sent = await report(universe, "ABCD")
+
+    ((cases, as_of),) = calls
+    assert as_of == NOW.date()
+    listed = [date(*(2026, month, day)) for month, day in ((12, 17), (11, 12), (10, 5), (10, 1))]
+    assert [case.hit.day for case in cases] == listed  # not the Volume surge's
+    newest = cases[0]
+    assert newest.normal == 60
+    assert newest.multiples[AROUND_DAYS - 1 : AROUND_DAYS + 2] == (1.0, 5.0, None)
+    assert newest.hit.moves[1:] == (NoMove.DUE, NoMove.DUE)
+    assert cases[1].normal is None and set(cases[1].multiples) == {None}
+    picture = row(sent, "Past hits").graph
+    assert isinstance(picture, PostImage) and picture.data.startswith(b"\x89PNG")
+    assert "past Popularity surges only" in picture.description
+    assert "Dec 17: 5.0x normal on the day; 1d n/a, 5d due, 20d due." in picture.description
+    assert "Nov 12: no normal to compare mentions with; 1d +1.0%, 5d +2.0%, 20d +3.0%." in picture.description
+    assert_fits(sent)
+
+
+def test_the_surges_figure_leaves_a_return_that_is_not_known_undrawn():
+    def case(day: date, moves: tuple, multiples: tuple, normal: int | None = 60) -> SurgeCase:
+        hit = PastHit(POPULARITY_SURGE, day, NOW, "", True, False, moves)
+        return SurgeCase(hit, normal, multiples)
+
+    around = [None] * AROUND_DAYS
+    newest = case(date(2026, 12, 17), (0.01, NoMove.DUE, NoMove.NOT_AVAILABLE), (*around, 5.0, *around))
+    older = case(date(2025, 11, 3), (-0.02, -0.04, -0.06), (*around, None, *around), normal=None)
+
+    figure = rs_bot.chart.surges_figure("ABCD", (newest, older), NOW.date())
+
+    mentions, after = figure.axes
+    assert mentions.get_title(loc="left") == "ABCD Popularity surges only"
+    assert [text.get_text() for text in figure.legends[0].get_texts()] == ["Dec 17", "Nov 3 2025"]
+    first, second = after.lines[:2]
+    assert first.get_ydata()[0] == 0.01 and all(math.isnan(value) for value in first.get_ydata()[1:])
+    assert list(second.get_ydata()) == [-0.02, -0.04, -0.06]
+    assert first.get_marker() != second.get_marker()
+    assert "due or n/a: not drawn" in [text.get_text() for text in after.texts]
+    assert "1.0" not in [text.get_text() for text in mentions.texts]
+    assert "5.0x Dec 17" in [text.get_text() for text in mentions.texts]
+    assert any("no normal: Nov 3 2025" in text.get_text() for text in mentions.texts)
+
+
+async def test_a_stock_with_no_past_popularity_surge_says_why_its_past_hits_have_no_graph(universe):
+    await spy_bars(universe)
+    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity surge."
+
+    await volume_message(universe, LAST)
+
+    assert row(await report(universe, "ABCD"), "Past hits").graph == "No graph: no past Popularity surge."
+
+
+async def test_popularity_surges_older_than_the_hits_listed_are_not_drawn(universe):
+    await spy_bars(universe)
+    await posted(universe, date(2026, 11, 2))
+    for day in sessions(5):
+        await volume_message(universe, day)
+
+    sent = await report(universe, "ABCD")
+
+    assert row(sent, "Past hits").graph == "No graph: no Popularity surge among those listed."
+
+
+async def test_past_surges_with_nothing_yet_to_draw_have_no_graph(universe):
+    await spy_bars(universe)
+    await posted(universe, LAST)
+
+    sent = await report(universe, "ABCD")
+
+    assert row(sent, "Past hits").graph == "No graph: no multiple or return to draw for past surges."
+
+
+async def test_a_thread_reports_graph_of_past_hits_leaves_its_own_alerts_hit_out(universe, monkeypatch):
+    await spy_bars(universe)
+    await measured(universe, outcomes(date(2026, 11, 3), 0.01, 0.02, 0.03))
+    await posted(universe, NOW.date())
+    calls = drawn(monkeypatch, "draw_surges_graph")
+
+    await rs_bot.report.build_report(
+        universe, "ABCD", NOW + timedelta(hours=1), counters=new_counters(), thread=(1, volume_alert()),
+        calendar=ExchangeCalendar(),
+    )
+
+    ((cases, _),) = calls
+    assert [case.hit.day for case in cases] == [date(2026, 11, 3)]
+
+
+def test_the_surges_figure_tells_a_normal_of_no_mentions_from_one_not_known():
+    none = (None,) * (2 * AROUND_DAYS + 1)
+    cases = tuple(
+        SurgeCase(PastHit(POPULARITY_SURGE, day, NOW, "", True, False, (0.01, 0.02, 0.03)), normal, none)
+        for day, normal in ((date(2026, 12, 17), 0), (date(2026, 11, 3), None))
+    )
+
+    mentions, _ = rs_bot.chart.surges_figure("ABCD", cases, NOW.date()).axes
+
+    assert [text.get_text() for text in mentions.texts] == [
+        "No multiple to draw\nno normal: Nov 3\nnot normally discussed: Dec 17"
+    ]
 
 
 # -- the Track record rows' graphs ----------------------------------------------------------------

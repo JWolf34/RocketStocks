@@ -37,6 +37,7 @@ from rs_analysis.options import (
     NoPricedIn,
     OptionsActivity,
     PricedIn,
+    StrikesGraph,
 )
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
 from rs_analysis.past_hits import NoMove, PastHit
@@ -1099,6 +1100,7 @@ class VolumeSection:
 class OptionsSection:
     session: date | None  # the evening chain's, when one is stored
     found: OptionsActivity | NoOptions
+    by_strike: StrikesGraph | None = None  # None without activity, or with no contract traded
 
 
 @dataclass(frozen=True)
@@ -1126,6 +1128,10 @@ class ReportData:
     graph: PostImage | str
     # The Alert whose thread the Report goes into, with its id; None for `/report`.
     thread: tuple[int, Alert] | None = None
+    # Each a row's graph or the line saying why it is missing; None for a row with none, whose
+    # figures say why.
+    options_graph: PostImage | str | None = None
+    past_hits_graph: PostImage | str | None = None
 
 
 _COULD_NOT_READ = "Could not be read"
@@ -1149,8 +1155,8 @@ def render_report(report: ReportData) -> Post:
     rows = [
         _popularity_row(report.popularity),
         _price_volume_row(report.price, report.volume),
-        _options_row(report.options),
-        _past_hits_row(report.history, symbol, report.as_of),
+        replace(_options_row(report.options), graph=report.options_graph),
+        replace(_past_hits_row(report.history, symbol, report.as_of), graph=report.past_hits_graph),
     ]
     note = [
         f"**{_report_conclusion(report)}.**",
