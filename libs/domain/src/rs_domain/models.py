@@ -310,7 +310,11 @@ class TrackRecord(BaseModel):
     `VolumeKind`. The rest-of-day values are the same on every horizon's row, and empty
     for a Trigger that has none: how many cases were priced from the first reading after
     the hit to that day's last, the median of their excess over SPY and the share that
-    beat it."""
+    beat it.
+
+    `case_sizes` and `ordinary_sizes` are the spreads of move sizes behind `share_at_2x` and
+    `ordinary_share`, a share for each of `rs_analysis.outcomes`'s bins; None where the share is,
+    and for a row last measured before spreads were stored."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -332,6 +336,13 @@ class TrackRecord(BaseModel):
     rest_of_day_cases: NonNegativeInt = 0
     rest_of_day_median_excess: float | None = None
     rest_of_day_share_beating: float | None = None
+    case_sizes: tuple[float, ...] | None = None
+    ordinary_sizes: tuple[float, ...] | None = None
+
+    @property
+    def sized_outcomes(self) -> int:
+        """The Outcomes with a move size."""
+        return self.outcomes - self.no_move_size
 
     @property
     def too_few_cases(self) -> bool:
@@ -342,7 +353,7 @@ class TrackRecord(BaseModel):
     def too_few_move_sizes(self) -> bool:
         """Too few Outcomes with a move size to show the shares and the median multiple,
         which rest on those alone; the median excess rests on every Outcome."""
-        return self.outcomes - self.no_move_size < TOO_FEW_CASES_BELOW
+        return self.sized_outcomes < TOO_FEW_CASES_BELOW
 
 
 class AuthRequestState(StrEnum):
