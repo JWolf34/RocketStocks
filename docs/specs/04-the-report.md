@@ -63,6 +63,9 @@ As-of times
 - A `/report` too long for one post says its Track record rows in fewer characters; each still explains its own table. No figure is dropped.
 - Share and Paper trade sit inside the post, below the panel.
 - A section that cannot be read keeps its row and says so.
+- The Popularity row opens on a graph of mentions every 30 minutes over five days, above the price every 15 minutes, with market hours shaded. A missed poll or reading is a gap, and with no 15-minute readings the price pane says why it is missing.
+- The Price and volume row opens on a graph of the change over three months beside SPY's. SPY's own Report draws SPY alone and says there is nothing to compare it with.
+- A row's graph holding a suspected split has no price line and says why. One that cannot be read or drawn is left out on its own.
 - Moments use Discord timestamp markup; session dates are shown as dates.
 - The wording describes and never advises, and nothing is labelled "Unusual": a multiple is shown, and deciding what is Unusual belongs to a Trigger.
 - The Report goes through the bot's one rendering layer and its size limits.

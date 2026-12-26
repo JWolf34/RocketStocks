@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_analysis.popularity_surge import SurgeEvent, evaluate_latest
 from rs_domain import (
+    POPULARITY_POLL_MINUTES,
     POPULARITY_SURGE,
     Clock,
     PopularityFigures,
@@ -38,7 +39,7 @@ from rs_sources import ApeWisdomRow
 
 logger = logging.getLogger(__name__)
 
-POLL_MINUTES = 30
+POLL_MINUTES = POPULARITY_POLL_MINUTES
 POLL_INTERVAL = timedelta(minutes=POLL_MINUTES)
 
 

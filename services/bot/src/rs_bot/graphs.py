@@ -16,6 +16,13 @@ from rs_analysis.outcomes import BIG_MOVE, SIZE_BIN, big_share
 from rs_analysis.popularity import MentionsGraph, chart_start, mentions_graph
 from rs_analysis.price import LOOKBACK, Gap
 from rs_analysis.report import AVERAGE_LEAD, CandleGraph, candle_graph
+from rs_analysis.row_graphs import (
+    ChangeGraph,
+    RecentGraph,
+    change_graph,
+    recent_graph,
+    recent_start,
+)
 from rs_analysis.volume_graph import (
     GraphSession,
     SessionsGraph,
@@ -28,7 +35,9 @@ from rs_analysis.volume_graph import (
 )
 from rs_bot.chart import (
     draw_candle_graph,
+    draw_change_graph,
     draw_mentions_graph,
+    draw_recent_graph,
     draw_sessions_graph,
     draw_sizes_graph,
     draw_today_graph,
@@ -57,6 +66,7 @@ from rs_query import (
     daily_bars_as_of,
     daily_mentions,
     intraday_readings,
+    popularity_window,
     readings_begin,
 )
 
@@ -66,6 +76,8 @@ logger = logging.getLogger(__name__)
 GRAPH_SECONDS = 10.0
 # The past surges the Activity row's graph draws, the latest with stored readings.
 PAST_SURGES = 2
+RECENT_FILE = "recent.png"
+CHANGE_FILE = "change.png"
 NO_READINGS = "The graph is unavailable: no 15-minute readings are stored for this stock."
 # The lines of a Track record row with no graph. Short: a `/report` has little room to spare.
 TOO_FEW_SIZES = "No graph: too few cases."
@@ -167,24 +179,127 @@ def alert_sizes_graph(
     return sizes_graph(records, filename="sizes.png", failed=partial(_alert_graph_failed, symbol, "sizes.png", counters))
 
 
-async def popularity_graph(
+async def popularity_graphs(
     session_factory: async_sessionmaker[AsyncSession],
     symbol: str,
     polled_at: datetime,
+    calendar: TradingCalendar,
     *,
     counters: dict[str, int],
-) -> PostImage | str:
-    """A Popularity Alert's main graph, or the line saying why it is missing. Nothing newer
-    than `polled_at` is read."""
+) -> tuple[PostImage | str, PostImage | str, PostImage | str]:
+    """A Popularity Alert's main graph, its Activity row's and its Price response row's, each
+    or the line saying why it is missing. Nothing newer than `polled_at` is read."""
 
-    async def draw() -> PostImage:
+    async def main() -> PostImage:
         async with session_factory() as session:
             graph = mentions_graph(*await mention_history(session, symbol, polled_at))
         # A late drawing cannot be stopped: its thread finishes, and the next drawing waits for it.
         image = await asyncio.to_thread(draw_mentions_graph, symbol, graph)
         return _image("mentions.png", image, _description(symbol, graph))
 
-    return await _shown(draw, partial(_alert_graph_failed, symbol, "mentions.png", counters))
+    return await asyncio.gather(
+        _shown(main, partial(_alert_graph_failed, symbol, "mentions.png", counters)),
+        recent_row_graph(session_factory, symbol, polled_at, calendar, failed=partial(_alert_graph_failed, symbol, RECENT_FILE, counters)),
+        change_row_graph(session_factory, symbol, polled_at, failed=partial(_alert_graph_failed, symbol, CHANGE_FILE, counters)),
+    )
+
+
+async def recent_row_graph(
+    session_factory: async_sessionmaker[AsyncSession],
+    symbol: str,
+    as_of: datetime,
+    calendar: TradingCalendar,
+    *,
+    failed: Callable[[], None],
+) -> PostImage | str:
+    """The graph of a row on discussion: mentions above price over the last days."""
+
+    async def draw() -> PostImage:
+        day = eastern_day(as_of)
+        since = recent_start(as_of)
+        async with session_factory() as session:
+            # The window ends before its end, and a poll of `as_of` itself counts.
+            polls, listed = await popularity_window(session, symbol, since, as_of + timedelta(microseconds=1))
+            readings = await _readings(session, calendar, symbol, as_of, eastern_day(since), day)
+            # Ten days before the graph hold the session before its first one.
+            stock = await daily_bars_as_of(session, symbol, as_of, since=eastern_day(since) - timedelta(days=10))
+        graph = recent_graph(as_of, polls, listed, readings, stock, calendar)
+        image = await asyncio.to_thread(draw_recent_graph, symbol, graph)
+        return _image(RECENT_FILE, image, _recent_description(symbol, graph))
+
+    return await _shown(draw, failed, broken=ROW_GRAPH_FAILED, late=ROW_GRAPH_LATE)
+
+
+async def change_row_graph(
+    session_factory: async_sessionmaker[AsyncSession],
+    symbol: str,
+    as_of: datetime,
+    *,
+    failed: Callable[[], None],
+) -> PostImage | str:
+    """The graph of a row on the price: its change over three months beside SPY's."""
+
+    async def draw() -> PostImage:
+        day = eastern_day(as_of)
+        async with session_factory() as session:
+            stock = await daily_bars_as_of(session, symbol, as_of, since=chart_start(day))
+            benchmark = await daily_bars_as_of(session, BENCHMARK, as_of, since=chart_start(day))
+        graph = change_graph(day, stock, benchmark, is_benchmark=symbol == BENCHMARK)
+        image = await asyncio.to_thread(draw_change_graph, symbol, graph)
+        return _image(CHANGE_FILE, image, _change_description(symbol, graph))
+
+    return await _shown(draw, failed, broken=ROW_GRAPH_FAILED, late=ROW_GRAPH_LATE)
+
+
+def _recent_description(symbol: str, graph: RecentGraph) -> str:
+    said = [f"{symbol}, {day_text(graph.days[0])} to {day_text(graph.days[-1])}."]
+    polled = [count for _, count in graph.mentions if count is not None]
+    if polled:
+        said.append(f"Above: mentions every 30 minutes, latest {polled[-1]:,}, highest {max(polled):,}.")
+    else:
+        said.append("Above: mentions every 30 minutes, none stored.")
+    if len(polled) < len(graph.mentions):
+        said.append(f"Polls with no data: {len(graph.mentions) - len(polled)}.")
+    steps = [step for session in graph.sessions for step in session.steps[: session.due]]
+    prices = [step.price for step in steps if step.price is not None]
+    if graph.no_readings:
+        said.append("Below: no price line, no 15-minute readings are stored.")
+    elif graph.suspected_split:
+        said.append("Below: no price line, the stored data holds a suspected split.")
+    elif prices:
+        said.append(
+            f"Below: price every 15 minutes between {dollars(min(prices))} and {dollars(max(prices))}, "
+            f"latest {dollars(prices[-1])}."
+        )
+        if len(prices) < len(steps):
+            said.append(f"Readings with no data: {len(steps) - len(prices)}.")
+    else:
+        said.append("Below: no price to show.")
+    said.append("Market hours are shaded.")
+    return " ".join(said)
+
+
+def _change_description(symbol: str, graph: ChangeGraph) -> str:
+    if graph.suspected_split:
+        return f"{symbol}: no price line, the stored prices hold a suspected split."
+    if graph.since is None:
+        return f"{symbol}: no daily bars stored."
+    said = [f"Change from the close of {day_text(graph.since)}."]
+    lines = [(symbol, graph.stock)]
+    if graph.benchmark is not None:
+        lines.append((BENCHMARK, graph.benchmark))
+    for name, line in lines:
+        known = [(day, value) for day, value in line if value is not None]
+        if known:
+            said.append(f"{name}: latest {known[-1][1]:+.1%} on {day_text(known[-1][0])}.")
+        else:
+            said.append(f"{name}: no daily bars to compare with.")
+    if graph.benchmark is None:
+        said.append(f"{BENCHMARK} is the benchmark, so there is nothing to compare it with.")
+    missing = sum(day >= graph.since and value is None for day, value in graph.stock)
+    if missing:
+        said.append(f"Sessions without a bar: {missing}.")
+    return " ".join(said)
 
 
 async def report_graph(
@@ -249,9 +364,9 @@ async def volume_graphs(
     calendar: TradingCalendar,
     *,
     counters: dict[str, int],
-) -> tuple[PostImage | str, PostImage | str]:
-    """A Volume surge Alert's main graph and its Activity row's, each or the line saying why
-    it is missing. Nothing newer than `polled_at` is read."""
+) -> tuple[PostImage | str, PostImage | str, PostImage | str]:
+    """A Volume surge Alert's main graph, its Activity row's and its Price response row's, each
+    or the line saying why it is missing. Nothing newer than `polled_at` is read."""
     day = eastern_day(polled_at)
 
     async def main() -> PostImage | str:
@@ -298,6 +413,7 @@ async def volume_graphs(
     return await asyncio.gather(
         _shown(main, partial(_alert_graph_failed, symbol, "sessions.png", counters)),
         _shown(activity, partial(_alert_graph_failed, symbol, "today.png", counters)),
+        change_row_graph(session_factory, symbol, polled_at, failed=partial(_alert_graph_failed, symbol, CHANGE_FILE, counters)),
     )
 
 
