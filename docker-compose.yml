@@ -2,15 +2,18 @@
 # from one shared image (Dockerfile). The project name below is load-bearing:
 # it prefixes the volume, so changing it detaches a running deploy from its data.
 #
-# Interpolated from .env (every variable is documented in .env.example):
-# RS_DB_PASSWORD (the superuser; migrate only, and the host-side RS_DB_URL for
-# local tools), RS_DB_PASSWORD_INGEST / _BOT / _SERVE (per-service
-# roles, created by migrate; URL-safe because they are interpolated into DSNs
-# unencoded), SCHWAB_API_KEY, SCHWAB_API_SECRET, RS_EDGAR_USER_AGENT,
-# RS_BOT_DISCORD_TOKEN, RS_BOT_ADMIN_USER_ID,
-# RS_OPS_WEBHOOK_URL, RS_SERVE_API_KEY, RS_SERVE_BIND. Optional tunables
-# (RS_LOG_*, RS_INGEST_*) are listed with no value: they reach a container only when set in
-# .env or the shell, otherwise the service default applies.
+# Interpolated from .env, whose groups these are (.env.example documents every variable):
+#   Required: RS_DB_PASSWORD (the superuser; migrate only), RS_DB_PASSWORD_INGEST /
+#     _BOT / _SERVE (per-service roles, created by migrate; URL-safe because they are
+#     interpolated into DSNs unencoded), SCHWAB_API_KEY, SCHWAB_API_SECRET,
+#     RS_EDGAR_USER_AGENT, RS_BOT_DISCORD_TOKEN, RS_SERVE_API_KEY.
+#   Optional: RS_OPS_WEBHOOK_URL, RS_BOT_ADMIN_USER_ID, SCHWAB_CALLBACK_URL,
+#     RS_SERVE_BIND.
+#   Debugging and incidents: RS_INGEST_SCHWAB_CALLS_PER_MINUTE, RS_LOG_LEVEL,
+#     RS_LOG_FORMAT.
+#   Development only: none. Those are for runs outside compose.
+# A variable listed with no value below reaches a container only when set in .env or
+# the shell, otherwise the service default applies.
 #
 # Metrics side-ports (9090 ingest, 9091 bot, 9092 serve) are published
 # 127.0.0.1-only: the operator scrapes them from the host. Not scraped in-compose.
