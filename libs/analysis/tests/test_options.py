@@ -9,8 +9,11 @@ from rs_analysis.options import (
     NoOpenInterest,
     NoPricedIn,
     PricedIn,
+    StrikesGraph,
+    StrikeVolume,
     options_activity,
     priced_in_move,
+    strikes_graph,
 )
 from rs_domain import OpenInterest, OptionContract
 
@@ -143,3 +146,43 @@ def test_with_nothing_settled_the_open_interest_is_the_reason_and_never_zero(why
 
     assert (activity.open_interest, activity.open_interest_session) == (why, previous)
     assert activity.before is why
+
+
+def test_the_graph_by_strike_adds_up_every_expiry_and_leaves_out_what_did_not_trade():
+    chain = [
+        contract("C", 45.0, volume=30), contract("C", 45.0, LATER, volume=10), contract("P", 35.0, volume=20),
+        contract("P", 45.0, volume=5), contract("C", 50.0),
+    ]
+
+    graph = strikes_graph(chain)
+
+    assert graph == StrikesGraph((StrikeVolume(35.0, 0, 20), StrikeVolume(45.0, 40, 5)), price=40.0, outside=0)
+
+
+def test_the_graph_by_strike_leaves_a_far_strike_with_next_to_nothing_off_and_counts_it():
+    chain = [
+        contract("P", 1.0, volume=9), contract("C", 40.0, volume=990), contract("C", 41.0, volume=990),
+        contract("C", 400.0, volume=11), contract("P", 40.0, volume=50),
+    ]
+
+    graph = strikes_graph(chain)
+
+    assert [s.strike for s in graph.strikes] == [40.0, 41.0]
+    assert graph.outside == 20
+    assert graph.price == 40.0
+
+
+def test_a_chain_with_no_contract_traded_has_no_graph_by_strike():
+    assert strikes_graph([contract("C"), contract("P")]) is None
+
+
+def test_the_graph_by_strike_always_draws_the_strike_with_the_most_of_each_side():
+    chain = [
+        contract("P", 5.0, volume=90), contract("P", 40.0, volume=5), contract("C", 40.0, volume=10_000),
+        contract("C", 41.0, volume=10_000),
+    ]
+
+    graph = strikes_graph(chain)
+
+    assert [s.strike for s in graph.strikes] == [5.0, 40.0, 41.0]
+    assert graph.outside == 0

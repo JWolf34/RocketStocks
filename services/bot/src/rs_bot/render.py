@@ -38,6 +38,7 @@ from rs_analysis.options import (
     NoPricedIn,
     OptionsActivity,
     PricedIn,
+    StrikesGraph,
 )
 from rs_analysis.outcomes import HORIZONS, MIN_TYPICAL_SESSIONS
 from rs_analysis.past_hits import NoMove, PastHit
@@ -1037,7 +1038,7 @@ _HOW_TRACK_RECORD = (
     "vs SPY: median excess return. 2x+: share of cases that moved 2x typical or more; ordinary: the "
     "same stocks' usual share. x typical: median multiple."
 )
-_HOW_TRACK_RECORD_BRIEF = "vs SPY, x typical: medians. 2x+: share moving 2x typical; ordinary: usual."
+_HOW_TRACK_RECORD_BRIEF = "vs SPY, x typical: medians. 2x+: share at 2x typical; ordinary: usual."
 # What explains a table's marks and counts, under each table that has them: as a line each, or
 # for a post short of room in fewer words.
 _NA_NOTE = ("n/a: not measurable (too little price history or missing bars).", "n/a: not measurable")
@@ -1214,6 +1215,7 @@ class VolumeSection:
 class OptionsSection:
     session: date | None  # the evening chain's, when one is stored
     found: OptionsActivity | NoOptions
+    by_strike: StrikesGraph | None = None  # None without activity, or with no contract traded
 
 
 @dataclass(frozen=True)
@@ -1244,14 +1246,17 @@ class ReportData:
     # The Popularity row's graph and the Price and volume row's.
     popularity_graph: PostImage | str | None = None
     price_graph: PostImage | str | None = None
+    # The same for the Options and Past hits rows; None for one with none, whose figures say why.
+    options_graph: PostImage | str | None = None
+    past_hits_graph: PostImage | str | None = None
 
 
 _COULD_NOT_READ = "Could not be read"
 _SECTION_UNREADABLE = "This section could not be read."
-_HOW_POPULARITY = "Normal: the median of the 14 days before."
-_HOW_PRICE = "vs SPY: less SPY's move. x typical: of its usual move. Normal volume: 60-session median."
+_HOW_POPULARITY = "Normal: median of the 14 days before."
+_HOW_PRICE = "vs SPY: less SPY's move. x typical: of usual move. Normal volume: 60-session median."
 _HOW_OPTIONS = "Priced-in: the move option prices imply."
-_HOW_PAST_HITS = "What the stock did 1, 5 and 20 days after each hit."
+_HOW_PAST_HITS = "Moves 1, 5 and 20 days after each hit."
 
 
 def render_report(report: ReportData) -> Post:
@@ -1267,8 +1272,8 @@ def render_report(report: ReportData) -> Post:
     rows = [
         _popularity_row(report.popularity, report.popularity_graph),
         _price_volume_row(report.price, report.volume, report.price_graph),
-        _options_row(report.options),
-        _past_hits_row(report.history, symbol, report.as_of),
+        replace(_options_row(report.options), graph=report.options_graph),
+        replace(_past_hits_row(report.history, symbol, report.as_of), graph=report.past_hits_graph),
     ]
     note = [
         f"**{_report_conclusion(report)}.**",
@@ -1852,7 +1857,7 @@ def past_hits_field(
     if any(hit.posted for hit in shown):
         lines.append("* posted as an Alert")
     if any(hit.replied for hit in shown):
-        lines.append("+ posted as a reply to another Alert")
+        lines.append("+ posted as a reply")
     return f"Past hits (moves vs {BENCHMARK} after each)" if shown else "Past hits", "\n".join(lines)
 
 

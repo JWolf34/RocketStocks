@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import StrEnum
+from itertools import accumulate
 
 import numpy as np
 
@@ -26,6 +27,9 @@ PRICED_IN_DAYS = 7
 # The widest the two quotes may be, together, as a share of the two middles together.
 MAX_SPREAD = 0.5
 MOST_TRADED = 3
+# The most volume a graph by strike leaves off each end, as a share of the chain's, so a few
+# far contracts do not squeeze the rest.
+OFF_GRAPH = 0.01
 
 
 class NoPricedIn(StrEnum):
@@ -75,6 +79,46 @@ class OptionsActivity:
     # session. A contract it did not list has no entry.
     before: Mapping[str, int] | NoOpenInterest
     before_session: date | None
+
+
+@dataclass(frozen=True)
+class StrikeVolume:
+    strike: float
+    calls: int
+    puts: int
+
+
+@dataclass(frozen=True)
+class StrikesGraph:
+    """What a graph of one chain's contracts traded by strike draws, over every expiry."""
+
+    strikes: tuple[StrikeVolume, ...]  # those that traded, lowest first
+    price: float | None  # the stock's, as the chain has it
+    outside: int  # contracts traded at strikes left off either end
+
+
+def strikes_graph(contracts: Sequence[OptionContract]) -> StrikesGraph | None:
+    """The graph of a chain by strike; None when no contract traded."""
+    traded: dict[float, dict[str, int]] = {}
+    for c in contracts:
+        if c.volume > 0:
+            traded.setdefault(c.strike, {"C": 0, "P": 0})[c.put_call] += c.volume
+    if not traded:
+        return None
+    strikes = [StrikeVolume(strike, sides["C"], sides["P"]) for strike, sides in sorted(traded.items())]
+    total = sum(s.calls + s.puts for s in strikes)
+    low, high = (
+        sum(passed <= total * OFF_GRAPH for passed in accumulate(s.calls + s.puts for s in end))
+        for end in (strikes, strikes[::-1])
+    )
+    # The strike with the most of either side is always drawn, however little that is of all.
+    for side in ([s.calls for s in strikes], [s.puts for s in strikes]):
+        if most := max(side):
+            at = side.index(most)
+            low, high = min(low, at), min(high, len(strikes) - 1 - at)
+    kept = tuple(strikes[low : len(strikes) - high])
+    price = next((c.underlying_price for c in contracts if c.underlying_price is not None), None)
+    return StrikesGraph(kept, price, total - sum(s.calls + s.puts for s in kept))
 
 
 def priced_in_move(contracts: Sequence[OptionContract], session: date) -> PricedIn:
