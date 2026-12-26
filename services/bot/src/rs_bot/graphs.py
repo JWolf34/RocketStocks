@@ -130,13 +130,10 @@ async def popularity_graphs(
         image = await asyncio.to_thread(draw_mentions_graph, symbol, graph)
         return _image("mentions.png", image, _description(symbol, graph))
 
-    def failed(filename: str) -> Callable[[], None]:
-        return partial(_alert_graph_failed, symbol, filename, counters)
-
     return await asyncio.gather(
-        _shown(main, failed("mentions.png")),
-        recent_row_graph(session_factory, symbol, polled_at, calendar, failed=failed(RECENT_FILE)),
-        change_row_graph(session_factory, symbol, polled_at, failed=failed(CHANGE_FILE)),
+        _shown(main, partial(_alert_graph_failed, symbol, "mentions.png", counters)),
+        recent_row_graph(session_factory, symbol, polled_at, calendar, failed=partial(_alert_graph_failed, symbol, RECENT_FILE, counters)),
+        change_row_graph(session_factory, symbol, polled_at, failed=partial(_alert_graph_failed, symbol, CHANGE_FILE, counters)),
     )
 
 
@@ -346,13 +343,10 @@ async def volume_graphs(
         image = await asyncio.to_thread(draw_today_graph, symbol, graph)
         return _image("today.png", image, _today_description(symbol, graph))
 
-    def failed(filename: str) -> Callable[[], None]:
-        return partial(_alert_graph_failed, symbol, filename, counters)
-
     return await asyncio.gather(
-        _shown(main, failed("sessions.png")),
-        _shown(activity, failed("today.png")),
-        change_row_graph(session_factory, symbol, polled_at, failed=failed(CHANGE_FILE)),
+        _shown(main, partial(_alert_graph_failed, symbol, "sessions.png", counters)),
+        _shown(activity, partial(_alert_graph_failed, symbol, "today.png", counters)),
+        change_row_graph(session_factory, symbol, polled_at, failed=partial(_alert_graph_failed, symbol, CHANGE_FILE, counters)),
     )
 
 

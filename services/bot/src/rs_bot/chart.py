@@ -174,6 +174,18 @@ def _hold_span(panel: Axes, prices: list[float], fraction: float) -> None:
     panel.set_ylim(max(middle - span / 2, 0), middle + span / 2)
 
 
+def _mark_end(panel: Axes, points: Sequence[tuple[float, float]], label: str) -> None:
+    """Marks the last of (x, value) points of a five-day graph, the label above what stands
+    beside it, so that it covers none of the line."""
+    x, value = points[-1]
+    _mark(panel, x, value, label, above=max(beside for at, beside in points if at > x - _BESIDE))
+
+
+def _dollar_axis(panel: Axes, *, nbins: int = 4) -> None:
+    panel.yaxis.set_major_locator(MaxNLocator(nbins=nbins))
+    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
+
+
 def _latest_price(panel: Axes, data: ChartData) -> None:
     """Marks the latest close and holds the axis to at least its minimum span."""
     closes = data.priced
@@ -209,11 +221,19 @@ def _mentions_panel(panel: Axes, days: tuple[MentionDay, ...], symbol: str | Non
     polled = polled_days(days)
     panel.bar([date2num(day) for day, _ in polled], [count for _, count in polled], width=0.8, color=_BARS)
     for day in unpolled:
-        x = date2num(day)
-        # No edge line: neighbouring days read as one hatched stretch.
-        panel.axvspan(x - 0.5, x + 0.5, facecolor="none", edgecolor=_MUTED, hatch="////", linewidth=0)
-    top = max(max((count for _, count in polled), default=0), 1)
-    panel.set_ylim(0, top * 1.3)  # room for the mark on the latest
+        _hatch(panel, date2num(day), 0.5)
+    _count_axis(panel, [count for _, count in polled])
+
+
+def _hatch(panel: Axes, x: float, half: float) -> None:
+    """Marks the stretch of `half` either side of `x` as having no data."""
+    # No edge line: neighbouring stretches read as one.
+    panel.axvspan(x - half, x + half, facecolor="none", edgecolor=_MUTED, hatch="////", linewidth=0)
+
+
+def _count_axis(panel: Axes, counts: list[int]) -> None:
+    """A y axis of whole numbers from zero, with room for the mark on the latest."""
+    panel.set_ylim(0, max([1, *counts]) * 1.3)
     panel.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
     panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:,.0f}"))
 
@@ -245,8 +265,7 @@ def _candle_panel(panel: Axes, symbol: str, graph: CandleGraph) -> None:
     latest = candles[-1]
     label = f"{dollars(latest.close)} on {latest.day:%b} {latest.day.day}"
     _mark_latest(panel, latest.day, latest.close, label, above=max([high, *averages]))
-    panel.yaxis.set_major_locator(MaxNLocator(nbins=5))
-    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
+    _dollar_axis(panel, nbins=5)
 
 
 def _draw_candle(panel: Axes, candle: Candle, least: float) -> None:
@@ -288,8 +307,7 @@ def _price_panel(panel: Axes, data: ChartData) -> None:
     # NaN breaks the line at a session without a bar.
     closes = [float("nan") if close is None else close for _, close in data.closes]
     panel.plot(days, closes, color=_LINE, linewidth=2, marker="o", markersize=2.5)
-    panel.yaxis.set_major_locator(MaxNLocator(nbins=4))
-    panel.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
+    _dollar_axis(panel)
 
 
 def draw_sessions_graph(symbol: str, graph: SessionsGraph) -> bytes:
@@ -337,7 +355,7 @@ def sessions_figure(symbol: str, graph: SessionsGraph) -> Figure:
                         linewidth=1.2, linestyle="--", label="typical day", zorder=3)
         for x, step in zip(at[: session.due], session.steps, strict=False):
             if step.traded is None:
-                shares.axvspan(x - 0.5, x + 0.5, facecolor="none", edgecolor=_MUTED, hatch="////", linewidth=0)
+                _hatch(shares, x, 0.5)
             elif today:
                 latest_shares = (x, step.traded)
         middles.append(start + (len(session.steps) - 1) / 2)
@@ -349,8 +367,7 @@ def sessions_figure(symbol: str, graph: SessionsGraph) -> Figure:
         _no_line(price, "No price line: the stored data\nholds a suspected split")
     elif points:
         _hold_span(price, [value for _, value in points], MIN_INTRADAY_SPAN)
-        price.yaxis.set_major_locator(MaxNLocator(nbins=3))
-        price.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
+        _dollar_axis(price, nbins=3)
         _mark(price, *points[-1], dollars(points[-1][1]))
     shares.set_ylim(0, shares.get_ylim()[1] * 1.2)
     shares.yaxis.set_major_locator(MaxNLocator(nbins=3))
@@ -482,18 +499,12 @@ def recent_figure(symbol: str, graph: RecentGraph) -> Figure:
         [date2num(at) for at, _ in graph.mentions], [_number(count) for _, count in graph.mentions],
         color=_BARS, linewidth=2, marker="o", markersize=1.5,
     )
-    half = 1 / 96  # a quarter of an hour, in days
     for at in missed:
-        x = date2num(at)
-        mentions.axvspan(x - half, x + half, facecolor="none", edgecolor=_MUTED, hatch="////", linewidth=0)
+        _hatch(mentions, date2num(at), 1 / 96)  # a quarter of an hour, in days
     polled = [(date2num(at), count) for at, count in graph.mentions if count is not None]
-    mentions.set_ylim(0, max(max((count for _, count in polled), default=0), 1) * 1.3)
-    mentions.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
-    mentions.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:,.0f}"))
+    _count_axis(mentions, [count for _, count in polled])
     if polled:
-        x, count = polled[-1]
-        # Above the hours beside it, so the label covers none of the line.
-        _mark(mentions, x, count, f"{count:,}", above=max(value for at, value in polled if at > x - _BESIDE))
+        _mark_end(mentions, polled, f"{polled[-1][1]:,}")
 
     for session in graph.sessions:
         # To the close, or as far as the session has come.
@@ -516,11 +527,8 @@ def recent_figure(symbol: str, graph: RecentGraph) -> Figure:
             points.extend((x, step.price) for x, step in zip(marks, steps, strict=True) if step.price is not None)
         if points:
             _hold_span(price, [value for _, value in points], MIN_INTRADAY_SPAN)
-            price.yaxis.set_major_locator(MaxNLocator(nbins=4))
-            price.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:,.10g}"))
-            x, value = points[-1]
-            above = max(beside for at, beside in points if at > x - _BESIDE)
-            _mark(price, x, value, dollars(value), above=above)
+            _dollar_axis(price)
+            _mark_end(price, points, dollars(points[-1][1]))
 
     starts = [date2num(eastern_day_start(day)) for day in graph.days]
     for start in starts[1:]:
@@ -549,16 +557,14 @@ def change_figure(symbol: str, graph: ChangeGraph) -> Figure:
     if since is None:
         _no_line(panel, "No daily bars stored")
         return figure
-    lines = []
-    if graph.benchmark is not None:
-        lines.append((BENCHMARK, _PAST, graph.benchmark))
-    lines.append((symbol, _INK, graph.stock))
-    drawn = _change_lines(
-        panel,
-        [(name, colour, [date2num(day) for day, _ in line], [_number(value) for _, value in line])
-         for name, colour, line in lines],
-        MIN_PRICE_SPAN / 2,
-    )
+    def line(
+        name: str, colour: str, changes: tuple[tuple[date, float | None], ...]
+    ) -> tuple[str, str, list[float], list[float]]:
+        return name, colour, [date2num(day) for day, _ in changes], [_number(value) for _, value in changes]
+
+    lines = [] if graph.benchmark is None else [line(BENCHMARK, _PAST, graph.benchmark)]
+    lines.append(line(symbol, _INK, graph.stock))
+    drawn = _change_lines(panel, lines, MIN_PRICE_SPAN / 2)
     note = None
     if graph.benchmark is None:
         note = f"{BENCHMARK} is the benchmark: nothing to compare with"

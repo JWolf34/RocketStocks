@@ -106,8 +106,9 @@ def change_graph(
 
     def changes(closes: Mapping[date, float]) -> tuple[tuple[date, float | None], ...]:
         base = None if since is None else closes.get(since)
+        # Sessions before `since` are a gap, as is one without a close.
         return tuple(
-            (day, None if since is None or day < since or base is None or day not in closes else closes[day] / base - 1)
+            (day, closes[day] / base - 1 if since and base is not None and day >= since and day in closes else None)
             for day in sessions
         )
 

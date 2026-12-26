@@ -309,8 +309,8 @@ async def _readings(session_factory, readings) -> None:
 
 
 @pytest.fixture
-def row_figures(monkeypatch) -> list:
-    """The graphs of the rows as drawn, the Activity row's before the Price response row's."""
+def row_figures(monkeypatch) -> dict:
+    """The graphs of the rows as drawn, by the function that drew each."""
     drawn = {}
     for name in ("recent_figure", "change_figure"):
         original = getattr(rs_bot.chart, name)
@@ -321,11 +321,7 @@ def row_figures(monkeypatch) -> list:
 
         monkeypatch.setattr(rs_bot.chart, name, keep)
 
-    class Drawn:
-        def __iter__(self):
-            return iter((drawn["recent_figure"], drawn["change_figure"]))
-
-    return Drawn()
+    return drawn
 
 
 def _row_images(message) -> dict:
@@ -350,7 +346,7 @@ async def test_the_activity_row_shows_mentions_above_price_over_five_days(sessio
     await _worker(session_factory, fake).sweep()
 
     (message,) = fake.messages
-    recent, _ = row_figures
+    recent = row_figures["recent_figure"]
     mentions, price = recent.axes
     assert mentions.get_position().y0 > price.get_position().y1
     said = mentions.lines[0].get_ydata()
@@ -378,7 +374,7 @@ async def test_with_no_readings_the_mentions_show_and_the_price_pane_says_why(se
 
     await _worker(session_factory, fake).sweep()
 
-    recent, _ = row_figures
+    recent = row_figures["recent_figure"]
     mentions, price = recent.axes
     assert mentions.lines
     assert not price.lines or all(len(line.get_ydata()) == 2 for line in price.lines)  # day dividers
@@ -394,7 +390,7 @@ async def test_the_price_response_row_shows_the_change_against_spy(session_facto
 
     await _worker(session_factory, fake).sweep()
 
-    _, change = row_figures
+    change = row_figures["change_figure"]
     (panel,) = change.axes
     spy, stock = panel.lines[0], panel.lines[1]
     drawn = [value for value in stock.get_ydata() if not math.isnan(value)]
@@ -527,7 +523,7 @@ async def test_a_window_holding_a_suspected_split_has_no_price_line(session_fact
     assert not price.lines
     assert "suspected split" in price.texts[0].get_text()
     assert all("no price line" in image.description for image in fake.messages[0].post.images if image.filename != "recent.png")
-    _, change = row_figures
+    change = row_figures["change_figure"]
     assert not change.axes[0].lines
     assert "suspected split" in change.axes[0].texts[0].get_text()
 
