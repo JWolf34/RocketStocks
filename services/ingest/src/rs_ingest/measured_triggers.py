@@ -60,7 +60,6 @@ def volume_surge_measured(
 
 def measured_triggers(
     calendar: TradingCalendar,
-    volume: VolumeSurgeSettings,
     curve: Sequence[tuple[float, float]] = VOLUME_CURVE,
 ) -> tuple[MeasuredTrigger, ...]:
-    return (POPULARITY, volume_surge_measured(replayed_volume_hits(calendar, volume, curve)))
+    return (POPULARITY, volume_surge_measured(replayed_volume_hits(calendar, VolumeSurgeSettings(), curve)))

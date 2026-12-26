@@ -4,7 +4,7 @@ A share for each bin of move size, for the past cases and for the same stocks' o
 days. Rows from before hold nulls until the nightly job rewrites them.
 
 Revision ID: 0045
-Revises: 0042
+Revises: 0044
 """
 
 import sqlalchemy as sa
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "0045"
-down_revision = "0042"
+down_revision = "0044"
 branch_labels = None
 depends_on = None
 

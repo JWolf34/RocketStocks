@@ -53,8 +53,8 @@ def clock() -> FakeClock:
     return FakeClock()
 
 
-def configure(webhook: Webhook, clock: FakeClock, **overrides: float) -> None:
-    settings = OpsSettings(_env_file=None, rs_ops_webhook_url=WEBHOOK, **overrides)
+def configure(webhook: Webhook, clock: FakeClock) -> None:
+    settings = OpsSettings(_env_file=None, rs_ops_webhook_url=WEBHOOK)
     configure_ops(settings, clock=clock, transport=httpx.MockTransport(webhook))
 
 
@@ -139,10 +139,10 @@ async def test_unexpected_failure_is_logged_not_raised(clock: FakeClock, caplog:
 
 async def test_same_key_is_suppressed_inside_window(clock: FakeClock) -> None:
     webhook = Webhook()
-    configure(webhook, clock, rs_ops_dedup_window_seconds=600)
+    configure(webhook, clock)
 
     await notify_ops("flap", key="schwab-token")
-    clock.advance(599)
+    clock.advance(ops_module.DEDUP_WINDOW.total_seconds() - 1)
     await notify_ops("flap", key="schwab-token")
 
     assert webhook.contents == ["flap"]
@@ -150,10 +150,10 @@ async def test_same_key_is_suppressed_inside_window(clock: FakeClock) -> None:
 
 async def test_same_key_sends_again_after_window(clock: FakeClock) -> None:
     webhook = Webhook()
-    configure(webhook, clock, rs_ops_dedup_window_seconds=600)
+    configure(webhook, clock)
 
     await notify_ops("flap", key="schwab-token")
-    clock.advance(600)
+    clock.advance(ops_module.DEDUP_WINDOW.total_seconds())
     await notify_ops("flap", key="schwab-token")
 
     assert webhook.contents == ["flap", "flap"]

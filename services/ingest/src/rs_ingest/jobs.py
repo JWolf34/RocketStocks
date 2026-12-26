@@ -7,8 +7,8 @@ never at registration, so a job picks up the client rebuilt after a re-login.
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
-from datetime import time, timedelta
+from dataclasses import dataclass
+from datetime import timedelta
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -32,9 +32,7 @@ from rs_ingest.popularity_poll import POLL_MINUTES, GathererFactory, PopularityP
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.schwab_session import SchwabSession
 from rs_ingest.scoring import PopularityScorer
-from rs_ingest.selector import BAR_TARGET_PER_DAY, SHARED_BAR_TARGET, SHARED_BUDGET
 from rs_ingest.sessions import (
-    BARS_STOP_AT,
     EVENING_STARTS_AT,
     MORNING_STARTS_AT,
     bars_stop_time,
@@ -78,12 +76,8 @@ class Dependencies:
     trip_token_gate: Callable[[str], Awaitable[None]]
     # Where each source's failures and recoveries become Ops pings.
     health: HealthTracker
-    # Central clock time after the evening starts that the daily bars pass stops at, before the
-    # morning pass starts at 07:00 ET.
-    daily_bars_stop_at: time = BARS_STOP_AT
     # The Outcomes and Track record run, given the database URL; tests replace it.
     run_outcomes: Callable[[str], Awaitable[None]] = run_outcomes_subprocess
-    volume_surge: VolumeSurgeSettings = field(default_factory=VolumeSurgeSettings)
 
 
 def register_jobs(cron: CronTable, deps: Dependencies) -> None:
@@ -94,7 +88,7 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
         chain_tally = SweepTally(unit="chains")
         bar_tally = SweepTally(unit="bar requests")
         session = last_evening_session(deps.calendar, deps.clock.now())
-        stop_at = bars_stop_time(evening_start(session), deps.daily_bars_stop_at)
+        stop_at = bars_stop_time(evening_start(session))
 
         async def chains() -> None:
             await sweep_evening_chains(
@@ -256,7 +250,7 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
         calendar=deps.calendar,
         clock=deps.clock,
         health=deps.health,
-        settings=deps.volume_surge,
+        settings=VolumeSurgeSettings(),
         gatherer=gatherer,
     )
     cron.register(
@@ -276,9 +270,7 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
     async def popularity_poll() -> None:
         # The hold ping rides here: this job runs all day and needs no Schwab, so a signed-out
         # Schwab or an evening with no bars pass does not keep the ping back.
-        await ping_unsettled_holds(
-            deps.session_factory, deps.calendar, deps.clock.now(), deps.daily_bars_stop_at
-        )
+        await ping_unsettled_holds(deps.session_factory, deps.calendar, deps.clock.now())
         await poll.run()
 
     # Runs at startup too: a restart mid-boundary finishes that boundary's alerts.
@@ -294,16 +286,11 @@ def register_jobs(cron: CronTable, deps: Dependencies) -> None:
 
 
 def _popularity_poll(deps: Dependencies, gatherer: GathererFactory) -> PopularityPoll:
-    # Popularity shares the daily budget only while Volume surge posts.
-    shared = deps.volume_surge.posting
     return PopularityPoll(
         source=MonitoredPopularitySource(ApeWisdomClient(deps.http), deps.health),
         session_factory=deps.session_factory,
         clock=deps.clock,
         writer=AlertWriter(deps.session_factory),
         gatherer=gatherer,
-        scorer=PopularityScorer(
-            deps.session_factory, bar_target=SHARED_BAR_TARGET if shared else BAR_TARGET_PER_DAY
-        ),
-        budget=SHARED_BUDGET if shared else None,
+        scorer=PopularityScorer(deps.session_factory),
     )

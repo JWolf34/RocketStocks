@@ -1,9 +1,9 @@
 """Entry point: `python -m rs_bot`.
 
-Lifecycle contract: continuous daemon - connect Discord → resolve the
-alert channel (unresolvable/no-permission → loud exit 1) → start LISTEN →
+Lifecycle contract: continuous daemon - connect Discord → start LISTEN →
 unconditional initial sweep → run until SIGTERM (graceful: finish the
-in-flight post, exit 0).
+in-flight post, exit 0). No channel is needed to start: the commands work
+without one, and Alerts wait until one is chosen with `/setup channels`.
 
 Failure modes: DB down at startup = loud exit (the initial sweep is
 crash-loud); LISTEN drop = backoff reconnect + recovery sweep (ListenLoop);
@@ -30,10 +30,12 @@ from rs_bot.discord_sender import ChannelSender
 from rs_bot.fill_delivery import DiscordFillSender, FillDelivery
 from rs_bot.listener import ListenLoop
 from rs_bot.notice_delivery import DiscordNoticeSender, NoticeDelivery
-from rs_bot.pings import DiscordGuildRoles, PingRoles
+from rs_bot.pings import PingRoles, channel_guild_roles
+from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.settings import BotSettings
+from rs_bot.setup_show import SetupOverview
 from rs_bot.sweep import SweepWorker
 from rs_bot.token_notices import TokenAgeNotifier
 from rs_bot.trade import TradeCommand
@@ -41,6 +43,7 @@ from rs_domain import SystemClock
 from rs_observability import (
     DictCounterCollector,
     HealthTracker,
+    OpsSettings,
     configure_logging,
     install_excepthooks,
     log_version,
@@ -57,6 +60,11 @@ from rs_persistence import (
 from rs_sources.calendar import ExchangeCalendar
 
 logger = logging.getLogger(__name__)
+
+# Bounds only the lost-NOTIFY tail - 20% of one bar.
+SWEEP_SECONDS = 60.0
+# Failed sends allowed per alert before it is abandoned and ops is told.
+POST_MAX_ATTEMPTS = 5
 
 
 class AdminDirectMessenger:
@@ -103,6 +111,13 @@ async def run_bot(settings: BotSettings) -> int:
             reports=ReportCommand(session_factory, SystemClock(), counters, calendar=calendar),
             trades=TradeCommand(session_factory, SystemClock()),
             channels=ChannelSettings(session_factory, SystemClock()),
+            posting=PostingSettings(session_factory),
+            overview=SetupOverview(
+                session_factory,
+                SystemClock(),
+                ops_webhook=OpsSettings().rs_ops_webhook_url,
+                admin_user_id=settings.admin_user_id,
+            ),
             admin_user_id=settings.admin_user_id,
         )
         try:
@@ -110,26 +125,7 @@ async def run_bot(settings: BotSettings) -> int:
         except Exception:  # alerts do not need the commands, so a failed sync must not stop the bot
             logger.exception("could not sync slash commands - /report, /trade, /setup and /pings may be missing")
         gateway_task = asyncio.create_task(client.connect(), name="gateway")
-        try:
-            channel = await client.fetch_channel(settings.alert_channel_id)
-        except discord.DiscordException as exc:
-            logger.error(
-                "cannot resolve alert channel %d - check RS_BOT_ALERT_CHANNEL_ID and the bot's "
-                "invite/permissions (operator checklist §4): %s",
-                settings.alert_channel_id,
-                exc,
-            )
-            return 1
-        if not isinstance(channel, discord.TextChannel):
-            logger.error(
-                "alert channel %d is not a text channel (%s)",
-                settings.alert_channel_id,
-                type(channel).__name__,
-            )
-            return 1
-        logger.info("resolved alert channel %d (%s)", settings.alert_channel_id, channel)
-
-        # The gateway fills the guild's role cache; an Alert's role ping is checked against it.
+        # The gateway fills the cache that channel permissions and role pings are checked against.
         ready = asyncio.create_task(client.wait_until_ready(), name="ready")
         await asyncio.wait({ready, gateway_task}, return_when=asyncio.FIRST_COMPLETED)
         if not ready.done():
@@ -139,18 +135,17 @@ async def run_bot(settings: BotSettings) -> int:
                 exc_info=None if gateway_task.cancelled() else gateway_task.exception(),
             )
             return 1
-        guild_id = channel.guild.id
         assert client.user is not None  # set by login
         health = HealthTracker("bot")
         worker = SweepWorker(
             session_factory,
-            ChannelSender(client, channel, client.user.id),
+            ChannelSender(client, client.user.id),
             clock=SystemClock(),
-            sweep_seconds=settings.sweep_seconds,
+            sweep_seconds=SWEEP_SECONDS,
             health=health,
-            max_attempts=settings.post_max_attempts,
+            max_attempts=POST_MAX_ATTEMPTS,
             counters=counters,
-            roles=DiscordGuildRoles(lambda: client.get_guild(guild_id)),
+            roles_in=lambda channel_id: channel_guild_roles(client, channel_id),
             calendar=calendar,
         )
         listener = ListenLoop(psycopg_conninfo(settings.rs_db_url), worker.wake, counters=counters)
@@ -164,10 +159,10 @@ async def run_bot(settings: BotSettings) -> int:
             session_factory,
             DiscordFillSender(client, client.user.id),
             clock=SystemClock(),
-            sweep_seconds=settings.sweep_seconds,
+            sweep_seconds=SWEEP_SECONDS,
             health=health,
             counters=counters,
-            max_attempts=settings.post_max_attempts,
+            max_attempts=POST_MAX_ATTEMPTS,
         )
         fill_listener = ListenLoop(
             psycopg_conninfo(settings.rs_db_url), fills.wake, counters=counters, channel=FILL_NOTIFY_CHANNEL
@@ -177,10 +172,10 @@ async def run_bot(settings: BotSettings) -> int:
             session_factory,
             DiscordNoticeSender(client, client.user.id),
             clock=SystemClock(),
-            sweep_seconds=settings.sweep_seconds,
+            sweep_seconds=SWEEP_SECONDS,
             health=health,
             counters=counters,
-            max_attempts=settings.post_max_attempts,
+            max_attempts=POST_MAX_ATTEMPTS,
         )
         dm_listener = ListenLoop(
             psycopg_conninfo(settings.rs_db_url), dms.wake, counters=counters, channel=NOTICE_NOTIFY_CHANNEL
@@ -248,9 +243,8 @@ def main() -> int:
         logger.error("invalid configuration: %s", exc)
         return 1
     logger.info(
-        "rs_bot starting: alert_channel_id=%d sweep=%.0fs listen_channel=%s",
-        settings.alert_channel_id,
-        settings.sweep_seconds,
+        "rs_bot starting: sweep=%.0fs listen_channel=%s",
+        SWEEP_SECONDS,
         NOTIFY_CHANNEL,
     )
     return asyncio.run(run_bot(settings))

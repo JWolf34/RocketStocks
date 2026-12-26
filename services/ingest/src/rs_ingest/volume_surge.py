@@ -10,8 +10,8 @@ reading never leads to an Alert. A session's marks are judged once per process; 
 they are judged again and the hits already stored are skipped.
 
 A posted hit's Alert says what the reading that fired said; only the next earnings date is
-gathered for it. With posting off every hit is stored withheld, and with volume-only posting
-off so is each hit without a price move.
+gathered for it. What `/setup posting` chose for the Trigger is read on each run with polls to
+judge: a hit it does not let post is stored withheld.
 """
 
 import asyncio
@@ -29,9 +29,9 @@ from rs_analysis.intraday import VOLUME_CURVE, session_elapsed, share_traded
 from rs_analysis.price import LOOKBACK
 from rs_analysis.strength import REFERENCE_DAYS, ScoredHit
 from rs_analysis.volume_surge import (
+    START_AFTER_OPEN,
     VOLUME_MULTIPLE,
     Floors,
-    SubRule,
     VolumeHit,
     VolumeNormal,
     typical_moves,
@@ -57,9 +57,8 @@ from rs_domain import (
 )
 from rs_ingest.alert_writer import AlertWriter
 from rs_ingest.hit_path import AlertContent, HitPath
+from rs_ingest.posting import read_posting
 from rs_ingest.scoring import ReferenceScorer
-from rs_ingest.selector import SHARED_BAR_TARGET, SHARED_BUDGET
-from rs_ingest.settings import VolumeSurgeVariables
 from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_observability import HealthTracker
 from rs_persistence import (
@@ -85,22 +84,7 @@ RANKING_SUBJECT = "Volume surge ranking"
 class VolumeSurgeSettings:
     floors: Floors = Floors()
     # Judging begins this long after the open.
-    start: timedelta = timedelta(minutes=30)
-    posting: bool = False
-    # Whether a hit without a price move may post, while posting is on.
-    volume_only_posting: bool = True
-
-    def posts(self, hit: VolumeHit) -> bool:
-        return self.posting and (self.volume_only_posting or SubRule.PRICE_MOVE in hit.fired)
-
-    @classmethod
-    def of(cls, variables: VolumeSurgeVariables) -> "VolumeSurgeSettings":
-        return cls(
-            floors=Floors(variables.volume_surge_min_price, variables.volume_surge_min_dollar_volume),
-            start=timedelta(minutes=variables.volume_surge_start_minutes),
-            posting=variables.volume_surge_posting,
-            volume_only_posting=variables.volume_surge_volume_only_posting,
-        )
+    start: timedelta = START_AFTER_OPEN
 
 
 class VolumeDetector:
@@ -388,9 +372,7 @@ class VolumeSurgeJob:
             session_factory=session_factory,
             clock=clock,
             writer=AlertWriter(session_factory),
-            scorer=ReferenceScorer(history, bar_target=SHARED_BAR_TARGET, keep_raw_scores=True),
-            budget=SHARED_BUDGET,
-            posts=settings.posts,
+            scorer=ReferenceScorer(history, keep_raw_scores=True),
         )
         # The marks judged, of the one session being judged.
         self._day: date | None = None
@@ -413,6 +395,7 @@ class VolumeSurgeJob:
             polled = sorted(await IntradayRepository(session).polled_among(due))
         if not polled:
             return
+        posting = await read_posting(self._session_factory, VOLUME_SURGE)
         hits = await self._detector.hits(day, polled, origin=ReadingOrigin.LIVE)
         async with self._session_factory() as session:
             decided = await CandidateRepository(session).list_window(
@@ -420,7 +403,7 @@ class VolumeSurgeJob:
             )
         known = {(c.rule_version, c.symbol, c.hit_at) for c in decided}
         new = [hit for hit in hits if (hit.rule_version, hit.ticker, hit.polled_at) not in known]
-        async with self._hit_path.decide(new, VOLUME_SURGE) as (decisions, unranked):
+        async with self._hit_path.decide(new, VOLUME_SURGE, posting) as (decisions, unranked):
             await self._hit_path.write(
                 decisions, VolumeSurgeParts(self._new_gatherer(), self._clock), polled[-1]
             )

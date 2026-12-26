@@ -24,7 +24,14 @@ from rs_bot.layout import (
 )
 from rs_bot.render import Post
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import CHANNEL, HIT, FakeDiscord, FixedClock, surge_alert
+from rs_bot.testing import (
+    CHANNEL,
+    HIT,
+    FakeDiscord,
+    FixedClock,
+    choose_alert_channel,
+    surge_alert,
+)
 from rs_domain import (
     FactUnavailable,
     IntradayReading,
@@ -159,6 +166,11 @@ async def _history(session_factory) -> None:
         bars=bars,
         universe=_universe("GameStop Corp", HIT - timedelta(days=1)),
     )
+
+
+@pytest.fixture(autouse=True)
+async def _alert_channel(session_factory):
+    await choose_alert_channel(session_factory)
 
 
 def _worker(session_factory, fake: FakeDiscord, **options) -> SweepWorker:

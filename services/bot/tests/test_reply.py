@@ -14,7 +14,14 @@ from rs_bot.graphs import NO_READINGS
 from rs_bot.layout import ROW_GRAPH_FAILED, ROW_GRAPH_REFUSED
 from rs_bot.render import Post
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FixedClock, surge_alert, volume_figures
+from rs_bot.testing import (
+    HIT,
+    FakeDiscord,
+    FixedClock,
+    choose_alert_channel,
+    surge_alert,
+    volume_figures,
+)
 from rs_domain import (
     POPULARITY_SURGE,
     VOLUME_SURGE,
@@ -61,6 +68,11 @@ def _reply(trigger: str, alert_id: int, **payload) -> Alert:
         rule_version="1",
         reply_to=alert_id,
     )
+
+
+@pytest.fixture(autouse=True)
+async def _alert_channel(session_factory):
+    await choose_alert_channel(session_factory)
 
 
 def _worker(session_factory, fake: FakeDiscord, counters: dict[str, int] | None = None) -> SweepWorker:

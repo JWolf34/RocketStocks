@@ -385,7 +385,7 @@ async def test_list_unthreaded_names_recently_posted_alerts_without_a_thread(ses
 
         got = await repo.list_unthreaded(datetime.now(UTC) - timedelta(hours=1))
 
-    assert got == [(ids[0], 100, "AAA")]
+    assert got == [(ids[0], 100, "AAA", None)]
 
 
 async def test_a_reply_is_in_the_cursor_whatever_its_alerts_state(session_factory):

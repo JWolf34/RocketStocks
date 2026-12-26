@@ -41,10 +41,12 @@ from rs_bot.layout import (
     check_layout,
 )
 from rs_bot.pings import PingRoles
+from rs_bot.posting import PostingSettings
 from rs_bot.render import Post, render
 from rs_bot.report_command import FAILED, NO_UNIVERSE, NOT_TRACKED, ReportCommand
 from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
+from rs_bot.setup_show import SetupOverview
 from rs_bot.testing import (
     FixedClock,
     check_message,
@@ -524,6 +526,8 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         reports=ReportCommand(universe, FixedClock(NOW), new_counters(), calendar=ExchangeCalendar()),
         trades=TradeCommand(universe, FixedClock(NOW)),
         channels=ChannelSettings(universe, FixedClock(NOW)),
+        posting=PostingSettings(universe),
+        overview=SetupOverview(universe, FixedClock(NOW), ops_webhook=None, admin_user_id=None),
         admin_user_id=None,
     )
     command = tree.get_command("report")

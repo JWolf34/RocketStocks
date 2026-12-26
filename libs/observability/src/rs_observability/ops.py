@@ -19,14 +19,15 @@ logger = logging.getLogger(__name__)
 
 DISCORD_CONTENT_LIMIT = 2000
 TRUNCATION_MARKER = "... [truncated]"
+# A repeat of a keyed ping inside this window is suppressed.
+DEDUP_WINDOW = timedelta(minutes=15)
+TIMEOUT_SECONDS = 5.0
 
 
 class OpsSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     rs_ops_webhook_url: SecretStr | None = None
-    rs_ops_dedup_window_seconds: float = 900.0
-    rs_ops_timeout_seconds: float = 5.0
 
 
 class _OpsNotifier:
@@ -35,11 +36,11 @@ class _OpsNotifier:
         settings: OpsSettings,
         clock: Clock,
         transport: httpx.AsyncBaseTransport | None,
+        dedup_window: timedelta = DEDUP_WINDOW,
     ) -> None:
         url = settings.rs_ops_webhook_url
         self._webhook_url = url.get_secret_value() if url is not None else ""
-        self._window = timedelta(seconds=settings.rs_ops_dedup_window_seconds)
-        self._timeout = settings.rs_ops_timeout_seconds
+        self._window = dedup_window
         self._clock = clock
         self._transport = transport
         self._last_sent: dict[str, datetime] = {}
@@ -79,7 +80,7 @@ class _OpsNotifier:
     async def _post(self, message: str) -> bool:
         payload = {"content": _truncate(message), "allowed_mentions": {"parse": []}}
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, transport=self._transport) as client:
                 response = await client.post(self._webhook_url, json=payload)
         except httpx.HTTPError as exc:
             # The exception text can embed the webhook URL (a credential), so log the type only.
@@ -112,20 +113,23 @@ def configure_ops(
     *,
     clock: Clock | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    dedup_window: timedelta = DEDUP_WINDOW,
 ) -> None:
     """Replace the process-wide notifier (and reset its de-dup memory).
 
     Optional in production: the first `notify_ops` call builds one from the
-    environment. Tests inject settings, a fake clock, and a mock transport.
+    environment. Tests inject settings, a fake clock, a mock transport and a window.
     """
     global _notifier
-    _notifier = _OpsNotifier(settings or OpsSettings(), clock or SystemClock(), transport)
+    _notifier = _OpsNotifier(
+        settings or OpsSettings(), clock or SystemClock(), transport, dedup_window
+    )
 
 
 async def notify_ops(message: str, *, key: str | None = None) -> None:
     """Post `message` to the ops channel; never raises (task cancellation excepted).
 
-    A `key` suppresses repeats of the same key inside the configured window, so
+    A `key` suppresses repeats of the same key inside DEDUP_WINDOW, so
     a flapping condition sends one notice, not hundreds. Content beyond
     Discord's 2000-character limit is truncated with a marker.
     """

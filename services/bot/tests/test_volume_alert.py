@@ -13,7 +13,13 @@ from rs_bot.counters import new_counters
 from rs_bot.graphs import NO_READINGS
 from rs_bot.layout import GRAPH_FAILED, GRAPH_REFUSED, ROW_GRAPH_REFUSED, PostImage
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FixedClock, volume_alert
+from rs_bot.testing import (
+    HIT,
+    FakeDiscord,
+    FixedClock,
+    choose_alert_channel,
+    volume_alert,
+)
 from rs_domain import (
     IntradayReading,
     ReadingOrigin,
@@ -72,6 +78,11 @@ async def _history(session_factory) -> None:
     for n, mark in enumerate(FIRED):
         readings += [_reading(mark, 525_000 * (n + 1)), _reading(mark, 1_000 * (n + 1), "SPY")]
     await _store(session_factory, bars=bars, readings=readings)
+
+
+@pytest.fixture(autouse=True)
+async def _alert_channel(session_factory):
+    await choose_alert_channel(session_factory)
 
 
 @pytest.fixture

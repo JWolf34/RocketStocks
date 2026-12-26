@@ -18,6 +18,7 @@ from rs_domain import (
     EscalationPayload,
     IntradayPoll,
     IntradayReading,
+    PostingChoice,
     ReadingOrigin,
     StoredDailyBar,
     UniverseCounts,
@@ -31,7 +32,6 @@ from rs_ingest.intraday_poll import poll_intraday
 from rs_ingest.popularity_poll import PopularityPoll
 from rs_ingest.rate_limit import RateLimiter
 from rs_ingest.scoring import Scored
-from rs_ingest.selector import SHARED_BUDGET
 from rs_ingest.surge_facts import SurgeFactsGatherer
 from rs_ingest.volume_surge import VolumeDetector, VolumeSurgeJob, VolumeSurgeSettings
 from rs_observability import HealthTracker
@@ -41,6 +41,7 @@ from rs_persistence import (
     CandidateRow,
     DailyBarRepository,
     IntradayRepository,
+    TriggerPostingRepository,
     UniverseRepository,
 )
 from rs_sources import ApeWisdomRow, ExchangeCalendar
@@ -126,11 +127,14 @@ class Reddit:
             ApeWisdomRow(rank=40 + i, ticker=symbol, mentions=90, upvotes=1, mentions_24h_ago=20)
             for i, symbol in enumerate(symbols)
         ]
+        # The bar target of each scoring.
+        self.bar_targets: list[int] = []
 
     async def fetch_all(self):
         return self.rows
 
-    async def score(self, events):
+    async def score(self, events, *, bar_target):
+        self.bar_targets.append(bar_target)
         return [Scored(raw_score=9.0, strength=0.99, bar=0.9) for _ in events]
 
 
@@ -163,9 +167,9 @@ class Market:
             on_token_dead=_no_token_trouble,
         )
 
-    def popularity(self, *symbols: str) -> PopularityPoll:
-        """The Popularity poll that finds `symbols` surging, sharing the budget."""
-        reddit = Reddit(symbols)
+    def popularity(self, *symbols: str, reddit: Reddit | None = None) -> PopularityPoll:
+        """The Popularity poll that finds `symbols` surging."""
+        reddit = reddit or Reddit(symbols)
         return PopularityPoll(
             source=reddit,
             session_factory=self.session_factory,
@@ -173,8 +177,13 @@ class Market:
             writer=AlertWriter(self.session_factory),
             gatherer=self.gatherer,
             scorer=reddit,
-            budget=SHARED_BUDGET,
         )
+
+    async def choose(self, trigger: str, choice: PostingChoice) -> None:
+        """What `/setup posting` stores."""
+        async with self.session_factory() as session:
+            await TriggerPostingRepository(session).set(trigger, choice)
+            await session.commit()
 
     async def alerts(self) -> list[AlertRow]:
         async with self.session_factory() as session:
@@ -623,9 +632,6 @@ async def test_without_a_volume_curve_nothing_is_judged_and_it_is_said_once(mark
     ]
 
 
-POSTING = VolumeSurgeSettings(posting=True)
-
-
 async def _ready(market, *symbols: str) -> None:
     """`symbols` listed, and ten days of history: a hit of 40,000 shares or more clears the bar."""
     for symbol in symbols:
@@ -636,10 +642,11 @@ async def _ready(market, *symbols: str) -> None:
 
 async def test_with_posting_on_a_strong_hit_is_an_alert_on_the_reading_that_fired(market):
     await _ready(market, "STILL", "WEAK")
+    await market.choose(VOLUME_SURGE, PostingChoice.ON)
     market.schwab.market = {"STILL": quoted(20.08, 44_500), "WEAK": quoted(volume=30_000)}
     await market.poll()
 
-    await market.job(settings=POSTING).run()
+    await market.job().run()
 
     (alert,) = await market.alerts()
     assert (alert.symbol, alert.trigger, alert.rule_version, alert.triggered_at) == ("STILL", VOLUME_SURGE, "1", TEN)
@@ -659,9 +666,10 @@ async def test_with_posting_on_a_strong_hit_is_an_alert_on_the_reading_that_fire
     assert candidates["WEAK", TEN].verdict == Verdict.BELOW_BAR
 
 
-async def test_volume_only_hits_can_be_withheld_and_the_stock_posts_later_on_a_price_move(market):
+async def test_with_price_moves_only_a_stock_posts_later_on_a_price_move(market):
     await _ready(market, "STILL")
-    job = market.job(settings=VolumeSurgeSettings(posting=True, volume_only_posting=False))
+    await market.choose(VOLUME_SURGE, PostingChoice.PRICE_MOVES)
+    job = market.job()
     market.schwab.market = {"STILL": quoted()}
     await market.poll()
     await job.run()
@@ -680,12 +688,13 @@ async def test_volume_only_hits_can_be_withheld_and_the_stock_posts_later_on_a_p
 
 async def test_on_a_popularity_alert_a_volume_hit_replies_only_when_it_clears_its_own_bar(market):
     await _ready(market, "STILL", "WEAK")
+    await market.choose(VOLUME_SURGE, PostingChoice.ON)
     market.clock.current = TEN + timedelta(seconds=10)
     await market.popularity("STILL", "WEAK").run()
     market.schwab.market = {"STILL": quoted(volume=44_500), "WEAK": quoted(volume=30_000)}
     await market.poll()
 
-    await market.job(settings=POSTING).run()
+    await market.job().run()
 
     # The poll writes its two Alerts at once, so their order is not fixed.
     alerts = {(a.symbol, a.trigger): a for a in await market.alerts()}
@@ -705,9 +714,10 @@ async def test_on_a_popularity_alert_a_volume_hit_replies_only_when_it_clears_it
 
 async def test_on_a_volume_alert_a_popularity_hit_replies_with_why(market):
     await _ready(market, "STILL")
+    await market.choose(VOLUME_SURGE, PostingChoice.ON)
     market.schwab.market = {"STILL": quoted(volume=44_500)}
     await market.poll()
-    await market.job(settings=POSTING).run()
+    await market.job().run()
 
     market.clock.current = TEN + timedelta(minutes=1)
     await market.popularity("STILL").run()
@@ -722,12 +732,135 @@ async def test_on_a_volume_alert_a_popularity_hit_replies_with_why(market):
 async def test_two_triggers_deciding_at_once_stay_inside_the_shared_budget(market):
     heavy = [f"VOL{i}" for i in range(5)]
     await _ready(market, *heavy)
+    await market.choose(VOLUME_SURGE, PostingChoice.ON)
     market.schwab.market = {symbol: quoted(volume=44_500) for symbol in heavy}
     await market.poll()
     popular = market.popularity(*(f"POP{i}" for i in range(5)))
 
-    await asyncio.gather(popular.run(), market.job(settings=POSTING).run())
+    await asyncio.gather(popular.run(), market.job().run())
 
     posted = [alert.trigger for alert in await market.alerts()]
     assert len(posted) == 6
     assert max(posted.count(POPULARITY_SURGE), posted.count(VOLUME_SURGE)) <= 4
+
+
+# Six stocks, one more than any Trigger may post in a day.
+SIX = tuple(f"VOL{i}" for i in range(6))
+
+
+async def _heavy(market, at: datetime = TEN, *symbols: str) -> None:
+    market.schwab.market = {symbol: quoted(volume=44_500) for symbol in symbols or SIX}
+    await market.poll(at)
+
+
+@pytest.mark.parametrize("trigger", [POPULARITY_SURGE, VOLUME_SURGE])
+async def test_a_trigger_posting_alone_has_a_budget_of_five(market, trigger):
+    await _ready(market, *SIX)
+    await market.choose(POPULARITY_SURGE, PostingChoice.OFF)
+    await market.choose(trigger, PostingChoice.ON)
+
+    if trigger == VOLUME_SURGE:
+        await _heavy(market)
+        await market.job().run()
+    else:
+        await market.popularity(*SIX).run()
+
+    assert [alert.trigger for alert in await market.alerts()] == [trigger] * 5
+    async with market.session_factory() as session:
+        verdicts = await session.scalars(select(CandidateRow.verdict).where(CandidateRow.trigger == trigger))
+        assert sorted(verdicts) == [Verdict.OVER_BUDGET] + [Verdict.POSTED] * 5
+
+
+async def test_while_two_triggers_post_either_takes_at_most_four(market):
+    await _ready(market, "STILL")
+    await market.choose(VOLUME_SURGE, PostingChoice.PRICE_MOVES)
+
+    await market.popularity(*SIX).run()
+
+    assert len(await market.alerts()) == 4
+
+
+@pytest.mark.parametrize(("others", "bar_target"), [(PostingChoice.OFF, 5), (PostingChoice.ON, 3)])
+async def test_the_bar_follows_how_many_triggers_post(market, others, bar_target):
+    await market.choose(VOLUME_SURGE, others)
+    reddit = Reddit(["STILL"])
+
+    await market.popularity(reddit=reddit).run()
+
+    assert reddit.bar_targets == [bar_target]
+
+
+async def test_popularity_turned_off_is_withheld_and_still_recorded(market):
+    await market.choose(POPULARITY_SURGE, PostingChoice.OFF)
+
+    await market.popularity("STILL").run()
+
+    assert await market.alerts() == []
+    async with market.session_factory() as session:
+        assert list(await session.scalars(select(CandidateRow.verdict))) == [Verdict.WITHHELD]
+
+
+async def test_a_change_between_two_runs_takes_effect_at_the_second(market):
+    await _ready(market, "FIRST", "SECOND", "THIRD")
+    job = market.job()
+    later, last = TEN + timedelta(minutes=15), TEN + timedelta(minutes=30)
+    # Every stock is quoted at each poll; only the one named trades heavily.
+    quiet = {symbol: quoted(volume=1_000) for symbol in ("FIRST", "SECOND", "THIRD")}
+
+    async def poll(at: datetime, symbol: str) -> None:
+        market.schwab.market = quiet | {symbol: quoted(volume=2 * HEAVY)}
+        await market.poll(at)
+
+    await poll(TEN, "FIRST")
+    await job.run()
+
+    await market.choose(VOLUME_SURGE, PostingChoice.ON)
+    await poll(later, "SECOND")
+    await job.run()
+
+    await market.choose(VOLUME_SURGE, PostingChoice.OFF)
+    await poll(last, "THIRD")
+    await job.run()
+
+    candidates = await market.candidates()
+    assert [candidates[key].verdict for key in (("FIRST", TEN), ("SECOND", later), ("THIRD", last))] == [
+        Verdict.WITHHELD, Verdict.POSTED, Verdict.WITHHELD,
+    ]
+
+
+def _unreadable(monkeypatch) -> None:
+    async def refuse(self):
+        raise RuntimeError("the choices cannot be read")
+
+    monkeypatch.setattr(TriggerPostingRepository, "choices", refuse)
+
+
+async def test_a_run_that_cannot_read_the_choices_fails_and_the_next_judges_its_poll(market, monkeypatch):
+    await _ready(market, "STILL")
+    await market.choose(VOLUME_SURGE, PostingChoice.ON)
+    await _heavy(market, TEN, "STILL")
+    job = market.job()
+    with monkeypatch.context() as broken:
+        _unreadable(broken)
+        with pytest.raises(RuntimeError, match="cannot be read"):
+            await job.run()
+    assert await market.candidates() == {}
+
+    await job.run()
+
+    assert [alert.symbol for alert in await market.alerts()] == ["STILL"]
+
+
+async def test_a_popularity_poll_that_cannot_read_the_choices_is_judged_by_the_next(market, monkeypatch):
+    poll = market.popularity("STILL")
+    with monkeypatch.context() as broken:
+        _unreadable(broken)
+        with pytest.raises(RuntimeError, match="cannot be read"):
+            await poll.run()
+    assert await market.alerts() == []
+
+    market.clock.current = TEN + timedelta(minutes=30)
+    await poll.run()
+
+    first = (await market.alerts())[0]
+    assert (first.symbol, first.triggered_at) == ("STILL", TEN)

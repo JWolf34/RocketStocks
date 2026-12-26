@@ -121,7 +121,7 @@ def _clear_data(r: Roles) -> None:
     with r.admin() as conn:
         conn.execute(
             "TRUNCATE alerts, candidate, outcome, track_record, popularity_snapshot, daily_bar, schwab_auth_request,"
-            " schwab_tokens, schwab_token_notice, trigger_role, report_delivery, report_use,"
+            " schwab_tokens, schwab_token_notice, trigger_role, trigger_posting, report_delivery, report_use,"
             " intraday_reading, intraday_poll, intraday_backfill, schwab_budget, paper_fill, paper_trade_request,"
             " channel_setting, paper_notice, paper_close, paper_split, paper_hold"
             " RESTART IDENTITY"
@@ -275,6 +275,21 @@ def test_bot_maps_triggers_to_roles_and_nobody_else_touches_them(roles):
     with roles.connect("ingest") as conn:
         _denied(conn, "SELECT * FROM trigger_role")
         _denied(conn, "INSERT INTO trigger_role (trigger, role_id) VALUES ('t', 1)")
+
+
+def test_bot_writes_the_posting_choices_and_ingest_only_reads_them(roles):
+    with roles.connect("bot") as conn:
+        conn.execute("INSERT INTO trigger_posting (trigger, choice) VALUES ('volume_surge', 'on')")
+        conn.execute("UPDATE trigger_posting SET choice = 'off'")
+        conn.execute("SELECT * FROM trigger_posting")
+        _denied(conn, "DELETE FROM trigger_posting")
+    with roles.connect("ingest") as conn:
+        assert conn.execute("SELECT choice FROM trigger_posting").fetchall() == [("off",)]
+        _denied(conn, "INSERT INTO trigger_posting (trigger, choice) VALUES ('popularity_surge', 'on')")
+        _denied(conn, "UPDATE trigger_posting SET choice = 'on'")
+        _denied(conn, "DELETE FROM trigger_posting")
+    with roles.connect("serve") as conn:
+        _denied(conn, "SELECT * FROM trigger_posting")
 
 
 def test_bot_records_report_uses_and_can_change_only_whether_they_were_shared(roles):
@@ -526,7 +541,7 @@ def test_bot_may_only_touch_delivery_columns_of_alerts(roles):
     with roles.connect("bot") as conn:
         conn.execute(
             "UPDATE alerts SET delivery = 'posted', sending_at = now(), posted_at = now(),"
-            " message_id = 5, thread_id = 6, post_attempts = 1"
+            " message_id = 5, thread_id = 6, post_attempts = 1, channel_id = 7"
         )
         _denied(conn, "UPDATE alerts SET payload = '{\"x\": 1}'")
         _denied(conn, "UPDATE alerts SET symbol = 'B'")

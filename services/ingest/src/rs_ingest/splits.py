@@ -9,7 +9,7 @@ corrects the accounts that held the stock and the trades that were waiting on it
 import logging
 import math
 from collections.abc import Iterable, Mapping
-from datetime import date, datetime, time
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Protocol
 
@@ -258,13 +258,12 @@ async def ping_unsettled_holds(
     session_factory: async_sessionmaker[AsyncSession],
     calendar: TradingCalendar,
     now: datetime,
-    bars_stop_at: time,
 ) -> None:
     """Send one Ops ping for each stock still on hold after two evenings: that of the session
     that raised the hold, and the next. An evening is over when its bars pass has to stop, at
-    `bars_stop_at` Central, whether or not the pass ran."""
+    its stop time, whether or not the pass ran."""
     over = last_evening_session(calendar, now)
-    if now < bars_stop_time(evening_start(over), bars_stop_at):
+    if now < bars_stop_time(evening_start(over)):
         over = previous_session(calendar, over)
     async with session_factory() as session:
         held = await PaperSplitRepository(session).mark_pinged(over, now)

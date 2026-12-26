@@ -1,4 +1,4 @@
-"""The AlertSender seam in memory: one channel, its threads, and Discord's nonce rule.
+"""The AlertSender seam in memory: channels, their threads, and Discord's nonce rule.
 
 Messages are kept the way Discord keeps them, so a test can plant what a crashed process
 left behind. A second send with a nonce already used is answered with the first message
@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import discord
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rs_bot.discord_sender import report_nonce
 from rs_bot.layout import MAX_IMAGES, Layout, check_layout
@@ -36,15 +37,60 @@ from rs_domain import (
     VolumeSurgeFigures,
     VolumeSurgePayload,
 )
+from rs_persistence import ALERT_CHANNEL, ChannelSettingRepository
 
 HIT = datetime(2026, 7, 6, 14, 30, tzinfo=UTC)  # five minutes before the clock's default now
-CHANNEL = 0  # the `where` of a message posted in the alert channel itself
+CHANNEL = 0  # the Alert channel the tests choose: the `where` of a message posted in it
+
+
+async def choose_alert_channel(
+    session_factory: async_sessionmaker[AsyncSession], channel_id: int = CHANNEL
+) -> None:
+    """Choose the Alert channel, as `/setup channels add` stores it."""
+    async with session_factory() as session:
+        await ChannelSettingRepository(session).set(ALERT_CHANNEL, channel_id, HIT)
+        await session.commit()
+
+
+# The channel permissions posting looks at, as discord.py names them.
+CHANNEL_PERMISSIONS = (
+    "view_channel",
+    "send_messages",
+    "embed_links",
+    "attach_files",
+    "read_message_history",
+    "create_public_threads",
+    "send_messages_in_threads",
+)
+
+
+def discord_channel(channel_id: int = 55, **denied: bool) -> SimpleNamespace:
+    """A text channel where the bot has every permission but the ones `denied`."""
+    permissions = discord.Permissions(**dict.fromkeys(CHANNEL_PERMISSIONS, True) | denied)
+    return SimpleNamespace(
+        id=channel_id, guild=SimpleNamespace(me=object()), permissions_for=lambda _member: permissions
+    )
+
+
+def discord_role(
+    role_id: int,
+    name: str = "role",
+    *,
+    assignable: bool = True,
+    mentionable: bool = True,
+    manage_roles: bool = True,
+) -> SimpleNamespace:
+    """A server role as the gateway has it, and what the bot may do with it."""
+    guild = SimpleNamespace(me=SimpleNamespace(guild_permissions=SimpleNamespace(manage_roles=manage_roles)))
+    return SimpleNamespace(
+        id=role_id, name=name, mentionable=mentionable, is_assignable=lambda: assignable, guild=guild
+    )
 
 
 @dataclass
 class Message:
     id: int
-    where: int  # CHANNEL, or the id of the thread it was posted in
+    where: int  # the id of the channel or the thread it was posted in
     post: Post
     nonce: int | str | None
     from_bot: bool = True
@@ -127,6 +173,7 @@ class FakeDiscord:
         # Everything in Discord, in the order it was posted; one history, as Discord keeps it.
         self.history: list[Message] = []
         self.threads: dict[int, str] = {}  # thread id (the message id it started from) -> name
+        self.thread_channels: dict[int, int] = {}  # thread id -> the channel it was opened in
         # Planted behaviour: send failures consumed one per send (None succeeds), a send that
         # posts and then fails, failures for the next thread opens and history reads.
         self.send_failures: list[Exception | None] = []
@@ -138,6 +185,9 @@ class FakeDiscord:
         self.before_send: Callable[[], Awaitable[None]] | None = None
         self.history_reads: list[tuple[int, datetime]] = []
         self.attach_failure: Exception | None = None  # raised for every send that carries an image
+        # Channels Alerts cannot post in, with why, and a failure to tell for any channel.
+        self.channel_problems: dict[int, str] = {}
+        self.channel_check_failure: Exception | None = None
         self._next_id = 1000
 
     @property
@@ -167,8 +217,13 @@ class FakeDiscord:
     def in_thread(self, thread_id: int) -> list[Message]:
         return [m for m in self.messages if m.where == thread_id]
 
-    async def send_alert(self, post: Post, *, nonce: int, role_ids: Sequence[int] = ()) -> int:
-        return await self._send(CHANNEL, post, nonce, mentions_allowed=True, role_ids=tuple(role_ids))
+    async def channel_problem(self, channel_id: int) -> str | None:
+        if self.channel_check_failure is not None:
+            raise self.channel_check_failure
+        return self.channel_problems.get(channel_id)
+
+    async def send_alert(self, post: Post, *, channel_id: int, nonce: int, role_ids: Sequence[int] = ()) -> int:
+        return await self._send(channel_id, post, nonce, mentions_allowed=True, role_ids=tuple(role_ids))
 
     async def send_reply(self, thread_id: int, post: Post, *, nonce: int) -> int:
         return await self._send(thread_id, post, nonce, mentions_allowed=False)
@@ -176,14 +231,15 @@ class FakeDiscord:
     async def send_report(self, thread_id: int, post: Post, *, alert_id: int) -> int:
         return await self._send(thread_id, post, report_nonce(alert_id), mentions_allowed=False)
 
-    async def open_thread(self, message_id: int, name: str) -> int:
+    async def open_thread(self, message_id: int, name: str, *, channel_id: int) -> int:
         if self.open_thread_failures:
             raise self.open_thread_failures.pop(0)
         self.threads[message_id] = name
+        self.thread_channels[message_id] = channel_id
         return message_id
 
-    async def find_alert(self, row_id: int, since: datetime) -> int | None:
-        return self._find(CHANNEL, marked_row_id, row_id, since)
+    async def find_alert(self, row_id: int, since: datetime, *, channel_id: int) -> int | None:
+        return self._find(channel_id, marked_row_id, row_id, since)
 
     async def find_reply(self, thread_id: int, row_id: int, since: datetime) -> int | None:
         return self._find(thread_id, marked_row_id, row_id, since)
@@ -242,6 +298,11 @@ class FakeDiscord:
     def _mint(self) -> int:
         self._next_id += 1
         return self._next_id
+
+
+def refusal(kind: type[discord.HTTPException], status: int) -> discord.HTTPException:
+    """Discord's error answer with this status, as discord.py raises it."""
+    return kind(SimpleNamespace(status=status, reason="test"), "test")
 
 
 class FakeRoles:

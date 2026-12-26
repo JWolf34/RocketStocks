@@ -4,14 +4,16 @@ the stale rule. A crash is planted by leaving the row marked sending and the mes
 the fake Discord, which is what a process killed between a send and its record leaves."""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import discord
+import pytest
 from sqlalchemy import text
 
 from rs_bot.counters import new_counters
 from rs_bot.render import render
 from rs_bot.sweep import SweepWorker
-from rs_bot.testing import HIT, FakeDiscord, FixedClock
+from rs_bot.testing import CHANNEL, HIT, FakeDiscord, FixedClock, choose_alert_channel
 from rs_bot.testing import alert as _alert
 from rs_bot.testing import surge_alert as _surge_alert
 from rs_domain import (
@@ -27,6 +29,11 @@ from rs_persistence import AlertRepository, AlertRow, PendingAlert
 from rs_sources.calendar import ExchangeCalendar
 
 MARKETS_OPEN = datetime(2026, 7, 6, 14, 35, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+async def _alert_channel(session_factory) -> None:
+    await choose_alert_channel(session_factory)
 
 
 def _worker(session_factory, fake: FakeDiscord, *, now: datetime = MARKETS_OPEN, **overrides) -> SweepWorker:
@@ -62,9 +69,10 @@ async def _row(session_factory, row_id: int) -> AlertRow:
         return await s.get_one(AlertRow, row_id)
 
 
-async def _mark_sending(session_factory, row_id: int) -> None:
+async def _mark_sending(session_factory, row_id: int, channel_id: int | None = None) -> None:
+    """The sending mark of a send (to `channel_id`), as a process killed mid-send leaves it."""
     async with session_factory() as s:
-        assert await AlertRepository(s).mark_sending(row_id)
+        assert await AlertRepository(s).mark_sending(row_id, channel_id)
         await s.commit()
 
 
@@ -278,6 +286,128 @@ async def test_a_row_found_posted_is_not_stale_however_old_it_is(session_factory
 
     assert (await _row(session_factory, row_id)).delivery == Delivery.POSTED
     assert (await _row(session_factory, row_id)).message_id == posted.id
+
+
+# -- the stored channel --------------------------------------------------------------------
+
+LATER = 500  # a channel the Alert channel is changed to
+
+
+async def test_the_channel_is_committed_with_the_sending_mark_before_the_send(session_factory):
+    (row_id,) = await _insert(session_factory, _alert("AAA"))
+    fake = FakeDiscord()
+    seen = []
+
+    async def read_the_row_from_another_connection():
+        row = await _row(session_factory, row_id)
+        seen.append((row.delivery, row.channel_id))
+
+    fake.before_send = read_the_row_from_another_connection
+
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
+
+    assert seen[0] == (Delivery.SENDING, LATER)
+    assert [m.where for m in fake.messages] == [LATER]
+    assert fake.thread_channels == {fake.messages[0].id: LATER}
+
+
+async def test_a_crash_followed_by_a_change_of_channel_looks_where_the_alert_was_sent(session_factory):
+    alert = _alert("AAA")
+    (row_id,) = await _insert(session_factory, alert)
+    await _mark_sending(session_factory, row_id, CHANNEL)
+    fake = FakeDiscord()
+    posted = _as_posted_before_the_crash(fake, row_id, alert)
+
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
+
+    assert fake.messages == [posted]  # found in the old channel, not sent to the new one
+    row = await _row(session_factory, row_id)
+    assert (row.delivery, row.message_id, row.channel_id) == (Delivery.POSTED, posted.id, CHANNEL)
+    assert fake.thread_channels == {posted.id: CHANNEL}
+
+
+async def test_an_alert_never_sent_goes_to_the_current_channel_and_stores_it(session_factory):
+    (row_id,) = await _insert(session_factory, _alert("AAA"))
+    await _mark_sending(session_factory, row_id, CHANNEL)
+    fake = FakeDiscord()
+
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
+
+    assert [where for where, _ in fake.history_reads] == [CHANNEL]
+    assert [m.where for m in fake.messages] == [LATER]
+    assert (await _row(session_factory, row_id)).channel_id == LATER
+
+
+async def test_a_thread_that_failed_to_open_is_retried_in_the_channel_of_its_alert(session_factory):
+    await _insert(session_factory, _alert("AAA"))
+    fake = FakeDiscord()
+    fake.open_thread_failures = [RuntimeError("no permission")] * 2
+    await _worker(session_factory, fake).sweep()
+    assert fake.thread_channels == {}
+
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
+
+    assert fake.thread_channels == {fake.messages[0].id: CHANNEL}
+
+
+async def test_a_reply_after_a_change_of_channel_opens_the_thread_on_its_alert(session_factory):
+    (alert_id,) = await _insert(session_factory, _alert("AAA"))
+    fake = FakeDiscord()
+    # Fails as the Alert posts and in the same sweep's retry, so the reply opens the thread.
+    fake.open_thread_failures = [RuntimeError("no permission")] * 2
+    await _worker(session_factory, fake).sweep()
+    (reply_id,) = await _insert(session_factory, _reply("AAA", alert_id))
+
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
+
+    message = next(m for m in fake.messages if m.nonce == alert_id)
+    assert fake.thread_channels == {message.id: CHANNEL}
+    assert [m.nonce for m in fake.in_thread(message.id)] == [reply_id]
+    assert (await _row(session_factory, reply_id)).channel_id is None  # sent to a thread
+
+
+async def test_an_alert_with_no_stored_channel_is_checked_and_threaded_in_the_current_one(session_factory):
+    # Both as left before the upgrade: one Alert mid-send, one posted and still without a thread.
+    alert = _alert("AAA")
+    sending_id, posted_id = await _insert(session_factory, alert, _alert("BBB"))
+    await _mark_sending(session_factory, sending_id)
+    async with session_factory() as s:
+        assert await AlertRepository(s).mark_posted(posted_id, 77) is not None
+        await s.commit()
+    fake = FakeDiscord()
+    found = fake.plant(render(PendingAlert(id=sending_id, alert=alert)), nonce=sending_id, where=LATER)
+
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
+
+    assert fake.messages == [found]
+    assert fake.thread_channels == {found.id: LATER, 77: LATER}
+    assert (await _row(session_factory, sending_id)).channel_id == LATER  # now known, so stored
+
+
+async def test_a_deleted_channel_does_not_hold_an_alert_mid_send_forever(session_factory, notices):
+    (row_id,) = await _insert(session_factory, _alert("AAA"))
+    await _mark_sending(session_factory, row_id, CHANNEL)
+
+    class Deleted(FakeDiscord):
+        async def find_alert(self, row_id: int, since: datetime, *, channel_id: int) -> int | None:
+            assert channel_id == CHANNEL
+            raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Channel")
+
+    fake = Deleted()
+
+    await choose_alert_channel(session_factory, LATER)
+    await _worker(session_factory, fake).sweep()
+
+    assert [m.where for m in fake.messages] == [LATER]
+    row = await _row(session_factory, row_id)
+    assert (row.delivery, row.channel_id) == (Delivery.POSTED, LATER)
+    assert notices == []
 
 
 # -- replies -------------------------------------------------------------------------------

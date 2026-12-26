@@ -110,7 +110,7 @@ def test_with_the_session_befores_bar_missing_the_latest_close_stands_in():
     assert judge(reading(price=2.5, previous_close=2.5), unstored) is None
 
 
-def test_the_floors_are_the_settings():
+def test_the_floors_decide_which_stocks_are_judged():
     assert judge(reading(), min_dollar_volume=2_000_001.0) is None
     assert judge(reading(price=4.0), min_price=5.0) is None
     assert judge(reading(price=0.5), min_price=0.25) is not None

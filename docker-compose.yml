@@ -2,15 +2,18 @@
 # from one shared image (Dockerfile). The project name below is load-bearing:
 # it prefixes the volume, so changing it detaches a running deploy from its data.
 #
-# Interpolated from .env (every variable is documented in .env.example):
-# RS_DB_PASSWORD (the superuser; migrate only, and the host-side RS_DB_URL for
-# local tools), RS_DB_PASSWORD_INGEST / _BOT / _SERVE (per-service
-# roles, created by migrate; URL-safe because they are interpolated into DSNs
-# unencoded), SCHWAB_API_KEY, SCHWAB_API_SECRET, RS_EDGAR_USER_AGENT,
-# RS_BOT_DISCORD_TOKEN, RS_BOT_ALERT_CHANNEL_ID, RS_BOT_ADMIN_USER_ID,
-# RS_OPS_WEBHOOK_URL, RS_SERVE_API_KEY, RS_SERVE_BIND. Optional tunables
-# (RS_LOG_*, RS_INGEST_*, RS_BOT_*, RS_OPS_*) are listed with no value: they reach a container only when set in
-# .env or the shell, otherwise the service default applies.
+# Interpolated from .env, whose groups these are (.env.example documents every variable):
+#   Required: RS_DB_PASSWORD (the superuser; migrate only), RS_DB_PASSWORD_INGEST /
+#     _BOT / _SERVE (per-service roles, created by migrate; URL-safe because they are
+#     interpolated into DSNs unencoded), SCHWAB_API_KEY, SCHWAB_API_SECRET,
+#     RS_EDGAR_USER_AGENT, RS_BOT_DISCORD_TOKEN, RS_SERVE_API_KEY.
+#   Optional: RS_OPS_WEBHOOK_URL, RS_BOT_ADMIN_USER_ID, SCHWAB_CALLBACK_URL,
+#     RS_SERVE_BIND.
+#   Debugging and incidents: RS_INGEST_SCHWAB_CALLS_PER_MINUTE, RS_LOG_LEVEL,
+#     RS_LOG_FORMAT.
+#   Development only: none. Those are for runs outside compose.
+# A variable listed with no value below reaches a container only when set in .env or
+# the shell, otherwise the service default applies.
 #
 # Metrics side-ports (9090 ingest, 9091 bot, 9092 serve) are published
 # 127.0.0.1-only: the operator scrapes them from the host. Not scraped in-compose.
@@ -77,7 +80,7 @@ services:
     # The container restart policy backs up the daemon's own supervisor, and
     # the heartbeat healthcheck catches a hung (not crashed) loop.
     restart: unless-stopped
-    # Must exceed RS_INGEST_SHUTDOWN_GRACE_SECONDS (30) so SIGTERM can drain.
+    # Must exceed the daemon's shutdown grace (30s) so SIGTERM can drain.
     stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "python", "-m", "rs_ingest.healthcheck"]
@@ -94,19 +97,7 @@ services:
       SCHWAB_CALLBACK_URL:
       RS_EDGAR_USER_AGENT: ${RS_EDGAR_USER_AGENT:?set RS_EDGAR_USER_AGENT in .env}
       RS_OPS_WEBHOOK_URL: ${RS_OPS_WEBHOOK_URL:-}
-      RS_OPS_DEDUP_WINDOW_SECONDS:
-      RS_OPS_TIMEOUT_SECONDS:
-      RS_INGEST_TOKEN_POLL_SECONDS:
-      RS_INGEST_AUTH_POLL_SECONDS:
-      RS_INGEST_SHUTDOWN_GRACE_SECONDS:
       RS_INGEST_SCHWAB_CALLS_PER_MINUTE:
-      RS_INGEST_DAILY_BARS_STOP_AT:
-      RS_INGEST_VOLUME_SURGE_MIN_PRICE:
-      RS_INGEST_VOLUME_SURGE_MIN_DOLLAR_VOLUME:
-      RS_INGEST_VOLUME_SURGE_START_MINUTES:
-      RS_INGEST_VOLUME_SURGE_POSTING:
-      RS_INGEST_VOLUME_SURGE_VOLUME_ONLY_POSTING:
-      RS_INGEST_HEALTH_MAX_AGE_SECONDS:
     ports:
       - "127.0.0.1:9090:9090"
 
@@ -130,13 +121,8 @@ services:
       <<: *app-env
       RS_DB_URL: postgresql+psycopg://rs_bot:${RS_DB_PASSWORD_BOT}@timescaledb:5432/rocketstocks
       RS_BOT_DISCORD_TOKEN: ${RS_BOT_DISCORD_TOKEN}
-      RS_BOT_ALERT_CHANNEL_ID: ${RS_BOT_ALERT_CHANNEL_ID}
       RS_BOT_ADMIN_USER_ID: ${RS_BOT_ADMIN_USER_ID:-}
-      RS_BOT_SWEEP_SECONDS:
-      RS_BOT_POST_MAX_ATTEMPTS:
       RS_OPS_WEBHOOK_URL: ${RS_OPS_WEBHOOK_URL:-}
-      RS_OPS_DEDUP_WINDOW_SECONDS:
-      RS_OPS_TIMEOUT_SECONDS:
     ports:
       - "127.0.0.1:9091:9091"
 
@@ -162,8 +148,6 @@ services:
       # Every container address: who can reach it is decided by the published port.
       RS_SERVE_HOST: 0.0.0.0
       RS_OPS_WEBHOOK_URL: ${RS_OPS_WEBHOOK_URL:-}
-      RS_OPS_DEDUP_WINDOW_SECONDS:
-      RS_OPS_TIMEOUT_SECONDS:
     ports:
       - "${RS_SERVE_BIND:-127.0.0.1}:8400:8400"
       - "127.0.0.1:9092:9092"

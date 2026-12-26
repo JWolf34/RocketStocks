@@ -19,6 +19,7 @@ from rs_persistence.auth_requests import (
 from rs_persistence.candidates import CandidateRepository
 from rs_persistence.chains import ChainRepository
 from rs_persistence.channel_settings import (
+    ALERT_CHANNEL,
     PAPER_TRADING_CHANNEL,
     ChannelSetting,
     ChannelSettingRepository,
@@ -58,6 +59,7 @@ from rs_persistence.models import (
     SchwabTokenNoticeRow,
     SchwabTokenRow,
     TrackRecordRow,
+    TriggerPostingRow,
     TriggerRoleRow,
     UniverseListingRow,
     UniverseSnapshotRow,
@@ -83,6 +85,7 @@ from rs_persistence.schwab_budget import SchwabBudget
 from rs_persistence.token_notices import TokenNoticeRepository
 from rs_persistence.token_store import SchwabTokenStore
 from rs_persistence.track_records import TrackRecordRepository
+from rs_persistence.trigger_posting import TriggerPostingRepository
 from rs_persistence.trigger_roles import TriggerRoleRepository
 from rs_persistence.universe import UniverseRepository
 
@@ -101,6 +104,7 @@ def migration_config(db_url: str) -> Config:
 
 
 __all__ = [
+    "ALERT_CHANNEL",
     "NOTICE_NOTIFY_CHANNEL",
     "AUTH_NOTIFY_CHANNEL",
     "AUTH_REQUEST_WINDOW",
@@ -165,6 +169,8 @@ __all__ = [
     "SchwabTokenRow",
     "SchwabTokenStore",
     "TokenNoticeRepository",
+    "TriggerPostingRepository",
+    "TriggerPostingRow",
     "TriggerRoleRepository",
     "TriggerRoleRow",
     "UniverseListingRow",

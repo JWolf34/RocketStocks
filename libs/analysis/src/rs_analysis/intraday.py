@@ -53,7 +53,7 @@ SMALL_STOCK_VOLUME_CURVE: tuple[tuple[float, float], ...] = (
     (0.9615, 0.9190), (1.0000, 1.0000),
 )
 # The size group the two curves were measured apart at: normal volume times the last close.
-# Not the Trigger's floor, which is a setting and may move.
+# Not the Trigger's floor, which is part of the rule and may move with it.
 SMALL_STOCK_DOLLAR_VOLUME = 1_000_000.0
 
 # A reading older than this while the market is open is labelled old.

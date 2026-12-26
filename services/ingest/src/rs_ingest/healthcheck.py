@@ -14,7 +14,7 @@ from rs_domain import Clock, SystemClock
 from rs_ingest.metrics import LOOP_TICK_METRIC
 
 DEFAULT_PORT = 9090
-DEFAULT_MAX_AGE_SECONDS = 120.0
+MAX_AGE_SECONDS = 120.0
 
 
 def heartbeat_age_seconds(metrics_text: str, clock: Clock) -> float | None:
@@ -28,7 +28,6 @@ def heartbeat_age_seconds(metrics_text: str, clock: Clock) -> float | None:
 
 def main() -> int:
     port = int(os.environ.get("RS_INGEST_METRICS_PORT", DEFAULT_PORT))
-    max_age = float(os.environ.get("RS_INGEST_HEALTH_MAX_AGE_SECONDS", DEFAULT_MAX_AGE_SECONDS))
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
             body = response.read().decode()
@@ -39,8 +38,8 @@ def main() -> int:
     if age is None:
         print("unhealthy: no loop heartbeat exposed yet", file=sys.stderr)
         return 1
-    if age > max_age:
-        print(f"unhealthy: loop heartbeat is {age:.0f}s old (max {max_age:.0f}s)", file=sys.stderr)
+    if age > MAX_AGE_SECONDS:
+        print(f"unhealthy: loop heartbeat is {age:.0f}s old (max {MAX_AGE_SECONDS:.0f}s)", file=sys.stderr)
         return 1
     return 0
 

@@ -90,11 +90,11 @@ class CountingFactory:
 @pytest.fixture
 async def seeded(session_factory):
     await store(session_factory, history())
-    return PopularityScorer(session_factory, bar_target=TARGET)
+    return PopularityScorer(session_factory)
 
 
 async def test_the_raw_score_is_the_distance_from_the_stocks_own_normal(seeded):
-    [scored] = await seeded.score([hit(7)])
+    [scored] = await seeded.score([hit(7)], bar_target=TARGET)
 
     assert scored.raw_score == pytest.approx(expected_score(7))
 
@@ -106,16 +106,16 @@ async def test_the_same_mentions_are_further_out_for_a_quieter_stock(session_fac
         snapshot(11, r.polled_at, mentions=200) for r in rows if r.ticker == "T11"
     ]
     await store(session_factory, rows)
-    scorer = PopularityScorer(session_factory, bar_target=TARGET)
+    scorer = PopularityScorer(session_factory)
 
-    [quiet, busy] = await scorer.score([hit(3, mentions=90), hit(11, mentions=90)])
+    [quiet, busy] = await scorer.score([hit(3, mentions=90), hit(11, mentions=90)], bar_target=TARGET)
 
     assert quiet.raw_score is not None and quiet.raw_score > 5
     assert busy.raw_score == 0
 
 
 async def test_strength_is_the_percentile_among_the_triggers_hits_of_the_trailing_30_days(seeded):
-    [weakest, strongest, beyond] = await seeded.score([hit(0), hit(9), hit(9, mentions=10_000)])
+    [weakest, strongest, beyond] = await seeded.score([hit(0), hit(9), hit(9, mentions=10_000)], bar_target=TARGET)
 
     # Eleven hits a day (stock 0 hits twice), 30 days: stock 0 is the weakest.
     assert weakest.strength == pytest.approx(2 / 11)
@@ -124,7 +124,7 @@ async def test_strength_is_the_percentile_among_the_triggers_hits_of_the_trailin
 
 
 async def test_the_bar_gives_a_typical_day_the_target_number_of_stocks(seeded):
-    scored = await seeded.score([hit(stock) for stock in range(SURGERS)])
+    scored = await seeded.score([hit(stock) for stock in range(SURGERS)], bar_target=TARGET)
 
     clearing = [stock for stock, s in enumerate(scored) if s.strength is not None and s.strength >= s.bar]
     assert clearing == [5, 6, 7, 8, 9]  # the target a day, each the stock's strongest hit
@@ -134,7 +134,7 @@ async def test_a_newcomer_absent_from_every_earlier_poll_has_a_baseline_of_zero_
     session_factory,
 ):
     await store(session_factory, history())
-    scorer = PopularityScorer(session_factory, bar_target=TARGET)
+    scorer = PopularityScorer(session_factory)
     newcomer = evaluate_latest(
         PopularitySnapshot(
             polled_at=datetime(2026, 10, 20, 15, 0, tzinfo=UTC), ticker="NEWCO", rank=30, mentions=90,
@@ -143,7 +143,7 @@ async def test_a_newcomer_absent_from_every_earlier_poll_has_a_baseline_of_zero_
     )
     assert newcomer is not None
 
-    [established, fresh] = await scorer.score([hit(9), newcomer])
+    [established, fresh] = await scorer.score([hit(9), newcomer], bar_target=TARGET)
 
     bottom = 100 + STOCKS  # one past the last rank stored at every earlier boundary
     assert fresh.raw_score == pytest.approx(
@@ -164,8 +164,8 @@ async def test_a_stock_absent_for_part_of_the_window_has_mostly_zero_in_its_base
     events = [evaluate_latest(snapshot(stock, at, mentions=90)) for stock in (10, 11)]
     assert None not in events
 
-    [always_listed, mostly_absent] = await PopularityScorer(session_factory, bar_target=TARGET).score(
-        [event for event in events if event is not None]
+    [always_listed, mostly_absent] = await PopularityScorer(session_factory).score(
+        [event for event in events if event is not None], bar_target=TARGET
     )
 
     # The same 90 mentions are further from a stock that was unlisted most of the time.
@@ -175,26 +175,26 @@ async def test_a_stock_absent_for_part_of_the_window_has_mostly_zero_in_its_base
 
 async def test_the_days_own_readings_do_not_move_the_baseline(session_factory):
     await store(session_factory, history())
-    control = await PopularityScorer(session_factory, bar_target=TARGET).score([hit(9)])
+    control = await PopularityScorer(session_factory).score([hit(9)], bar_target=TARGET)
     # Today the stock has been surging for hours before the hit is scored.
     start = datetime(DAY.year, DAY.month, DAY.day, 5, 0, tzinfo=UTC)
     await store(session_factory, [snapshot(9, start + timedelta(minutes=30 * i), mentions=500) for i in range(20)])
 
-    [scored] = await PopularityScorer(session_factory, bar_target=TARGET).score([hit(9)])
+    [scored] = await PopularityScorer(session_factory).score([hit(9)], bar_target=TARGET)
 
     assert scored == control[0]
 
 
 async def test_a_stretch_without_polls_changes_neither_strengths_nor_the_bar(session_factory):
     await store(session_factory, history())
-    [control] = await PopularityScorer(session_factory, bar_target=TARGET).score([hit(5)])
+    [control] = await PopularityScorer(session_factory).score([hit(5)], bar_target=TARGET)
     gap = frozenset(DAY - timedelta(days=n) for n in range(8, 14))  # six days ingest was down
     async with session_factory() as session:
         await session.execute(text("TRUNCATE popularity_snapshot"))
         await session.commit()
     await store(session_factory, history(quiet_days=gap))
 
-    [scored] = await PopularityScorer(session_factory, bar_target=TARGET).score([hit(5)])
+    [scored] = await PopularityScorer(session_factory).score([hit(5)], bar_target=TARGET)
 
     assert scored.bar == pytest.approx(control.bar)
     assert scored.strength == pytest.approx(control.strength)
@@ -204,33 +204,48 @@ async def test_a_stretch_without_polls_changes_neither_strengths_nor_the_bar(ses
 
 async def test_too_little_history_to_rank_against_is_refused(session_factory):
     await store(session_factory, history(days=5))
-    scorer = PopularityScorer(session_factory, bar_target=TARGET)
+    scorer = PopularityScorer(session_factory)
 
     with pytest.raises(ReferenceUnavailable, match="day"):
-        await scorer.score([hit(9)])
+        await scorer.score([hit(9)], bar_target=TARGET)
 
 
 async def test_a_days_reference_and_baselines_are_computed_once(session_factory):
     await store(session_factory, history())
     counting = CountingFactory(session_factory)
-    scorer = PopularityScorer(counting, bar_target=TARGET)
-    [first] = await scorer.score([hit(9)])
+    scorer = PopularityScorer(counting)
+    [first] = await scorer.score([hit(9)], bar_target=TARGET)
     opened = counting.opened
 
-    [again] = await scorer.score([hit(9, at=datetime(DAY.year, DAY.month, DAY.day, 15, 30, tzinfo=UTC))])
+    [again] = await scorer.score([hit(9, at=datetime(DAY.year, DAY.month, DAY.day, 15, 30, tzinfo=UTC))], bar_target=TARGET)
 
     assert counting.opened == opened
     assert again == first
 
 
+async def test_another_bar_target_sets_another_bar_without_replaying_the_history(session_factory):
+    await store(session_factory, history())
+    counting = CountingFactory(session_factory)
+    scorer = PopularityScorer(counting)
+    [alone] = await scorer.score([hit(9)], bar_target=TARGET)
+    opened = counting.opened
+
+    [shared] = await scorer.score([hit(9)], bar_target=1)
+
+    assert shared.bar > alone.bar
+    assert shared.strength == alone.strength
+    # Only the hit's own Baseline is read again, if anything: no day is replayed.
+    assert counting.opened == opened
+
+
 async def test_the_next_eastern_day_replays_one_more_day_not_thirty(session_factory):
     await store(session_factory, history())
     counting = CountingFactory(session_factory)
-    scorer = PopularityScorer(counting, bar_target=TARGET)
-    await scorer.score([hit(9)])
+    scorer = PopularityScorer(counting)
+    await scorer.score([hit(9)], bar_target=TARGET)
     cold = counting.opened
     tomorrow = datetime(DAY.year, DAY.month, DAY.day, 15, 0, tzinfo=UTC) + timedelta(days=1)
 
-    await scorer.score([hit(9, at=tomorrow)])
+    await scorer.score([hit(9, at=tomorrow)], bar_target=TARGET)
 
     assert 0 < counting.opened - cold < cold / 5

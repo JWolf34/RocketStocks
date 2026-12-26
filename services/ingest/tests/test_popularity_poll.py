@@ -114,7 +114,7 @@ class FakeScorer:
         self.by_ticker_and_time: dict[tuple[str, datetime], Scored] = {}
         self.before_scoring = lambda: None  # a hook: the clock moves while the poll scores
 
-    async def score(self, events):
+    async def score(self, events, *, bar_target):
         self.before_scoring()
         return [
             self.by_ticker_and_time.get((e.ticker, e.polled_at), self.by_ticker.get(e.ticker, self.default))
@@ -718,7 +718,7 @@ class TestSelection:
         self, session_factory, sleeps, notices
     ):
         class NoReference:
-            async def score(self, events):
+            async def score(self, events, *, bar_target):
                 raise ReferenceUnavailable("only 3 of the 30 days before 2026-07-06 were polled")
 
         rig = Rig(session_factory, sleeps, listing(), scorer=NoReference())
