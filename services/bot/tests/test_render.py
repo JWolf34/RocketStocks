@@ -623,7 +623,7 @@ def test_a_reply_reads_header_panel_one_row_and_source_line():
     assert row["components"][0]["content"].split("\n") == [
         "The rank jump rule also fired now; the Alert did not carry it.",
         "- Rank jump: #70 to #12",
-        "-# The graph shows mentions every 30 minutes over five days, above the price.",
+        "-# Mentions are counted on Reddit, and rank #1 is the most mentioned stock.",
     ]
     assert source["content"] == f"-# Popularity as of <t:{_unix(REPLY_AT)}:f> · alert #43"
     assert "embed" not in post.message() and "content" not in post.message()
@@ -690,7 +690,7 @@ def test_a_volume_reply_on_another_triggers_alert_keeps_every_figure():
     assert lines[0] == "GME has traded 6.2x its normal volume for this time of day,"
     assert lines[1] == "while its price is little changed."
     assert lines[2] == f"- Unusual volume: 2.1M shares by <t:{_unix(HIT)}:t> vs a normal 340.0K"
-    assert "five sessions" in lines[-1]
+    assert lines[-1].startswith("-# Volume is compared with the same time of day")
     assert f"-# Price and volume as of <t:{_unix(REPLY_AT)}:f>" in _text(post)
 
 

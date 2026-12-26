@@ -635,8 +635,7 @@ def _volume_layout(
                 "Activity",
                 _shares_finding(figures, found),
                 _shares_lines(figures, found),
-                "Volume is compared with the same time of day, because trading is heaviest near the open "
-                "and the close.",
+                _HOW_VOLUME,
                 activity_graph,
             ),
             _row(
@@ -753,10 +752,11 @@ def _shares_lines(figures: VolumeSurgeFigures, found: VolumeFacts | None) -> lis
 # --- a reply in an Alert's thread ---------------------------------------------
 
 _REPLY_ROW = "Activity since the Alert"
+_HOW_VOLUME = "Volume is compared with the same time of day, because trading is heaviest near the open and the close."
+# On the figures, not the graph, which may be missing.
 _HOW_REPLY = {
-    POPULARITY_SURGE: "The graph shows mentions every 30 minutes over five days, above the price.",
-    VOLUME_SURGE: "The graph shows five sessions in 15-minute steps: the price above shares traded, "
-    "with a typical day dashed.",
+    POPULARITY_SURGE: "Mentions are counted on Reddit, and rank #1 is the most mentioned stock.",
+    VOLUME_SURGE: _HOW_VOLUME,
 }
 
 

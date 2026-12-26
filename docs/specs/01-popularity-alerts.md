@@ -11,7 +11,6 @@ Friends receive a few Popularity Alerts a day, each carrying a Track record seed
 - A day is the US Eastern calendar day, for the budget and for one Alert per stock per day.
 - A later candidate on a stock already alerted that day replies in the Alert's thread only when it escalates: a sub-rule the Alert did not carry, or strength up by a margin tuned at build time, at most a few replies per stock per day.
 - Replies never ping roles and never use the budget; a stock below the bar earlier can still get its first Alert later that day, and one over budget cannot, since the budget never frees within a day.
-- A reply is in Discord's component layout: a header line saying what changed, a panel in its Trigger's colour with the price, the next Catalyst and the figures, with one line explaining strength, and one row, "Activity since the Alert", that opens on the graph of mentions and price over five days for Popularity surge, or of price and shares over five sessions for Volume surge. It is read as of its own poll.
 
 ## Delivery
 
