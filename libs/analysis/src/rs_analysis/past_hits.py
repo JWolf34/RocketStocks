@@ -7,12 +7,13 @@ a run that could measure it has finished, and not available after that. The benc
 stored sessions are the session calendar, and its bar's fetch time says which runs had it.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 
 from rs_analysis.outcomes import HORIZONS, SessionGrid
+from rs_analysis.popularity import Normal
 from rs_analysis.volume_surge import volume_kind
 from rs_domain import (
     EASTERN,
@@ -27,6 +28,9 @@ from rs_domain import (
 
 # A session beginning after a case is its entry: the exchange opens at this Eastern time.
 _SESSION_OPENS = time(9, 30)
+
+# Calendar days either side of a surge that a graph of its mentions covers.
+AROUND_DAYS = 7
 
 # The kinds each Trigger keeps a Track record for, "" when it keeps one.
 TRACK_RECORD_KINDS: dict[str, tuple[str, ...]] = {POPULARITY_SURGE: ("",), VOLUME_SURGE: tuple(VolumeKind)}
@@ -131,4 +135,29 @@ def past_hits(
         )
         for day, (case_at, kind) in sorted(cases.items(), reverse=True)
         if case_at <= as_of
+    )
+
+
+@dataclass(frozen=True)
+class SurgeCase:
+    """One past surge as a graph draws it."""
+
+    hit: PastHit
+    # The mentions of its Baseline; None with too few polls before it to say.
+    normal: int | None
+    # Each day's mentions as a multiple of `normal`, from AROUND_DAYS before the surge's day
+    # to AROUND_DAYS after. None for a day with no poll or still to come, and throughout
+    # without a normal to hold them against.
+    multiples: tuple[float | None, ...]
+
+
+def surge_case(hit: PastHit, highs: Mapping[date, int], normal: Normal | None) -> SurgeCase:
+    """`highs` holds the stock's highest mentions on each polled day around the hit, and
+    `normal` the Baseline of its day."""
+    mentions = None if normal is None else normal.mentions
+    days = (hit.day + timedelta(days=n) for n in range(-AROUND_DAYS, AROUND_DAYS + 1))
+    return SurgeCase(
+        hit,
+        mentions,
+        tuple(highs[day] / mentions if mentions and day in highs else None for day in days),
     )
