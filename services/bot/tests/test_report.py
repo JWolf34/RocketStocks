@@ -33,6 +33,7 @@ from rs_analysis.popularity import CHART_DAYS
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
+from rs_bot.feedback import FeedbackCommand
 from rs_bot.graphs import NO_SURGE_LISTED, SIZES_NOT_MEASURED
 from rs_bot.layout import (
     GRAPH_FAILED,
@@ -53,6 +54,7 @@ from rs_bot.report_share import SHARE_FAILED, ReportUses, ShareView
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.setup_show import SetupOverview
 from rs_bot.testing import (
+    FakeMessenger,
     FixedClock,
     check_message,
     post_text,
@@ -533,6 +535,7 @@ async def test_report_is_for_every_member_in_the_server_only(universe):
         channels=ChannelSettings(universe, FixedClock(NOW)),
         posting=PostingSettings(universe),
         overview=SetupOverview(universe, FixedClock(NOW), ops_webhook=None, admin_user_id=None),
+        feedback=FeedbackCommand(FakeMessenger()),
         admin_user_id=None,
     )
     command = tree.get_command("report")

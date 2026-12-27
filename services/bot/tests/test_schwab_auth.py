@@ -14,6 +14,7 @@ from discord import app_commands
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
+from rs_bot.feedback import FeedbackCommand
 from rs_bot.pings import PingRoles
 from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
@@ -24,7 +25,7 @@ from rs_bot.schwab_auth import (
     looks_like_callback,
 )
 from rs_bot.setup_show import SetupOverview
-from rs_bot.testing import FixedClock
+from rs_bot.testing import FakeMessenger, FixedClock
 from rs_bot.trade import TradeCommand
 from rs_domain import AuthRequestState
 from rs_persistence import AuthRequestRepository
@@ -126,6 +127,7 @@ def _command(session_factory, ingest: FakeIngest, admin_user_id: int | None):
         channels=ChannelSettings(session_factory, FixedClock()),
         posting=PostingSettings(session_factory),
         overview=SetupOverview(session_factory, FixedClock(), ops_webhook=None, admin_user_id=None),
+        feedback=FeedbackCommand(FakeMessenger()),
         admin_user_id=admin_user_id,
     )
     return tree.get_command("setup").get_command("schwab")

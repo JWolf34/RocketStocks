@@ -27,6 +27,7 @@ from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
 from rs_bot.discord_sender import ChannelSender
+from rs_bot.feedback import FeedbackCommand
 from rs_bot.fill_delivery import DiscordFillSender, FillDelivery
 from rs_bot.listener import ListenLoop
 from rs_bot.notice_delivery import DiscordNoticeSender, NoticeDelivery
@@ -103,6 +104,7 @@ async def run_bot(settings: BotSettings) -> int:
             logger.error("Discord login failed - check RS_BOT_DISCORD_TOKEN: %s", exc)
             return 1
         session_factory = build_session_factory(engine)
+        admin_dm = AdminDirectMessenger(client, settings.admin_user_id)
         calendar = ExchangeCalendar()
         register_commands(
             tree,
@@ -118,12 +120,13 @@ async def run_bot(settings: BotSettings) -> int:
                 ops_webhook=OpsSettings().rs_ops_webhook_url,
                 admin_user_id=settings.admin_user_id,
             ),
+            feedback=FeedbackCommand(admin_dm),
             admin_user_id=settings.admin_user_id,
         )
         try:
             await tree.sync()
         except Exception:  # alerts do not need the commands, so a failed sync must not stop the bot
-            logger.exception("could not sync slash commands - /report, /trade, /setup and /pings may be missing")
+            logger.exception("could not sync slash commands - /report, /trade, /setup, /pings and /feedback may be missing")
         gateway_task = asyncio.create_task(client.connect(), name="gateway")
         # The gateway fills the cache that channel permissions and role pings are checked against.
         ready = asyncio.create_task(client.wait_until_ready(), name="ready")
@@ -150,9 +153,7 @@ async def run_bot(settings: BotSettings) -> int:
         )
         listener = ListenLoop(psycopg_conninfo(settings.rs_db_url), worker.wake, counters=counters)
         listen_task = asyncio.create_task(listener.run(), name="listen")
-        notifier = TokenAgeNotifier(
-            session_factory, AdminDirectMessenger(client, settings.admin_user_id), SystemClock()
-        )
+        notifier = TokenAgeNotifier(session_factory, admin_dm, SystemClock())
         notice_task = asyncio.create_task(notifier.run(), name="token-notices")
         # A worker of its own, so a fill that cannot be posted never delays an Alert.
         fills = FillDelivery(

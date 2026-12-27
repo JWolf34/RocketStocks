@@ -58,7 +58,7 @@ Optional, commented out until you set them:
 - `RS_OPS_WEBHOOK_URL`: a webhook on a private ops channel.
   Set it: ingest, the bot and serve all read it, and unset, Ops pings are only logged at ERROR.
 - `RS_BOT_ADMIN_USER_ID`: your own Discord user id.
-  Set it: without it, token-age DMs go to the Discord application's owner, who may not be the guild owner, and only the guild owner may run `/setup schwab`.
+  Set it: without it, token-age and `/feedback` DMs go to the Discord application's owner, who may not be the guild owner, and only the guild owner may run `/setup schwab`.
   `/setup` is hidden from everyone but server administrators, so the operator also needs the Administrator permission (see "Discord permissions and role pings").
 - `SCHWAB_CALLBACK_URL`: only if your Schwab app registers another callback URL than `https://127.0.0.1:8182`.
 - `RS_SERVE_BIND`: the address the read API is published on (see "The read API (serve)").
@@ -1453,6 +1453,9 @@ Which pings to expect, by cause:
   A few bar symbols failing fails the run without a ping of its own, because one stock never pings.
 - `Alert #<id> <stock> <trigger> posted without its role ping: the role mapped to <trigger> ... no longer exists`: see "Discord permissions and role pings".
   It is sent once per missing role, not once per Alert, so a deleted role does not ping for every Alert until it is mapped again.
+
+- `A member's /feedback could not be sent to you as a DM ...`: check `RS_BOT_ADMIN_USER_ID`, and that you accept DMs from members of the server.
+  The member was given their text back; it is not in the ping or the logs.
 
 One cause sends one ping: a source failure that also fails its job does not send a job ping on top.
 
