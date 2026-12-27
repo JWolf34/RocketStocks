@@ -1,105 +1,107 @@
 # RocketStocks
 
-A Discord bot that delivers real-time stock market alerts and screener reports using technical analysis, sentiment data, and multiple financial APIs.
+A Discord bot that scans the whole market and posts a small number of stocks per day worth talking about, each with a Track record and a Report of RocketStocks' own data.
 
-## Tech Stack
+## Read this first
 
-- **Language:** Python 3.12+
-- **Bot Framework:** discord.py (cog-based extension system)
-- **Scheduler:** APScheduler (AsyncIOScheduler with cron triggers) + discord.ext.tasks loops
-- **Database:** PostgreSQL via psycopg3 (AsyncConnectionPool)
-- **Data Sources:** Charles Schwab API, Tiingo, Stooq, NASDAQ, TradingView, Capitol Trades, News API, ApeWisdom, YFinance
-- **Analysis:** pandas-ta (RSI, MACD, ADX, OBV, RVOL), mplfinance (charts), backtesting.py
-- **Notifications:** EventEmitter (thread-safe Queue) for scheduler job status
-- **Infrastructure:** Docker + Docker Compose
+- **[docs/vision.md](docs/vision.md) is the only authority** for what RocketStocks is and what gets built; [CONTEXT.md](CONTEXT.md) is its glossary.
+- Architectural decisions are ADRs in [docs/adr/](docs/adr/).
+- Operations (releases, deploy, Schwab sign-in, Popularity import, rehearsals, backup and restore) are in [docs/operations.md](docs/operations.md).
+- Measured Schwab facts are in [docs/reference/schwab-facts.md](docs/reference/schwab-facts.md); the current milestone spec is in `docs/specs/`.
+- The previous implementation (v1) is gone from the tree; it lives at git tag `v1-final`.
 
-## Package Layout
+## Repo layout (monorepo)
 
-`src/` layout installed via `pyproject.toml`.
+uv workspace: the root `pyproject.toml` lists the members, one `uv.lock`, one shared `.venv` (`uv sync --all-packages`).
+Python is pinned to 3.13 (`.python-version`).
 
 ```
-src/rocketstocks/
-├── __main__.py       # Entry point
-├── core/             # Business logic — ZERO discord imports
-├── data/             # Data access — NO discord or core imports
-├── bot/              # Presentation — ALL discord-specific code
-├── api/              # Public data SDK — DataAPI facade + CLI exporter
-└── backtest/         # Signal validation and strategy research
+libs/       # shared libraries: domain, persistence, query, observability, analysis, sources
+services/   # long-running daemons: ingest, bot, serve
+tools/      # one-shot CLIs: migrate
+scripts/    # CI gates and the release rules
 ```
 
-See the documentation index below for per-directory detail.
+Naming rule: import name = `rs_` + member dir (`libs/domain` -> `rs_domain`); every member is `<root>/<member>/` with `pyproject.toml` + `src/rs_<member>/` + `tests/`.
+`rs_common`/`rs_utils` grab-bags are banned.
+The layer rules between members are import-linter contracts in the root `pyproject.toml`; `lint-imports` enforces them.
 
-## Layer Dependency Rules
+## Conventions
 
-```
-bot/  → core/  ✓    bot/  → data/  ✓
-core/ ✗ bot/        core/ → data/  ✗  (exception: scheduler/jobs.py)
-data/ ✗ bot/        data/ ✗ core/
-```
+- Time is injected: no ambient clock reads in `src/` (`scripts/check_clock_discipline.sh`); tests use a fake clock.
+- DB tests run against a real TimescaleDB, never a mock (see Run / Test below).
+- Configuration is pydantic-settings per service (`services/*/src/rs_*/settings.py`), read from the environment or `.env` in the working directory; every variable is documented in `.env.example`.
+- Vendor data is never committed: fixtures are synthetic.
+- No plan citations (`ADR-NNNN`, `grilling #`, `slice N`) in `src/` or `tests/` (`scripts/check_plan_citations.sh`).
+- Schema changes are hand-written Alembic migrations in `libs/persistence`; `rs_migrate check` fails on drift from the ORM models.
 
-**Never import discord in `core/` or `data/`.**
+## Workflow rules
 
-## Key Conventions
-
-- **StockData singleton** — created at `__main__.py:16`, attached at `bot/bot.py:163`; never re-instantiate
-- **Content classes** — return `EmbedSpec` (`core/content/models.py:43`); converted via `bot/senders/embed_utils.py:8`
-- **DB access** — always via `Postgres.execute()` (`data/db.py:61`) or a repository class; `%s` placeholders only
-- **Logger** — `logger = logging.getLogger(__name__)` in every module
-- **Config** — read via pydantic-settings `settings` singleton at `core/config/settings.py:34`; never `os.environ` directly
-
-## Startup Sequence
-
-- `__main__.py:11-26` — creates `StockData`, `EventEmitter`, `NotificationConfig`; calls `run_bot()`
-- `bot/bot.py:150-166` — creates bot, attaches dependencies, calls `bot.run()`
-- `bot/bot.py:58-91` — `setup_hook()` opens DB pool, creates tables, starts APScheduler
-- `bot/bot.py:118-124` — `load()` auto-loads all `.py` files in `bot/cogs/`
-
-## Workflow Rules
-
-**Always create a new branch** before starting a new feature or bug fix. Once complete, run all relevant tests and confirm success. Write new test cases, adjust existing tests, and remove unnecessary tests for any changes you make.
+Always create a new branch before starting a new feature or bug fix.
+Once complete, run all relevant tests and confirm success.
+Write new test cases, adjust existing tests, and remove unnecessary tests for any changes you make.
 
 ## Run / Test / Deploy
 
 ```bash
-# Run locally (after pip install -e .)
-python -m rocketstocks
+# Set up / update the shared venv (installs every member editable)
+uv sync --all-packages
 
-# Run tests
-.venv/bin/pytest tests/ -q
+# Tests (all members); a single file or member works as usual
+.venv/bin/pytest -q
+.venv/bin/pytest services/ingest -q
 
-# Run specific test file
-.venv/bin/pytest tests/bot/cogs/test_alerts_cog.py -v
+# Lint
+.venv/bin/ruff check libs services tools
 
-# Backtesting CLI
-python -m rocketstocks.backtest run volume_accumulation --benchmark SPY
+# Type-check (mypy + pydantic plugin; config in root pyproject.toml)
+.venv/bin/mypy
 
-# Docker
-docker-compose up -d
+# Import-layer contracts (import-linter; contracts in root pyproject.toml).
+# A new member needs a line in root_packages and in each contract that covers it.
+.venv/bin/lint-imports
+
+# Clock-discipline and plan-citation gates
+scripts/check_clock_discipline.sh
+scripts/check_plan_citations.sh
+
+# Migrations vs ORM models (run against a migrated DB; fails on drift)
+RS_DB_URL=postgresql+psycopg://... .venv/bin/python -m rs_migrate check
+
+# DB tests need a TimescaleDB (they skip visibly otherwise); spec container:
+#   docker run -d --rm -p 5499:5432 -e POSTGRES_PASSWORD=t timescale/timescaledb:2.30.2-pg16
+# Set RS_TEST_DB_URL to make DB tests mandatory (unreachable = failure, as in CI).
+# Migrations CLI (DSN via RS_DB_URL; upgrade also applies the per-service roles and
+# needs RS_DB_PASSWORD_{INGEST,BOT,SERVE}, or pass --skip-roles on a bare dev DB):
+RS_DB_URL=postgresql+psycopg://... .venv/bin/python -m rs_migrate upgrade
+
+# The stack, built from source for local development: TimescaleDB (127.0.0.1:5498) + one-shot migrate gate + ingest/bot/serve
+# from one image (Dockerfile); JSON logs with correlation_id; metrics on
+# 127.0.0.1:9090 (ingest) / :9091 (bot) / :9092 (serve); serve's API on port 8400,
+# bound to RS_SERVE_BIND (default 127.0.0.1). Needs the required variables in .env
+# (copy .env.example). Compose project name is rocketstocks-v2; keep it, it names the volume.
+docker compose up -d
+
+# Deploying: nothing is built on the deploy VM and it needs no checkout. Pushing a tag
+# vMAJOR.MINOR.PATCH (on main) or vMAJOR.MINOR.PATCH-rc.N (any branch) publishes the image
+# ghcr.io/jwolf34/rocketstocks and a release with this compose file, which runs as a Portainer
+# stack named rocketstocks-v2 (docs/operations.md). Never retag or replace a published version.
+
+# Operator tools for a local stack (host-side, shared venv; exact procedures in docs/operations.md).
+# A deployed stack runs them inside its containers, e.g.
+# docker exec -it rocketstocks-v2-ingest-1 python -m rs_ingest.tools.login --manual
+.venv/bin/python -m rs_ingest.tools.login                   # first Schwab login; later logins use /setup schwab
 ```
 
-## Environment Variables (`.env`)
+## Agent skills
 
-```
-DISCORD_TOKEN, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_HOST, POSTGRES_PORT
-SCHWAB_API_KEY, SCHWAB_API_SECRET, TIINGO_API_KEY
-NASDAQ_API_KEY, NEWS_API_KEY
-TZ=America/Chicago
-```
+### Issue tracker
 
-## Database Tables
+Issues/PRDs live in GitHub Issues (`JWolf34/RocketStocks`) via the `gh` CLI.
+Milestone specs (`docs/specs/`) land with the code, not in the tracker.
+See `docs/agents/issue-tracker.md`.
 
-Auto-created on startup via `data/schema.py:34`. Tables: `tickers`, `ticker_stats`, `upcoming_earnings`, `historical_earnings`, `watchlists`, `popularity`, `popularity_surges`, `alerts`, `reports`, `daily_price_history`, `five_minute_price_history`, `holdings`, `transactions`, `portfolio_snapshots`, `channel_config`, `alert_roles`, `bot_settings`, `market_signals`, `iv_history`, `backtest_runs`, `backtest_results`, `strategy_stats`, `backtest_trades`.
+### Domain docs
 
-## Documentation Index
-
-| Topic | File |
-|-------|------|
-| Architectural patterns & cross-cutting design | [.claude/docs/architectural_patterns.md](.claude/docs/architectural_patterns.md) |
-| `core/` — analysis, content classes, scheduler, notifications | [.claude/docs/core.md](.claude/docs/core.md) |
-| `data/` — DB wrapper, repositories, API clients | [.claude/docs/data.md](.claude/docs/data.md) |
-| `bot/` — cogs, senders, views, bot lifecycle | [.claude/docs/bot.md](.claude/docs/bot.md) |
-| `backtest/` — strategy framework architecture | [.claude/docs/backtesting.md](.claude/docs/backtesting.md) |
-| Backtesting CLI usage & interpreting results | [.claude/docs/backtesting_guide.md](.claude/docs/backtesting_guide.md) |
-| `api/` — public DataAPI facade, batch fetches, `rocketstocks-data` CLI | [.claude/docs/api.md](.claude/docs/api.md) |
-| `eda/` — exploratory signal research (event detectors + analysis engines) | [.claude/docs/eda.md](.claude/docs/eda.md) |
-| Test structure, fixtures & mocking patterns | [.claude/docs/tests.md](.claude/docs/tests.md) |
+Single-context: one root `CONTEXT.md`; ADRs live at `docs/adr/`.
+See `docs/agents/domain.md`.

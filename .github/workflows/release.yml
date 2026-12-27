@@ -1,0 +1,140 @@
+# A version tag publishes: the image in GitHub's container registry and a release page
+# with the compose file that runs it. vMAJOR.MINOR.PATCH (only from a commit on main)
+# makes a full release, vMAJOR.MINOR.PATCH-rc.N a pre-release from any branch.
+# Nothing else publishes. The rules are scripts/release.py.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  # Refuses before the gates spend their minutes.
+  plan:
+    name: may this tag be published
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply the release rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release.py plan "$GITHUB_REF_NAME"
+
+  gates:
+    name: gates
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: publish
+    needs: gates
+    runs-on: ubuntu-latest
+    # The only job that may write, with the workflow's own token.
+    permissions:
+      contents: write
+      packages: write
+    # One publication at a time, so that two releases cannot race for `latest`.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ghcr.io/jwolf34/rocketstocks
+      RELEASE_DIR: ${{ github.workspace }}/release
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Asked again: another run may have published while the gates ran.
+      - name: Apply the release rules
+        id: plan
+        run: python3 scripts/release.py plan "$GITHUB_REF_NAME"
+
+      - name: Make the release's files
+        env:
+          PREVIOUS: ${{ steps.plan.outputs.previous }}
+        run: |
+          python3 scripts/release.py files "$GITHUB_REF_NAME" \
+            --previous "$PREVIOUS" --out "$RELEASE_DIR"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}:${{ steps.plan.outputs.version }}
+          build-args: |
+            RS_VERSION=${{ steps.plan.outputs.version }}
+            RS_REVISION=${{ github.sha }}
+          cache-from: type=gha
+
+      - name: Check the release's compose file
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          docker compose -f "$RELEASE_DIR/docker-compose.yml" \
+            --env-file "$RELEASE_DIR/env.example" config --format json \
+            | python3 scripts/release.py check-compose "$VERSION"
+
+      # The release's own file, from a directory holding nothing else from the repo,
+      # and the image just built.
+      - name: Start the database and the migrate step from the release
+        run: scripts/smoke_compose.sh -f "$RELEASE_DIR/docker-compose.yml"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # A draft is seen by nobody else: it is published once the image is there.
+      - name: Draft the release page
+        env:
+          PRERELEASE: ${{ steps.plan.outputs.prerelease }}
+          PREVIOUS: ${{ steps.plan.outputs.previous }}
+        run: |
+          # Only a draft can be here (the rules refuse a published release): a failed run's.
+          if gh release view "$GITHUB_REF_NAME" --json isDraft >/dev/null 2>&1; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            "$RELEASE_DIR/docker-compose.yml" "$RELEASE_DIR/env.example" \
+            --draft --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "$(cat "$RELEASE_DIR/notes.md")" \
+            --generate-notes ${PREVIOUS:+--notes-start-tag "$PREVIOUS"} \
+            --prerelease="$PRERELEASE"
+
+      - name: Push the image
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: docker push "$IMAGE:$VERSION"
+
+      - name: Publish the release page
+        env:
+          LATEST: ${{ steps.plan.outputs.latest }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$LATEST"
+
+      - name: Move latest
+        if: steps.plan.outputs.latest == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+          docker push "$IMAGE:latest"

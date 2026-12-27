@@ -1,0 +1,125 @@
+name: CI
+
+# Also the release workflow's gates, run on the tagged commit: they are defined only here.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - feat/v2-rewrite
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  v2:
+    name: v2 (workspace members)
+    runs-on: ubuntu-latest
+    services:
+      timescaledb:
+        # Pinned (not latest-pg16); bump deliberately, together with docker-compose.yml.
+        image: timescale/timescaledb:2.30.2-pg16@sha256:6f139d56042989bd35f50ba5986e492cd32e35cc6778c50be2659add298dc09f
+        env:
+          POSTGRES_PASSWORD: t
+        ports:
+          - 5499:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RS_TEST_DB_URL: postgresql+psycopg://postgres:t@localhost:5499/postgres
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Sync workspace from lockfile
+        run: uv sync --locked --all-packages
+
+      - name: Lint v2 members
+        run: uv run ruff check libs services tools
+
+      - name: Type-check v2 members
+        run: uv run mypy
+
+      - name: Import-layer contracts
+        run: uv run lint-imports
+
+      - name: Clock-discipline gate
+        run: scripts/check_clock_discipline.sh
+
+      - name: Plan-citation gate
+        run: scripts/check_plan_citations.sh
+
+      # Hand-written migrations vs the ORM models: fails on any drift.
+      - name: Migrations match models (alembic check)
+        env:
+          RS_DB_URL: postgresql+psycopg://postgres:t@localhost:5499/postgres
+          # Exercises the per-service roles step that follows the upgrade.
+          RS_DB_PASSWORD_INGEST: ci-password-ingest-0000
+          RS_DB_PASSWORD_BOT: ci-password-bot-000000
+          RS_DB_PASSWORD_SERVE: ci-password-serve-0000
+        run: |
+          uv run python -m rs_migrate upgrade
+          uv run python -m rs_migrate check
+
+      # Per-member tests/test_import.py covers importability of every member.
+      - name: Run v2 member tests
+        run: uv run pytest libs/ services/ tools/ -q
+
+  docker:
+    name: docker (image)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate compose config
+        run: |
+          cp .env.example .env
+          docker compose config -q
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: rocketstocks:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The Report's graph, drawn as the image's own non-root user.
+      - name: Draw a chart in the image
+        run: |
+          docker run --rm -i rocketstocks:ci python - <<'EOF'
+          import os
+          from datetime import date
+
+          from rs_analysis.report import candle_graph
+          from rs_bot.chart import draw_candle_graph
+
+          assert os.getuid() != 0
+          graph = candle_graph(date(2026, 1, 30), {date(2026, 1, 30): 12}, (), ())
+          assert draw_candle_graph("ABCD", graph).startswith(b"\x89PNG")
+          EOF
+
+  compose-smoke:
+    name: compose smoke (db + migrate gate)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build, start the database and run the migrate gate
+        run: scripts/smoke_compose.sh -f docker-compose.yml
