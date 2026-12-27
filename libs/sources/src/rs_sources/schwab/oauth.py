@@ -26,6 +26,15 @@ class ExchangeFailed(Exception):
     """Schwab could not be reached or answered badly; the message is safe to show."""
 
 
+def _is_refusal(exc: httpx.HTTPError) -> bool:
+    """Whether Schwab answered with a 4xx that refuses the code; 429 only asks to wait."""
+    return (
+        isinstance(exc, httpx.HTTPStatusError)
+        and exc.response.is_client_error
+        and exc.response.status_code != 429
+    )
+
+
 class SchwabOAuth:
     def __init__(self, api_key: str, api_secret: str, callback_url: str) -> None:
         self._api_key = api_key
@@ -54,16 +63,18 @@ class SchwabOAuth:
 
         try:
             await asyncio.to_thread(exchange_sync)
-        except (AuthlibBaseError, ValueError) as exc:
+        except (AuthlibBaseError, ValueError, httpx.HTTPError) as exc:
             # The type only: the text can echo the URL or the code.
+            if isinstance(exc, httpx.HTTPError) and not _is_refusal(exc):
+                logger.warning("Schwab token exchange failed (%s)", type(exc).__name__)
+                raise ExchangeFailed(
+                    "Could not reach Schwab to finish the sign-in. Try again."
+                ) from None
             logger.warning("Schwab rejected the callback URL (%s)", type(exc).__name__)
             raise CallbackRejected(
                 "Schwab did not accept that callback URL. Copy the full address from the "
                 "browser right after signing in; each sign-in link works once."
             ) from None
-        except httpx.HTTPError as exc:
-            logger.warning("Schwab token exchange failed (%s)", type(exc).__name__)
-            raise ExchangeFailed("Could not reach Schwab to finish the sign-in. Try again.") from None
         if not written:
             raise ExchangeFailed("Schwab returned no token. Try again.")
         return written[0]
