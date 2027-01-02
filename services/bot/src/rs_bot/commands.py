@@ -1,9 +1,9 @@
-"""The slash commands the bot registers: `/report`, `/trade` and `/pings` for every member and
-the admin `/setup`.
+"""The slash commands the bot registers: `/report`, `/trade`, `/pings` and `/feedback` for every
+member and the admin `/setup`.
 
 Handlers are thin: each hands its arguments to `ReportCommand`, `TradeCommand`, `PingRoles`,
-`PostingSettings`, `ChannelSettings`, `SetupOverview` or `SchwabAuthFlow` and sends the answer
-back. `/setup` is hidden from members who are not server administrators (Discord's
+`PostingSettings`, `ChannelSettings`, `SetupOverview`, `FeedbackCommand` or `SchwabAuthFlow` and
+sends the answer back. `/setup` is hidden from members who are not server administrators (Discord's
 default member permissions; the Schwab sign-in then checks the owner or configured admin on
 its own). Administrator is the one permission both John and the operator hold and no member
 has by default; a server admin can still widen or narrow it in Server Settings, Integrations.
@@ -17,6 +17,7 @@ import discord
 from discord import app_commands
 
 from rs_bot.channels import PURPOSE_LABELS, ChannelInfo, ChannelSettings, channel_info
+from rs_bot.feedback import FeedbackCommand, add_feedback_command
 from rs_bot.pings import (
     DiscordGuildRoles,
     PingMember,
@@ -174,6 +175,7 @@ def register_commands(
     channels: ChannelSettings,
     posting: PostingSettings,
     overview: SetupOverview,
+    feedback: FeedbackCommand,
     admin_user_id: int | None,
 ) -> None:
     setup = app_commands.Group(
@@ -189,6 +191,7 @@ def register_commands(
     add_show_command(setup, overview)
     tree.add_command(setup)
     add_pings_command(tree, pings)
+    add_feedback_command(tree, feedback)
     add_report_command(tree, reports)
     add_trade_commands(tree, trades)
     add_paper_trade_button(tree.client, trades)

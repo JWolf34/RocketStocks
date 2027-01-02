@@ -62,13 +62,14 @@ RocketStocks is installable by another small private group (nothing hard-wired t
 - Export of all collected data (Popularity, the Universe, daily bars, intraday readings, options chains), never RocketStocks' judgments, through a read-only HTTP API on the home network or VPN, for John's Claude, his scripts and other apps.
 - The daily Universe snapshot, daily bars for every in-scope listing seeded back to 1990, the nightly full options chain sweep, and intraday polling.
 - `/setup` (the channels for Alerts and paper trading, what each Trigger posts, roles, Schwab sign-in, and one view of every setting and what is missing) and Ops pings.
+- `/feedback`, a short form any member can send the operator as a private message, so changes to the bot start from what its readers say.
 - Paper trading, kept small (buy, sell, positions, Leaderboard), built after the core loop and treated as an experiment: it stays only if people use it.
 
 **Follow-up after v2:** a backtesting framework over v2's stored history (v1's backtesting is retired), and earnings (the calendar and the Earnings preview), paused because Nasdaq's calendar does not answer scripts (`docs/reference/earnings-calendar-block.md`).
 
 **Out:** watchlists and watchlist alerts; gainers, losers, movers and other screeners or digests; on-demand public-data commands (quote, financials, fundamentals, analyst, ownership, insider, short interest, news, forecast, SEC filings); politician trades; technical breakout and momentum alerts; earnings reaction as an Alert type; max pain and IV rank as named features; EDGAR filing facts; fetching data on request for untracked stocks; delisted-ticker import; v1's research, scoring and classification tools; paper trading extras (pending orders beyond a trade waiting for the next open, snapshots, roundups); AI-written reports inside the app; an MCP server (Claude reads the API); streaming; an auto-trader; a hosted multi-server bot.
 
-**Kill test.** A capability stays only if it feeds a Trigger, feeds the Report, holds Alerts to account, or is on the keep-on-purpose list (paper trading; backtesting as a follow-up).
+**Kill test.** A capability stays only if it feeds a Trigger, feeds the Report, holds Alerts to account, or is on the keep-on-purpose list (paper trading; `/feedback`; backtesting as a follow-up).
 It must also answer: who uses it, how often, which decision it changes, and what breaks without it.
 
 **Deferral test.** A question that can be answered at build time is not decided in a plan.

@@ -15,12 +15,19 @@ from discord import app_commands
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import SETUP_PERMISSIONS, register_commands
 from rs_bot.counters import new_counters
+from rs_bot.feedback import FeedbackCommand
 from rs_bot.pings import NO_MAPPINGS, PingRoles
 from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.setup_show import SetupOverview
-from rs_bot.testing import FakeMember, FakeRoles, FixedClock, discord_role
+from rs_bot.testing import (
+    FakeMember,
+    FakeMessenger,
+    FakeRoles,
+    FixedClock,
+    discord_role,
+)
 from rs_bot.trade import TradeCommand
 from rs_domain import POPULARITY_SURGE, VOLUME_SURGE
 from rs_persistence import TriggerRoleRepository
@@ -268,6 +275,7 @@ def tree(session_factory) -> app_commands.CommandTree:
         channels=ChannelSettings(session_factory, FixedClock()),
         posting=PostingSettings(session_factory),
         overview=SetupOverview(session_factory, FixedClock(), ops_webhook=None, admin_user_id=None),
+        feedback=FeedbackCommand(FakeMessenger()),
         admin_user_id=None,
     )
     return tree

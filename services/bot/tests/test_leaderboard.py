@@ -17,6 +17,7 @@ from sqlalchemy import select
 from rs_bot.channels import ChannelSettings
 from rs_bot.commands import register_commands
 from rs_bot.counters import new_counters
+from rs_bot.feedback import FeedbackCommand
 from rs_bot.leaderboard import LeaderboardCommand
 from rs_bot.paper_render import (
     LEADERBOARD_READ_FAILED,
@@ -31,7 +32,7 @@ from rs_bot.posting import PostingSettings
 from rs_bot.report_command import ReportCommand
 from rs_bot.schwab_auth import SchwabAuthFlow
 from rs_bot.setup_show import SetupOverview
-from rs_bot.testing import FixedClock
+from rs_bot.testing import FakeMessenger, FixedClock
 from rs_bot.trade import TradeCommand
 from rs_domain import (
     ClosedPosition,
@@ -459,6 +460,7 @@ async def test_leaderboard_is_a_trade_subcommand_for_every_member(session_factor
         channels=ChannelSettings(session_factory, FixedClock(NOW)),
         posting=PostingSettings(session_factory),
         overview=SetupOverview(session_factory, FixedClock(NOW), ops_webhook=None, admin_user_id=None),
+        feedback=FeedbackCommand(FakeMessenger()),
         admin_user_id=None,
     )
     command = tree.get_command("trade").get_command("leaderboard")

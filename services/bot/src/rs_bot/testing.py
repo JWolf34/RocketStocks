@@ -359,6 +359,19 @@ class FakeMember:
             raise discord.Forbidden(response, "Missing Permissions")
 
 
+class FakeMessenger:
+    """The operator's DMs; `fail` makes every send raise."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+        self.fail = False
+
+    async def send_dm(self, text: str) -> None:
+        if self.fail:
+            raise RuntimeError("DMs closed")
+        self.sent.append(text)
+
+
 class FixedClock:
     def __init__(self, now: datetime = datetime(2026, 7, 6, 14, 35, tzinfo=UTC)) -> None:
         self._now = now

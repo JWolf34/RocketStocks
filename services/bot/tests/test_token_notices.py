@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from rs_bot.testing import FakeMessenger
 from rs_bot.token_notices import TokenAgeNotifier
 from rs_persistence import SchwabTokenStore
 
@@ -17,17 +18,6 @@ class FakeClock:
 
     def now(self) -> datetime:
         return self.current
-
-
-class FakeMessenger:
-    def __init__(self) -> None:
-        self.sent: list[str] = []
-        self.fail = False
-
-    async def send_dm(self, text: str) -> None:
-        if self.fail:
-            raise RuntimeError("DMs closed")
-        self.sent.append(text)
 
 
 @pytest.fixture

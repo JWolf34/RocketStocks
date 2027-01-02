@@ -21,8 +21,8 @@ class BotSettings(BaseSettings):
 
     rs_db_url: str
     discord_token: SecretStr = Field(validation_alias="RS_BOT_DISCORD_TOKEN")
-    # Who may run /setup schwab (besides the guild owner) and gets token-expiry DMs;
-    # unset, only the guild owner may and the DMs go to the application's owner.
+    # Who may run /setup schwab (besides the guild owner) and gets the token-expiry and
+    # /feedback DMs; unset, only the guild owner may and the DMs go to the application's owner.
     admin_user_id: int | None = Field(None, validation_alias="RS_BOT_ADMIN_USER_ID")
     # Prometheus side-port: compose publishes it 127.0.0.1-only.
     metrics_port: int = Field(9091, validation_alias="RS_BOT_METRICS_PORT")
